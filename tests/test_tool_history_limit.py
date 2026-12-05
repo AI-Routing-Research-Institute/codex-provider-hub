@@ -152,7 +152,7 @@ class ToolForwardingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 200)
                 sent = json.loads(captured[-1])
                 self.assertEqual(len(tool_calls(sent)), 85 if tool else 97)
-                self.assertEqual(sum(x.get("type") == "reasoning" for x in sent["input"]), 300 if reason else 320)
+                self.assertEqual(sum(x.get("type") == "reasoning" for x in sent["input"]), 260 if reason else 320)
                 if not reason and not tool:
                     self.assertEqual(captured[-1], raw)
             if unified:
@@ -193,16 +193,16 @@ class ToolForwardingTests(unittest.IsolatedAsyncioTestCase):
             if len(captured) == 2:
                 self.assertEqual(captured[0], captured[1])
                 return httpx.Response(400, json={"error": {
-                    "type": "invalid_request_error", "code": "invalid_value", "param": "input[301].id"}})
+                    "type": "invalid_request_error", "code": "invalid_value", "param": "input[261].id"}})
             return httpx.Response(200, content=b"ok")
         client = await self.make_client(handle, settings=settings,
             retry_policy=RetryPolicy(max_attempts=3, delay_seconds=0), protocol_adapter=DeepSeekDSMLProtocol())
         response = await client.post("/v1/responses", json=history(reasoning_count=320))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(captured), 3)
-        self.assertEqual(captured[1]["input"][301]["id"], "tool_12")
-        self.assertNotIn("id", captured[2]["input"][301])
-        self.assertEqual(captured[1]["input"][:301], captured[2]["input"][:301])
+        self.assertEqual(captured[1]["input"][261]["id"], "tool_12")
+        self.assertNotIn("id", captured[2]["input"][261])
+        self.assertEqual(captured[1]["input"][:261], captured[2]["input"][:261])
         self.assertTrue(all(len(tool_calls(body)) == 85 for body in captured))
 
     async def test_debug_original_and_mapped_sending_copy(self):

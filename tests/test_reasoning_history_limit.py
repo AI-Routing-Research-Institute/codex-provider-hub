@@ -41,7 +41,7 @@ def history(count=514):
 
 class ReasoningHistoryTests(unittest.TestCase):
     def test_boundary_order_references_and_other_fields(self):
-        for count in (0, 300, 301, 514):
+        for count in (0, 260, 261, 514):
             with self.subTest(count=count):
                 body = history(count)
                 body["input"].extend([
@@ -53,12 +53,12 @@ class ReasoningHistoryTests(unittest.TestCase):
                 raw = encoded(body)
                 result = limit_reasoning_history(raw, {})
                 self.assertEqual(body, before)
-                if count <= 300:
+                if count <= 260:
                     self.assertIsNone(result)
                     continue
                 actual = json.loads(result)
                 reasoning = [x for x in actual["input"] if x["type"] == "reasoning"]
-                expected = [x for x in body["input"] if x["type"] == "reasoning"][-300:]
+                expected = [x for x in body["input"] if x["type"] == "reasoning"][-260:]
                 self.assertEqual(reasoning, expected)
                 self.assertEqual({k: v for k, v in actual.items() if k != "input"},
                                  {k: v for k, v in body.items() if k != "input"})
@@ -131,7 +131,7 @@ class ReasoningForwardingTests(unittest.IsolatedAsyncioTestCase):
                     response = await client.post("/v1/responses", content=raw)
                     self.assertEqual(response.status_code, 200)
                     count = sum(x.get("type") == "reasoning" for x in json.loads(captured[-1])["input"])
-                    self.assertEqual(count, 300 if enabled else 514)
+                    self.assertEqual(count, 260 if enabled else 514)
                     if not enabled:
                         self.assertEqual(captured[-1], raw)
                 if unified:
@@ -174,10 +174,10 @@ class ReasoningForwardingTests(unittest.IsolatedAsyncioTestCase):
         response = await client.post("/v1/responses", json=history())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(captured), 3)
-        self.assertEqual(captured[1]["input"][3]["id"], "rs_214")
+        self.assertEqual(captured[1]["input"][3]["id"], "rs_254")
         self.assertNotIn("id", captured[2]["input"][3])
         self.assertEqual(captured[1]["input"][:3], captured[2]["input"][:3])
-        self.assertTrue(all(sum(x.get("type") == "reasoning" for x in b["input"]) == 300 for b in captured))
+        self.assertTrue(all(sum(x.get("type") == "reasoning" for x in b["input"]) == 260 for b in captured))
 
     async def test_debug_preserves_original_and_mapped_upstream_body(self):
         with tempfile.TemporaryDirectory() as directory:

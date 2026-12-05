@@ -58,6 +58,7 @@ from local_proxy.core import (
     order_proxy_providers,
     retry_policy_from_mapping,
 )
+from local_proxy.protocols.responses_history import REASONING_HISTORY_LIMIT, TOOL_HISTORY_LIMIT
 from local_proxy.updater import RELEASES_PAGE, UpdateError
 
 
@@ -354,6 +355,8 @@ def create_unified_proxy_app(
                 and runtime_timeouts is not None
                 and runtime_timeouts.get("tool_history_limit_enabled") is True
             ),
+            reasoning_history_limit_count=(runtime_timeouts or {}).get("reasoning_history_limit_count", REASONING_HISTORY_LIMIT),
+            tool_history_limit_count=(runtime_timeouts or {}).get("tool_history_limit_count", TOOL_HISTORY_LIMIT),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
         )

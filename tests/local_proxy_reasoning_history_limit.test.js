@@ -24,7 +24,7 @@ test("classic reasoning limit loads and saves both values and hides unsupported 
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
-    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {}, runtimeToolHistoryLimitInput: {}, runtimeFullRequestLoggingInput: {},
+    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {}, runtimeToolHistoryLimitInput: {}, runtimeFullRequestLoggingInput: {}, runtimeReasoningHistoryCountInput: {}, runtimeToolHistoryCountInput: {},
     runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
     timeoutSecondsFromEditor: () => 300, setTimeoutEditor() {},
   });
@@ -32,16 +32,26 @@ test("classic reasoning limit loads and saves both values and hides unsupported 
   vm.runInContext(functions, context);
   context.renderRuntimeSettings({});
   assert.equal(context.runtimeReasoningHistoryLimitInput.checked, false);
+  assert.equal(context.runtimeReasoningHistoryCountInput.value, "260");
+  assert.equal(context.runtimeReasoningHistoryCountInput.disabled, true);
   for (const enabled of [true, false]) {
     context.renderRuntimeSettings({ reasoning_history_limit_enabled: enabled });
     assert.equal(context.runtimeReasoningHistoryLimitInput.checked, enabled);
     assert.equal(context.runtimePayloadFromForm().reasoning_history_limit_enabled, enabled);
   }
+  context.renderRuntimeSettings({ reasoning_history_limit_enabled: true, reasoning_history_limit_count: 37 });
+  assert.equal(context.runtimeReasoningHistoryCountInput.disabled, false);
+  assert.equal(context.runtimePayloadFromForm().reasoning_history_limit_count, 37);
+  for (const invalid of ["", "0", "1.5", "100001"]) {
+    context.runtimeReasoningHistoryCountInput.value = invalid;
+    assert.throws(() => context.runtimePayloadFromForm(), /整数/);
+  }
+  context.runtimeReasoningHistoryCountInput.value = "37";
   delete context.uiConfig.features.reasoning_history_limit;
   assert.equal(context.runtimePayloadFromForm().reasoning_history_limit_enabled, undefined);
   assert.match(html, /id="runtime-reasoning-history-limit-row"[^>]*hidden/);
   assert.match(classic, /querySelector\("#runtime-reasoning-history-limit-row"\)\?\.toggleAttribute\(\s*"hidden",\s*uiConfig.features.reasoning_history_limit !== true/);
-  assert.match(html, /最近 300 项历史推理/);
+  assert.match(html, /默认 260 项/);
 });
 
 test("Vue reasoning limit loads persisted state and saves only for Codex capability", async () => {
@@ -67,13 +77,25 @@ test("Vue reasoning limit loads persisted state and saves only for Codex capabil
     });
     vm.runInContext(`${script}\nthis.runtime = { settings, saveSettings, loadSettings, message };`, context);
     assert.equal(context.runtime.settings.value.reasoning_history_limit_enabled, false);
+    assert.equal(context.runtime.settings.value.reasoning_history_limit_count, 260);
     await context.runtime.loadSettings();
     assert.equal(context.runtime.settings.value.reasoning_history_limit_enabled, true);
     for (const enabled of [false, true, false]) {
       context.runtime.settings.value.reasoning_history_limit_enabled = enabled;
+      context.runtime.settings.value.reasoning_history_limit_count = 37;
       await context.runtime.saveSettings();
       assert.equal(context.runtime.message.value, "运行设置已保存。");
       assert.equal(sent.at(-1).reasoning_history_limit_enabled, supported ? enabled : undefined);
+      assert.equal(sent.at(-1).reasoning_history_limit_count, supported ? 37 : undefined);
+    }
+    if (supported) {
+      const countBefore = sent.length;
+      for (const invalid of ["", 0, 1.5, 100001]) {
+        context.runtime.settings.value.reasoning_history_limit_count = invalid;
+        await context.runtime.saveSettings();
+        assert.match(context.runtime.message.value, /保存失败.*整数/);
+        assert.equal(sent.length, countBefore);
+      }
     }
   }
   assert.match(vue, /v-if="config.features\?\.reasoning_history_limit"/);

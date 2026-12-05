@@ -24,7 +24,7 @@ test("classic tool limit loads and saves both values and hides unsupported setti
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
-    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {}, runtimeToolHistoryLimitInput: {}, runtimeFullRequestLoggingInput: {},
+    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {}, runtimeToolHistoryLimitInput: {}, runtimeFullRequestLoggingInput: {}, runtimeReasoningHistoryCountInput: {}, runtimeToolHistoryCountInput: {},
     runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
     timeoutSecondsFromEditor: () => 300, setTimeoutEditor() {},
   });
@@ -32,16 +32,26 @@ test("classic tool limit loads and saves both values and hides unsupported setti
   vm.runInContext(functions, context);
   context.renderRuntimeSettings({});
   assert.equal(context.runtimeToolHistoryLimitInput.checked, false);
+  assert.equal(context.runtimeToolHistoryCountInput.value, "85");
+  assert.equal(context.runtimeToolHistoryCountInput.disabled, true);
   for (const enabled of [true, false]) {
     context.renderRuntimeSettings({ tool_history_limit_enabled: enabled });
     assert.equal(context.runtimeToolHistoryLimitInput.checked, enabled);
     assert.equal(context.runtimePayloadFromForm().tool_history_limit_enabled, enabled);
   }
+  context.renderRuntimeSettings({ tool_history_limit_enabled: true, tool_history_limit_count: 37 });
+  assert.equal(context.runtimeToolHistoryCountInput.disabled, false);
+  assert.equal(context.runtimePayloadFromForm().tool_history_limit_count, 37);
+  for (const invalid of ["", "0", "1.5", "100001"]) {
+    context.runtimeToolHistoryCountInput.value = invalid;
+    assert.throws(() => context.runtimePayloadFromForm(), /整数/);
+  }
+  context.runtimeToolHistoryCountInput.value = "37";
   delete context.uiConfig.features.tool_history_limit;
   assert.equal(context.runtimePayloadFromForm().tool_history_limit_enabled, undefined);
   assert.match(html, /id="runtime-tool-history-limit-row"[^>]*hidden/);
   assert.match(classic, /querySelector\("#runtime-tool-history-limit-row"\)\?\.toggleAttribute\(\s*"hidden",\s*uiConfig.features.tool_history_limit !== true/);
-  assert.match(html, /最近 85 组历史工具调用/);
+  assert.match(html, /默认 85 组/);
 });
 
 test("Vue tool limit loads persisted state and saves only for Codex capability", async () => {
@@ -67,13 +77,25 @@ test("Vue tool limit loads persisted state and saves only for Codex capability",
     });
     vm.runInContext(`${script}\nthis.runtime = { settings, saveSettings, loadSettings, message };`, context);
     assert.equal(context.runtime.settings.value.tool_history_limit_enabled, false);
+    assert.equal(context.runtime.settings.value.tool_history_limit_count, 85);
     await context.runtime.loadSettings();
     assert.equal(context.runtime.settings.value.tool_history_limit_enabled, true);
     for (const enabled of [false, true, false]) {
       context.runtime.settings.value.tool_history_limit_enabled = enabled;
+      context.runtime.settings.value.tool_history_limit_count = 37;
       await context.runtime.saveSettings();
       assert.equal(context.runtime.message.value, "运行设置已保存。");
       assert.equal(sent.at(-1).tool_history_limit_enabled, supported ? enabled : undefined);
+      assert.equal(sent.at(-1).tool_history_limit_count, supported ? 37 : undefined);
+    }
+    if (supported) {
+      const countBefore = sent.length;
+      for (const invalid of ["", 0, 1.5, 100001]) {
+        context.runtime.settings.value.tool_history_limit_count = invalid;
+        await context.runtime.saveSettings();
+        assert.match(context.runtime.message.value, /保存失败.*整数/);
+        assert.equal(sent.length, countBefore);
+      }
     }
   }
   assert.match(vue, /v-if="config.features\?\.tool_history_limit"/);

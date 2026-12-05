@@ -26,6 +26,7 @@ from local_proxy.core import (
     order_proxy_providers,
 )
 from local_proxy.paths import display_path
+from local_proxy.protocols.responses_history import REASONING_HISTORY_LIMIT, TOOL_HISTORY_LIMIT, validate_history_limit
 from local_proxy.server import ProxyProfile
 from local_proxy.transports.curl import CurlClient
 from local_proxy.provider_catalog import ProviderCatalog
@@ -270,6 +271,8 @@ def build_codex_profile(
             compatibility = settings.get("deepseek_compatibility_enabled", False)
             reasoning_limit = settings.get("reasoning_history_limit_enabled", False)
             tool_limit = settings.get("tool_history_limit_enabled", False)
+            reasoning_count = settings.get("reasoning_history_limit_count", REASONING_HISTORY_LIMIT)
+            tool_count = settings.get("tool_history_limit_count", TOOL_HISTORY_LIMIT)
             full_logging = settings.get("full_request_logging_enabled", False)
         return {
             "data_directory": display_path(root),
@@ -284,12 +287,18 @@ def build_codex_profile(
             "deepseek_compatibility_enabled": bool(compatibility),
             "reasoning_history_limit_enabled": bool(reasoning_limit),
             "tool_history_limit_enabled": bool(tool_limit),
+            "reasoning_history_limit_count": reasoning_count,
+            "tool_history_limit_count": tool_count,
             "full_request_logging_enabled": bool(full_logging),
             "request_debug_status": request_debug_store.status(),
         }
 
     def apply_runtime_preferences(payload: Mapping[str, Any]) -> None:
-        changes: dict[str, bool] = {}
+        changes: dict[str, bool | int] = {}
+        for field, label in (("reasoning_history_limit_count", "历史 reasoning 保留数量"),
+                             ("tool_history_limit_count", "历史工具调用保留数量")):
+            if field in payload:
+                changes[field] = validate_history_limit(payload[field], label)
         if "full_request_logging_enabled" in payload:
             full_logging = payload["full_request_logging_enabled"]
             if not isinstance(full_logging, bool):
