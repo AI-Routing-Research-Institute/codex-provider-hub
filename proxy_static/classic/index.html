@@ -338,6 +338,10 @@
             <span><strong>限制历史 reasoning 项</strong><small>普通对话仅转发最近 300 项历史推理；压缩请求保留完整历史。本轮继续思考，可能影响历史推理连续性。保存后对新请求生效</small></span>
             <input id="runtime-reasoning-history-limit" type="checkbox">
           </label>
+          <label id="runtime-tool-history-limit-row" class="setting-row setting-toggle" hidden>
+            <span><strong>限制历史工具调用</strong><small>普通对话仅转发最近 85 组历史工具调用及对应结果；压缩请求保留完整历史。可能影响历史细节，保存后对新请求生效</small></span>
+            <input id="runtime-tool-history-limit" type="checkbox">
+          </label>
           <div class="setting-row setting-readonly-row">
             <span><strong>本地数据目录</strong><small>共享设置与两套协议数据均保存在此，不保存供应商 Key</small></span>
             <div class="setting-path-value">

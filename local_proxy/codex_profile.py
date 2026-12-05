@@ -154,6 +154,7 @@ def codex_ui_config(port: int, root: Path | None = None) -> dict[str, Any]:
             "provider_catalog": True,
             "deepseek_compatibility": True,
             "reasoning_history_limit": True,
+            "tool_history_limit": True,
         },
     }
 
@@ -267,6 +268,7 @@ def build_codex_profile(
             show_status_upload = settings.get("show_status_upload", True)
             compatibility = settings.get("deepseek_compatibility_enabled", False)
             reasoning_limit = settings.get("reasoning_history_limit_enabled", False)
+            tool_limit = settings.get("tool_history_limit_enabled", False)
         return {
             "data_directory": display_path(root),
             "settings_file": display_path(active_settings_path),
@@ -279,10 +281,16 @@ def build_codex_profile(
             "show_status_upload": bool(show_status_upload),
             "deepseek_compatibility_enabled": bool(compatibility),
             "reasoning_history_limit_enabled": bool(reasoning_limit),
+            "tool_history_limit_enabled": bool(tool_limit),
         }
 
     def apply_runtime_preferences(payload: Mapping[str, Any]) -> None:
         changes: dict[str, bool] = {}
+        if "tool_history_limit_enabled" in payload:
+            tool_limit = payload["tool_history_limit_enabled"]
+            if not isinstance(tool_limit, bool):
+                raise ValueError("历史工具调用限制设置必须是布尔值")
+            changes["tool_history_limit_enabled"] = tool_limit
         if "reasoning_history_limit_enabled" in payload:
             reasoning_limit = payload["reasoning_history_limit_enabled"]
             if not isinstance(reasoning_limit, bool):

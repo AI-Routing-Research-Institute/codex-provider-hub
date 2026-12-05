@@ -95,6 +95,7 @@ UI_FEATURE_FIELDS = frozenset(
         "provider_catalog",
         "deepseek_compatibility",
         "reasoning_history_limit",
+        "tool_history_limit",
     }
 )
 
@@ -343,6 +344,11 @@ def create_unified_proxy_app(
                 profile.service_id == "codex"
                 and runtime_timeouts is not None
                 and runtime_timeouts.get("reasoning_history_limit_enabled") is True
+            ),
+            tool_history_limit_enabled=(
+                profile.service_id == "codex"
+                and runtime_timeouts is not None
+                and runtime_timeouts.get("tool_history_limit_enabled") is True
             ),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
