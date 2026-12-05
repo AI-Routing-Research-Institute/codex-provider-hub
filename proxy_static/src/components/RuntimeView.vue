@@ -16,6 +16,7 @@
       <label v-if="config.features?.deepseek_compatibility" class="setting-row setting-toggle"><span><strong>DeepSeek 兼容转换</strong><small>修复请求历史、工具调用和回复显示；关闭后停止这些转换。保存后对后续转发生效，模型映射独立生效</small></span><input v-model="settings.deepseek_compatibility_enabled" type="checkbox" /></label>
       <label v-if="config.features?.reasoning_history_limit" class="setting-row setting-toggle"><span><strong>限制历史 reasoning 项</strong><small>普通对话仅转发最近 300 项历史推理；压缩请求保留完整历史。本轮继续思考，可能影响历史推理连续性。保存后对新请求生效</small></span><input v-model="settings.reasoning_history_limit_enabled" type="checkbox" /></label>
       <label v-if="config.features?.tool_history_limit" class="setting-row setting-toggle"><span><strong>限制历史工具调用</strong><small>普通对话仅转发最近 85 组历史工具调用及对应结果；压缩请求保留完整历史。可能影响历史细节，保存后对新请求生效</small></span><input v-model="settings.tool_history_limit_enabled" type="checkbox" /></label>
+      <label v-if="config.features?.full_request_logging" class="setting-row setting-toggle"><span><strong>完整请求日志</strong><small>调试时开启，后台保存请求头、正文及完整响应（敏感请求头脱敏）。默认关闭以减少开销；请求列表和 Token 统计始终保留，保存后对新请求生效</small><small v-if="settings.request_debug_status?.last_error" role="status">{{ settings.request_debug_status.last_error }}</small></span><input v-model="settings.full_request_logging_enabled" type="checkbox" /></label>
       <div class="setting-row setting-readonly-row"><span><strong>本地数据目录</strong><small>共享设置与两套协议数据均保存在此，不保存供应商 Key</small></span><div class="setting-path-value"><code>{{ settings.data_directory || '—' }}</code><button class="secondary-button setting-action-button" type="button" @click="copyPath">复制路径</button></div></div>
       <div class="setting-row setting-readonly-row"><span><strong>{{ config.config_location_label || '客户端配置文件' }}</strong><small>{{ config.config_location_hint || '配置片段的默认位置' }}</small></span><code>{{ settings.codex_config_file || config.config_location || '—' }}</code></div>
       <div v-if="settings.restart_required" class="setting-notice">{{ config.restart_config_text || '端口将在退出并重新启动本地中转后生效。' }}</div>
@@ -35,7 +36,7 @@ import { controlFetch, jsonOptions } from '../api.js'
 import UiSelect from './ui/UiSelect.vue'
 const props = defineProps({ config: { type: Object, required: true } })
 const emit = defineEmits(['launch-command-visibility-change', 'status-upload-visibility-change'])
-const settings = ref({ configured_port: 17890, active_port: 17890, database_path: '', health_status_url: '', console_ui: 'modern', show_provider_launch_command: true, show_status_upload: true, deepseek_compatibility_enabled: false, reasoning_history_limit_enabled: false, tool_history_limit_enabled: false })
+const settings = ref({ configured_port: 17890, active_port: 17890, database_path: '', health_status_url: '', console_ui: 'modern', show_provider_launch_command: true, show_status_upload: true, deepseek_compatibility_enabled: false, reasoning_history_limit_enabled: false, tool_history_limit_enabled: false, full_request_logging_enabled: false })
 const timeoutOptions = [{ value: 60, label: '1 分钟' }, { value: 120, label: '2 分钟' }, { value: 300, label: '5 分钟' }, { value: 600, label: '10 分钟' }, { value: 1800, label: '30 分钟' }, { value: 3600, label: '1 小时' }, { value: 'custom', label: '自定义分钟' }, { value: 0, label: '永不' }]
 const timeoutPresetValues = new Set(timeoutOptions.filter(option => typeof option.value === 'number' && option.value > 0).map(option => option.value))
 const responseHeadersTimeoutSelection = ref(120)
@@ -70,7 +71,8 @@ async function saveSettings() {
       ...(props.config.features?.status_upload ? { show_status_upload: settings.value.show_status_upload } : {}),
       ...(props.config.features?.deepseek_compatibility ? { deepseek_compatibility_enabled: settings.value.deepseek_compatibility_enabled } : {}),
       ...(props.config.features?.reasoning_history_limit ? { reasoning_history_limit_enabled: settings.value.reasoning_history_limit_enabled } : {}),
-      ...(props.config.features?.tool_history_limit ? { tool_history_limit_enabled: settings.value.tool_history_limit_enabled } : {})
+      ...(props.config.features?.tool_history_limit ? { tool_history_limit_enabled: settings.value.tool_history_limit_enabled } : {}),
+      ...(props.config.features?.full_request_logging ? { full_request_logging_enabled: settings.value.full_request_logging_enabled } : {})
     }
     settings.value = await controlFetch('/api/runtime-settings', jsonOptions('POST', payload))
     settings.value.health_status_url ||= ''

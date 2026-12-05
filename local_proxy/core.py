@@ -309,6 +309,13 @@ def _resolve_upstream_timeouts(
     return values[0], values[1]
 
 
+def _active_request_debug_store(store, settings):
+    # Explicit synchronous stores remain supported for embedded callers. The
+    # application profiles use background stores and default to no body capture.
+    enabled = (settings or {}).get("full_request_logging_enabled", not getattr(store, "background", False))
+    return store if enabled is True else None
+
+
 def _finalize_stream_captures(
     usage_capture: Any | None,
     failure_capture: Any | None,
@@ -477,13 +484,13 @@ async def _debug_capture_stream(
             attempt.response(chunk)
             if attempt.should_flush():
                 try:
-                    await asyncio.to_thread(attempt.flush)
+                    await _debug_io(attempt.flush)
                 except Exception:
                     pass
             yield chunk
     finally:
         try:
-            await asyncio.to_thread(attempt.flush)
+            await _debug_io(attempt.flush)
         except Exception:
             pass
 
@@ -3713,6 +3720,8 @@ def create_proxy_app(
             await asyncio.gather(heartbeat_task, return_exceptions=True)
             if owns_client:
                 await upstream_client.aclose()
+            if getattr(request_debug_store, "background", False):
+                await asyncio.to_thread(request_debug_store.close)
             if diagnostic_log is not None:
                 diagnostic_log.write_event("service_stopped", service=service_name)
                 diagnostic_log.close()
@@ -4303,7 +4312,7 @@ def create_proxy_app(
             retry_policy=active_retry_policy_store.get(),
             retry_sleep=retry_sleep,
             usage_store=usage_store,
-            request_debug_store=request_debug_store,
+            request_debug_store=_active_request_debug_store(request_debug_store, runtime_timeouts),
             recovery_history_store=recovery_history_store,
             protocol_adapter=protocol_adapter,
             protocol_adapter_resolver=protocol_adapter_resolver,
@@ -4949,6 +4958,12 @@ async def _record_request_event_async(
     )
 
 
+async def _debug_io(function, *args, **kwargs):
+    if getattr(getattr(function, "__self__", None), "background", False):
+        return function(*args, **kwargs)
+    return await asyncio.to_thread(function, *args, **kwargs)
+
+
 async def _debug_update_async(
     session: RequestDebugSession | None,
     **fields: Any,
@@ -4956,7 +4971,7 @@ async def _debug_update_async(
     if session is None:
         return
     try:
-        await asyncio.to_thread(session.update, **fields)
+        await _debug_io(session.update, **fields)
     except Exception:
         pass
 
@@ -4968,7 +4983,7 @@ async def _debug_finish_async(
     if session is None:
         return
     try:
-        await asyncio.to_thread(session.finish, **fields)
+        await _debug_io(session.finish, **fields)
     except Exception:
         pass
 
@@ -4980,7 +4995,7 @@ async def _debug_body_async(
     if session is None:
         return
     try:
-        await asyncio.to_thread(session.body, body)
+        await _debug_io(session.body, body)
     except Exception:
         pass
 
@@ -4992,7 +5007,7 @@ async def _debug_attempt_finish_async(
     if attempt is None:
         return
     try:
-        await asyncio.to_thread(attempt.finish, **fields)
+        await _debug_io(attempt.finish, **fields)
     except Exception:
         pass
 
@@ -5225,7 +5240,7 @@ async def _forward_request_with_lease(
                     thread_id,
                     debug_session_name,
                 )
-            lifecycle.request_debug = await asyncio.to_thread(
+            lifecycle.request_debug = await _debug_io(
                 request_debug_store.start_request,
                 run_id=request_debug_store.run_id,
                 request_id=snapshot.request_id,
@@ -5511,7 +5526,7 @@ async def _forward_request_with_lease(
                 request_body_for_attempt = transformed_body
         if lifecycle.request_debug is not None:
             try:
-                debug_attempt = await asyncio.to_thread(
+                debug_attempt = await _debug_io(
                     lifecycle.request_debug.attempt,
                     attempt=attempt,
                     provider_id=provider.provider_id,
@@ -5563,7 +5578,7 @@ async def _forward_request_with_lease(
             lifecycle.upstream_response = upstream_response
             if debug_attempt is not None:
                 with suppress(Exception):
-                    await asyncio.to_thread(
+                    await _debug_io(
                         debug_attempt.set_response,
                         status_code=upstream_response.status_code,
                         headers=upstream_response.headers,
@@ -5592,7 +5607,7 @@ async def _forward_request_with_lease(
                     stream = _empty_async_iterator()
                     lifecycle.stream = stream
                     if debug_attempt is not None and first_chunk:
-                        await asyncio.to_thread(debug_attempt.response, first_chunk)
+                        await _debug_io(debug_attempt.response, first_chunk)
                     response_body_decoded = "content-encoding" in upstream_response.headers
                 else:
                     response_body_decoded = "content-encoding" in upstream_response.headers
@@ -6007,19 +6022,17 @@ async def _forward_request_with_lease(
                         phase="receiving",
                     )
                     debug_receiving_marked = True
-                terminal_event = await asyncio.to_thread(
-                    _feed_stream_captures,
-                    usage_capture,
-                    failure_capture,
-                    terminal_capture,
-                    chunk,
-                )
+                # Small SSE events are cheaper to parse directly than scheduling
+                # thousands of worker round trips; large blocks stay off-loop.
+                capture_args = (usage_capture, failure_capture, terminal_capture, chunk)
+                terminal_event = (_feed_stream_captures(*capture_args) if len(chunk) < 8192
+                                  else await asyncio.to_thread(_feed_stream_captures, *capture_args))
                 await update_response_model_state()
                 if debug_attempt is not None:
                     debug_attempt.forwarded(chunk)
                     if debug_attempt.should_flush():
                         with suppress(Exception):
-                            await asyncio.to_thread(debug_attempt.flush)
+                            await _debug_io(debug_attempt.flush)
                 router.update_request_phase(snapshot, "receiving", activity=True)
                 if terminal_event is not None:
                     stream_completed = True

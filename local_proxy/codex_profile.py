@@ -14,12 +14,12 @@ from local_proxy.codex import (
     load_proxy_providers,
 )
 from local_proxy.codex_sessions import CodexSessionNameIndex
+from local_proxy.background_debug import BackgroundRequestDebugStore
 from local_proxy.core import (
     DEFAULT_PORT,
     HealthStatusUrlStore,
     ProviderRouter,
     RecoveryHistoryStore,
-    RequestDebugStore,
     RetryPolicyStore,
     UsageStore,
     filter_self_referencing_providers,
@@ -155,6 +155,7 @@ def codex_ui_config(port: int, root: Path | None = None) -> dict[str, Any]:
             "deepseek_compatibility": True,
             "reasoning_history_limit": True,
             "tool_history_limit": True,
+            "full_request_logging": True,
         },
     }
 
@@ -209,7 +210,7 @@ def build_codex_profile(
         session_attribution_resolver=session_name_index.attribute,
         session_search_resolver=session_name_index.matching_thread_ids,
     )
-    request_debug_store = RequestDebugStore(
+    request_debug_store = BackgroundRequestDebugStore(
         root / "codex-request-debug.sqlite3",
         service_id="codex",
     )
@@ -269,6 +270,7 @@ def build_codex_profile(
             compatibility = settings.get("deepseek_compatibility_enabled", False)
             reasoning_limit = settings.get("reasoning_history_limit_enabled", False)
             tool_limit = settings.get("tool_history_limit_enabled", False)
+            full_logging = settings.get("full_request_logging_enabled", False)
         return {
             "data_directory": display_path(root),
             "settings_file": display_path(active_settings_path),
@@ -282,10 +284,17 @@ def build_codex_profile(
             "deepseek_compatibility_enabled": bool(compatibility),
             "reasoning_history_limit_enabled": bool(reasoning_limit),
             "tool_history_limit_enabled": bool(tool_limit),
+            "full_request_logging_enabled": bool(full_logging),
+            "request_debug_status": request_debug_store.status(),
         }
 
     def apply_runtime_preferences(payload: Mapping[str, Any]) -> None:
         changes: dict[str, bool] = {}
+        if "full_request_logging_enabled" in payload:
+            full_logging = payload["full_request_logging_enabled"]
+            if not isinstance(full_logging, bool):
+                raise ValueError("完整请求日志设置必须是布尔值")
+            changes["full_request_logging_enabled"] = full_logging
         if "tool_history_limit_enabled" in payload:
             tool_limit = payload["tool_history_limit_enabled"]
             if not isinstance(tool_limit, bool):
