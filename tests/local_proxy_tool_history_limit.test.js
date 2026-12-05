@@ -24,7 +24,7 @@ test("classic tool limit loads and saves both values and hides unsupported setti
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
-    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {}, runtimeToolHistoryLimitInput: {},
+    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {}, runtimeToolHistoryLimitInput: {}, runtimeFullRequestLoggingInput: {},
     runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
     timeoutSecondsFromEditor: () => 300, setTimeoutEditor() {},
   });

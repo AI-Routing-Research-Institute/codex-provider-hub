@@ -53,6 +53,7 @@ from local_proxy.core import (
     _public_sessions,
     _query_time_range,
     _resolve_upstream_timeouts,
+    _active_request_debug_store,
     _valid_control_request,
     order_proxy_providers,
     retry_policy_from_mapping,
@@ -96,6 +97,7 @@ UI_FEATURE_FIELDS = frozenset(
         "deepseek_compatibility",
         "reasoning_history_limit",
         "tool_history_limit",
+        "full_request_logging",
     }
 )
 
@@ -220,6 +222,8 @@ def create_unified_proxy_app(
             await asyncio.gather(heartbeat_task, return_exceptions=True)
             closed: set[int] = set()
             for profile in profiles.values():
+                if getattr(profile.request_debug_store, "background", False):
+                    await asyncio.to_thread(profile.request_debug_store.close)
                 owned_clients = profile.additional_owned_clients
                 if profile.owns_client:
                     owned_clients = (profile.upstream_client, *owned_clients)
@@ -333,7 +337,7 @@ def create_unified_proxy_app(
             retry_policy=profile.retry_policy_store.get(),
             retry_sleep=profile.retry_sleep,
             usage_store=profile.usage_store,
-            request_debug_store=profile.request_debug_store,
+            request_debug_store=_active_request_debug_store(profile.request_debug_store, runtime_timeouts),
             recovery_history_store=profile.recovery_history_store,
             protocol_adapter=profile.protocol_adapter,
             protocol_adapter_resolver=profile.protocol_adapter_resolver,

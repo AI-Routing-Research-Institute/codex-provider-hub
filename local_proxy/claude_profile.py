@@ -13,13 +13,13 @@ from local_proxy.core import (
     HealthStatusUrlStore,
     ProviderRouter,
     RecoveryHistoryStore,
-    RequestDebugStore,
     RetryPolicyStore,
     UsageStore,
     filter_self_referencing_providers,
     order_proxy_providers,
 )
 from local_proxy.paths import display_path
+from local_proxy.background_debug import BackgroundRequestDebugStore
 from local_proxy.protocols.claude_messages import ClaudeMessagesProtocol
 from local_proxy.server import ProxyProfile
 from local_proxy.status_upload import (
@@ -104,6 +104,7 @@ def claude_ui_config(port: int, root: Path | None = None) -> dict[str, Any]:
             "usage_history": True,
             "session_routing": False,
             "status_upload": True,
+            "full_request_logging": True,
         },
     }
 
@@ -121,7 +122,7 @@ def build_claude_profile(
     root = (data_root or data_directory()).expanduser().resolve()
     active_settings_path = protocol_settings_path("claude", root)
     active_usage_path = protocol_usage_database_path("claude", root)
-    request_debug_store = RequestDebugStore(
+    request_debug_store = BackgroundRequestDebugStore(
         root / "claude-request-debug.sqlite3",
         service_id="claude",
     )
@@ -190,6 +191,7 @@ def build_claude_profile(
     def runtime_metadata() -> dict[str, Any]:
         with settings_lock:
             show_status_upload = settings.get("show_status_upload", True)
+            full_logging = settings.get("full_request_logging_enabled", False)
         return {
             "data_directory": display_path(root),
             "settings_file": display_path(active_settings_path),
@@ -197,15 +199,19 @@ def build_claude_profile(
             "request_debug_database": display_path(request_debug_store.path),
             "claude_config_file": "~/.claude/settings.json",
             "show_status_upload": bool(show_status_upload),
+            "full_request_logging_enabled": bool(full_logging),
+            "request_debug_status": request_debug_store.status(),
         }
 
     def apply_runtime_preferences(payload: Mapping[str, Any]) -> None:
-        if "show_status_upload" not in payload:
-            return
-        show_status_upload = payload["show_status_upload"]
-        if not isinstance(show_status_upload, bool):
-            raise ValueError("上传检测显示设置必须是布尔值")
-        persist(show_status_upload=show_status_upload)
+        changes = {}
+        for field, label in (("show_status_upload", "上传检测显示"), ("full_request_logging_enabled", "完整请求日志")):
+            if field in payload:
+                if not isinstance(payload[field], bool):
+                    raise ValueError(label + "设置必须是布尔值")
+                changes[field] = payload[field]
+        if changes:
+            persist(**changes)
 
     return ProxyProfile(
         service_id="claude",

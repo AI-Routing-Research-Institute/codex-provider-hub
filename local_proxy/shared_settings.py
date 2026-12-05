@@ -124,6 +124,7 @@ def default_protocol_settings() -> dict[str, Any]:
         "deepseek_compatibility_enabled": False,
         "reasoning_history_limit_enabled": False,
         "tool_history_limit_enabled": False,
+        "full_request_logging_enabled": False,
     }
 
 
@@ -271,6 +272,9 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
     tool_limit = payload.get("tool_history_limit_enabled")
     if isinstance(tool_limit, bool):
         settings["tool_history_limit_enabled"] = tool_limit
+    full_logging = payload.get("full_request_logging_enabled")
+    if isinstance(full_logging, bool):
+        settings["full_request_logging_enabled"] = full_logging
     return settings
 
 
@@ -314,6 +318,9 @@ def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
     tool_limit = settings.get("tool_history_limit_enabled")
     if isinstance(tool_limit, bool):
         normalized["tool_history_limit_enabled"] = tool_limit
+    full_logging = settings.get("full_request_logging_enabled")
+    if isinstance(full_logging, bool):
+        normalized["full_request_logging_enabled"] = full_logging
     _write_json_object(path, normalized)
 
 
@@ -545,6 +552,8 @@ class SharedRuntimeCoordinator:
             and not isinstance(payload["tool_history_limit_enabled"], bool)
         ):
             raise ValueError("历史工具调用限制设置必须是布尔值")
+        if "full_request_logging_enabled" in payload and not isinstance(payload["full_request_logging_enabled"], bool):
+            raise ValueError("完整请求日志设置必须是布尔值")
         source, loaded = self._prepare_database(database_value)
         with self._lock:
             self.settings_store.replace_runtime(

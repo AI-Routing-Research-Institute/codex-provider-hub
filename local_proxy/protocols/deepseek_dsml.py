@@ -29,6 +29,7 @@ from local_proxy.protocols.responses_tools import (
 
 DSML_BUFFER_LIMIT = 256 * 1024
 DSML_ARGUMENT_CHUNK_SIZE = 256
+_SSE_SEQUENCE_RE = re.compile(rb'"sequence_number"\s*:\s*(\d+)')
 
 _CANONICAL_OPEN = "<｜DSML｜function_calls>"
 _CANONICAL_CLOSE = "</｜DSML｜function_calls>"
@@ -384,22 +385,23 @@ def _event_parts(event: bytes) -> tuple[str, bytes | None, Any | None]:
 
 async def _sse_events(first_chunk: bytes, stream: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     pending = bytearray()
-    if first_chunk:
-        pending.extend(first_chunk)
-    async for chunk in stream:
-        if chunk:
-            pending.extend(chunk)
-        normalized = bytes(pending).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-        while b"\n\n" in normalized:
-            event, normalized = normalized.split(b"\n\n", 1)
-            pending = bytearray(normalized)
+    async def chunks():
+        if first_chunk:
+            yield first_chunk
+        async for chunk in stream:
+            yield chunk
+
+    async for chunk in chunks():
+        pending.extend(chunk)
+        raw = bytes(pending)
+        trailing_cr = raw.endswith(b"\r")
+        normalized = (raw[:-1] if trailing_cr else raw).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        events = normalized.split(b"\n\n")
+        pending = bytearray(events.pop() + (b"\r" if trailing_cr else b""))
+        for event in events:
             yield event + b"\n\n"
-    normalized = bytes(pending).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    while b"\n\n" in normalized:
-        event, normalized = normalized.split(b"\n\n", 1)
-        yield event + b"\n\n"
-    if normalized:
-        yield normalized
+    if pending:
+        yield bytes(pending).replace(b"\r", b"\n")
 
 
 def _sse_event(root: Mapping[str, Any]) -> bytes:
@@ -525,11 +527,12 @@ def _converted_response_body(
 
 
 class _ChatResponseTranslator:
-    def __init__(self, *, default_model: str, tools: ResponsesTools) -> None:
+    def __init__(self, *, default_model: str, tools: ResponsesTools, trace: dict[str, Any] | None = None) -> None:
         self.response_id = "resp_chat_" + uuid.uuid4().hex
         self.model = default_model
         self.tools = tools
         self.sequence = 0
+        self.trace = trace
         self.message_id = "msg_" + uuid.uuid4().hex
         self.message_started = False
         self.message_text = ""
@@ -539,6 +542,8 @@ class _ChatResponseTranslator:
 
     def _event(self, event_type: str, **values: Any) -> bytes:
         self.sequence += 1
+        if self.trace is not None:
+            self.trace.update(response_id=self.response_id, sequence=self.sequence)
         return _sse_event({"type": event_type, "sequence_number": self.sequence, **values})
 
     def start_events(self) -> tuple[bytes, ...]:
@@ -720,39 +725,16 @@ class DeepSeekDSMLProtocol:
     async def _safe_transform_stream(
         self, first_chunk: bytes, stream: AsyncIterator[bytes], *, request_body: bytes, model: str,
     ) -> AsyncIterator[bytes]:
-        response_id = "resp_dsml_" + uuid.uuid4().hex
-        sequence = 0
-
-        async def observed() -> AsyncIterator[bytes]:
-            nonlocal response_id, sequence
-            async for event in _sse_events(first_chunk, stream):
-                _, _, root = _event_parts(event)
-                if isinstance(root, dict):
-                    response = root.get("response")
-                    if isinstance(response, dict) and isinstance(response.get("id"), str):
-                        response_id = response["id"]
-                    if type(root.get("sequence_number")) is int:
-                        sequence = max(sequence, root["sequence_number"])
-                yield event
-
-        source = observed()
-        converted = self._transform_stream(b"", source, request_body=request_body, model=model)
+        trace = {"response_id": "resp_dsml_" + uuid.uuid4().hex, "sequence": 0}
+        converted = self._transform_stream(first_chunk, stream, request_body=request_body, model=model, trace=trace)
         try:
             async for chunk in converted:
-                _, _, root = _event_parts(chunk)
-                if isinstance(root, dict):
-                    response = root.get("response")
-                    if isinstance(response, dict) and isinstance(response.get("id"), str):
-                        response_id = response["id"]
-                    if type(root.get("sequence_number")) is int:
-                        sequence = max(sequence, root["sequence_number"])
                 yield chunk
         except DeepSeekProtocolError as exc:
-            yield self._protocol_error(str(exc), response_id=response_id, sequence=sequence + 1, model=model)
+            yield self._protocol_error(str(exc), response_id=trace["response_id"], sequence=trace["sequence"] + 1, model=model)
             yield b"data: [DONE]\n\n"
         finally:
             await converted.aclose()
-            await source.aclose()
 
     async def _message_phases(self, stream: AsyncIterator[bytes], *, model: str) -> AsyncIterator[bytes]:
         """Hold bridge message events until tool intent or a terminal is known.
@@ -785,6 +767,15 @@ class DeepSeekDSMLProtocol:
 
         try:
             async for event in stream:
+                # Native GPT deltas cannot change bridge identity or message
+                # phases. Keep inspecting response/item events, including late
+                # DSML conversions, but avoid reparsing every token delta.
+                if not bridge and b'"response"' not in event and b'"item"' not in event:
+                    match = _SSE_SEQUENCE_RE.search(event)
+                    if match is not None:
+                        sequence = max(sequence, int(match[1]))
+                    yield event
+                    continue
                 event_name, payload, root = _event_parts(event)
                 if not isinstance(root, dict):
                     if payload == b"[DONE]" and pending:
@@ -847,6 +838,7 @@ class DeepSeekDSMLProtocol:
         *,
         request_body: bytes,
         model: str,
+        trace: dict[str, Any] | None = None,
     ) -> AsyncIterator[bytes]:
         pending: list[bytes] = []
         candidate_text = ""
@@ -904,9 +896,13 @@ class DeepSeekDSMLProtocol:
             raw_response_id = response.get("id") or root.get("id")
             if isinstance(raw_response_id, str) and raw_response_id:
                 response_id_hint = raw_response_id
+                if trace is not None and response.get("id"):
+                    trace["response_id"] = raw_response_id
             raw_sequence = root.get("sequence_number")
             if isinstance(raw_sequence, int) and not isinstance(raw_sequence, bool):
                 max_sequence_number = max(max_sequence_number, raw_sequence)
+                if trace is not None:
+                    trace["sequence"] = max_sequence_number
             raw_output_index = root.get("output_index")
             if isinstance(raw_output_index, int) and not isinstance(raw_output_index, bool):
                 max_output_index = max(max_output_index, raw_output_index)
@@ -1009,7 +1005,7 @@ class DeepSeekDSMLProtocol:
                     continue
                 if mode == "unknown":
                     mode = "chat"
-                    chat_translator = _ChatResponseTranslator(default_model=model, tools=allowed_tools)
+                    chat_translator = _ChatResponseTranslator(default_model=model, tools=allowed_tools, trace=trace)
                     for output in chat_translator.start_events():
                         yield output
                     for buffered_event in pending:
