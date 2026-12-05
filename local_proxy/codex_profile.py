@@ -153,6 +153,7 @@ def codex_ui_config(port: int, root: Path | None = None) -> dict[str, Any]:
             "status_upload": True,
             "provider_catalog": True,
             "deepseek_compatibility": True,
+            "reasoning_history_limit": True,
         },
     }
 
@@ -265,6 +266,7 @@ def build_codex_profile(
             show_launch_command = settings.get("show_provider_launch_command", True)
             show_status_upload = settings.get("show_status_upload", True)
             compatibility = settings.get("deepseek_compatibility_enabled", False)
+            reasoning_limit = settings.get("reasoning_history_limit_enabled", False)
         return {
             "data_directory": display_path(root),
             "settings_file": display_path(active_settings_path),
@@ -276,10 +278,16 @@ def build_codex_profile(
             "show_provider_launch_command": bool(show_launch_command),
             "show_status_upload": bool(show_status_upload),
             "deepseek_compatibility_enabled": bool(compatibility),
+            "reasoning_history_limit_enabled": bool(reasoning_limit),
         }
 
     def apply_runtime_preferences(payload: Mapping[str, Any]) -> None:
         changes: dict[str, bool] = {}
+        if "reasoning_history_limit_enabled" in payload:
+            reasoning_limit = payload["reasoning_history_limit_enabled"]
+            if not isinstance(reasoning_limit, bool):
+                raise ValueError("历史 reasoning 限制设置必须是布尔值")
+            changes["reasoning_history_limit_enabled"] = reasoning_limit
         if "deepseek_compatibility_enabled" in payload:
             compatibility = payload["deepseek_compatibility_enabled"]
             if not isinstance(compatibility, bool):

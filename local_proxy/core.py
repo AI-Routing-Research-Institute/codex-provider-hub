@@ -33,6 +33,7 @@ from local_proxy.control_ui import (
 )
 from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
+from local_proxy.protocols.responses_history import limit_reasoning_history
 from local_proxy.response_models import (
     MAX_UPSTREAM_RESPONSE_MODEL_CHARS,
     UpstreamResponseModelObserver,
@@ -4309,6 +4310,11 @@ def create_proxy_app(
             session_name_resolver=session_name_resolver,
             input_item_id_compatibility_store=active_input_item_id_compatibility_store,
             session_request_coordinator=session_request_coordinator,
+            reasoning_history_limit_enabled=(
+                service_name == "codex-local-proxy"
+                and runtime_timeouts is not None
+                and runtime_timeouts.get("reasoning_history_limit_enabled") is True
+            ),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
         )
@@ -5095,6 +5101,7 @@ async def _forward_request(
     session_name_resolver: Callable[[Iterable[str]], Mapping[str, str]] | None = None,
     input_item_id_compatibility_store: InputItemIdCompatibilityStore | None = None,
     session_request_coordinator: SessionRequestCoordinator | None = None,
+    reasoning_history_limit_enabled: bool = False,
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
 ):
@@ -5130,6 +5137,7 @@ async def _forward_request(
             protocol_adapter_resolver=protocol_adapter_resolver,
             session_name_resolver=session_name_resolver,
             input_item_id_compatibility_store=input_item_id_compatibility_store,
+            reasoning_history_limit_enabled=reasoning_history_limit_enabled,
             stream_idle_timeout_seconds=stream_idle_timeout_seconds,
             upstream_response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
         )
@@ -5180,6 +5188,7 @@ async def _forward_request_with_lease(
     protocol_adapter_resolver: Callable[[ProxyProvider], Any | None] | None = None,
     session_name_resolver: Callable[[Iterable[str]], Mapping[str, str]] | None = None,
     input_item_id_compatibility_store: InputItemIdCompatibilityStore | None = None,
+    reasoning_history_limit_enabled: bool = False,
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
 ):
@@ -5354,6 +5363,11 @@ async def _forward_request_with_lease(
     item_id_repairs = 0
     repaired_item_indexes_by_provider: dict[str, set[int]] = {}
     responses_request = upstream_path.strip("/").casefold() == "responses"
+    upstream_request_body = request_body
+    if responses_request and request.method == "POST" and reasoning_history_limit_enabled:
+        trimmed = await asyncio.to_thread(limit_reasoning_history, request_body, request.headers)
+        if trimmed is not None:
+            upstream_request_body = trimmed
     reroute_before_attempt = True
     recorded_model = model
     while True:
@@ -5406,16 +5420,16 @@ async def _forward_request_with_lease(
             for key, value in provider.default_query.items()
             if key not in existing_keys
         )
-        request_body_for_attempt = request_body
+        request_body_for_attempt = upstream_request_body
         attempt_model = model
         mapping_applied = False
         if responses_request and provider.model_mappings:
             mapped_body = await asyncio.to_thread(
                 _rewrite_request_model,
-                request_body,
+                upstream_request_body,
                 provider.model_mappings,
             )
-            if mapped_body is not None and mapped_body != request_body:
+            if mapped_body is not None and mapped_body != upstream_request_body:
                 request_body_for_attempt = mapped_body
                 attempt_model, _ = await asyncio.to_thread(
                     _request_metadata,

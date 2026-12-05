@@ -122,6 +122,7 @@ def default_protocol_settings() -> dict[str, Any]:
         "show_provider_launch_command": True,
         "show_status_upload": True,
         "deepseek_compatibility_enabled": False,
+        "reasoning_history_limit_enabled": False,
     }
 
 
@@ -263,6 +264,9 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
     compatibility = payload.get("deepseek_compatibility_enabled")
     if isinstance(compatibility, bool):
         settings["deepseek_compatibility_enabled"] = compatibility
+    reasoning_limit = payload.get("reasoning_history_limit_enabled")
+    if isinstance(reasoning_limit, bool):
+        settings["reasoning_history_limit_enabled"] = reasoning_limit
     return settings
 
 
@@ -300,6 +304,9 @@ def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
     compatibility = settings.get("deepseek_compatibility_enabled")
     if isinstance(compatibility, bool):
         normalized["deepseek_compatibility_enabled"] = compatibility
+    reasoning_limit = settings.get("reasoning_history_limit_enabled")
+    if isinstance(reasoning_limit, bool):
+        normalized["reasoning_history_limit_enabled"] = reasoning_limit
     _write_json_object(path, normalized)
 
 
@@ -519,6 +526,12 @@ class SharedRuntimeCoordinator:
             and not isinstance(payload["deepseek_compatibility_enabled"], bool)
         ):
             raise ValueError("DeepSeek 兼容转换设置必须是布尔值")
+        if (
+            service_id == "codex"
+            and "reasoning_history_limit_enabled" in payload
+            and not isinstance(payload["reasoning_history_limit_enabled"], bool)
+        ):
+            raise ValueError("历史 reasoning 限制设置必须是布尔值")
         source, loaded = self._prepare_database(database_value)
         with self._lock:
             self.settings_store.replace_runtime(

@@ -94,6 +94,7 @@ UI_FEATURE_FIELDS = frozenset(
         "status_upload",
         "provider_catalog",
         "deepseek_compatibility",
+        "reasoning_history_limit",
     }
 )
 
@@ -338,6 +339,11 @@ def create_unified_proxy_app(
             session_name_resolver=profile.session_name_resolver,
             input_item_id_compatibility_store=profile.input_item_id_compatibility_store,
             session_request_coordinator=session_request_coordinators[profile.service_id],
+            reasoning_history_limit_enabled=(
+                profile.service_id == "codex"
+                and runtime_timeouts is not None
+                and runtime_timeouts.get("reasoning_history_limit_enabled") is True
+            ),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
         )
