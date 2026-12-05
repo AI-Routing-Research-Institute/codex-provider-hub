@@ -26,7 +26,6 @@ from local_proxy.core import (
     order_proxy_providers,
 )
 from local_proxy.paths import display_path
-from local_proxy.protocols.responses_history import REASONING_HISTORY_LIMIT, TOOL_HISTORY_LIMIT, validate_history_limit
 from local_proxy.server import ProxyProfile
 from local_proxy.transports.curl import CurlClient
 from local_proxy.provider_catalog import ProviderCatalog
@@ -154,8 +153,7 @@ def codex_ui_config(port: int, root: Path | None = None) -> dict[str, Any]:
             "status_upload": True,
             "provider_catalog": True,
             "deepseek_compatibility": True,
-            "reasoning_history_limit": True,
-            "tool_history_limit": True,
+            "conversation_turn_limit": True,
             "full_request_logging": True,
         },
     }
@@ -269,10 +267,7 @@ def build_codex_profile(
             show_launch_command = settings.get("show_provider_launch_command", True)
             show_status_upload = settings.get("show_status_upload", True)
             compatibility = settings.get("deepseek_compatibility_enabled", False)
-            reasoning_limit = settings.get("reasoning_history_limit_enabled", False)
-            tool_limit = settings.get("tool_history_limit_enabled", False)
-            reasoning_count = settings.get("reasoning_history_limit_count", REASONING_HISTORY_LIMIT)
-            tool_count = settings.get("tool_history_limit_count", TOOL_HISTORY_LIMIT)
+            turn_limit = settings.get("conversation_turn_limit_enabled", False)
             full_logging = settings.get("full_request_logging_enabled", False)
         return {
             "data_directory": display_path(root),
@@ -285,35 +280,23 @@ def build_codex_profile(
             "show_provider_launch_command": bool(show_launch_command),
             "show_status_upload": bool(show_status_upload),
             "deepseek_compatibility_enabled": bool(compatibility),
-            "reasoning_history_limit_enabled": bool(reasoning_limit),
-            "tool_history_limit_enabled": bool(tool_limit),
-            "reasoning_history_limit_count": reasoning_count,
-            "tool_history_limit_count": tool_count,
+            "conversation_turn_limit_enabled": turn_limit is True,
             "full_request_logging_enabled": bool(full_logging),
             "request_debug_status": request_debug_store.status(),
         }
 
     def apply_runtime_preferences(payload: Mapping[str, Any]) -> None:
-        changes: dict[str, bool | int] = {}
-        for field, label in (("reasoning_history_limit_count", "历史 reasoning 保留数量"),
-                             ("tool_history_limit_count", "历史工具调用保留数量")):
-            if field in payload:
-                changes[field] = validate_history_limit(payload[field], label)
+        changes: dict[str, bool] = {}
         if "full_request_logging_enabled" in payload:
             full_logging = payload["full_request_logging_enabled"]
             if not isinstance(full_logging, bool):
                 raise ValueError("完整请求日志设置必须是布尔值")
             changes["full_request_logging_enabled"] = full_logging
-        if "tool_history_limit_enabled" in payload:
-            tool_limit = payload["tool_history_limit_enabled"]
-            if not isinstance(tool_limit, bool):
-                raise ValueError("历史工具调用限制设置必须是布尔值")
-            changes["tool_history_limit_enabled"] = tool_limit
-        if "reasoning_history_limit_enabled" in payload:
-            reasoning_limit = payload["reasoning_history_limit_enabled"]
-            if not isinstance(reasoning_limit, bool):
-                raise ValueError("历史 reasoning 限制设置必须是布尔值")
-            changes["reasoning_history_limit_enabled"] = reasoning_limit
+        if "conversation_turn_limit_enabled" in payload:
+            turn_limit = payload["conversation_turn_limit_enabled"]
+            if not isinstance(turn_limit, bool):
+                raise ValueError("历史对话轮次限制设置必须是布尔值")
+            changes["conversation_turn_limit_enabled"] = turn_limit
         if "deepseek_compatibility_enabled" in payload:
             compatibility = payload["deepseek_compatibility_enabled"]
             if not isinstance(compatibility, bool):

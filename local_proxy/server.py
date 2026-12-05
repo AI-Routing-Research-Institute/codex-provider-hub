@@ -58,7 +58,6 @@ from local_proxy.core import (
     order_proxy_providers,
     retry_policy_from_mapping,
 )
-from local_proxy.protocols.responses_history import REASONING_HISTORY_LIMIT, TOOL_HISTORY_LIMIT
 from local_proxy.updater import RELEASES_PAGE, UpdateError
 
 
@@ -96,8 +95,7 @@ UI_FEATURE_FIELDS = frozenset(
         "status_upload",
         "provider_catalog",
         "deepseek_compatibility",
-        "reasoning_history_limit",
-        "tool_history_limit",
+        "conversation_turn_limit",
         "full_request_logging",
     }
 )
@@ -345,18 +343,11 @@ def create_unified_proxy_app(
             session_name_resolver=profile.session_name_resolver,
             input_item_id_compatibility_store=profile.input_item_id_compatibility_store,
             session_request_coordinator=session_request_coordinators[profile.service_id],
-            reasoning_history_limit_enabled=(
+            conversation_turn_limit_enabled=(
                 profile.service_id == "codex"
                 and runtime_timeouts is not None
-                and runtime_timeouts.get("reasoning_history_limit_enabled") is True
+                and runtime_timeouts.get("conversation_turn_limit_enabled") is True
             ),
-            tool_history_limit_enabled=(
-                profile.service_id == "codex"
-                and runtime_timeouts is not None
-                and runtime_timeouts.get("tool_history_limit_enabled") is True
-            ),
-            reasoning_history_limit_count=(runtime_timeouts or {}).get("reasoning_history_limit_count", REASONING_HISTORY_LIMIT),
-            tool_history_limit_count=(runtime_timeouts or {}).get("tool_history_limit_count", TOOL_HISTORY_LIMIT),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
         )

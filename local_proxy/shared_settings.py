@@ -22,7 +22,6 @@ from local_proxy.core import (
     retry_policy_from_mapping,
 )
 from local_proxy.paths import display_path, resolve_user_path
-from local_proxy.protocols.responses_history import REASONING_HISTORY_LIMIT, TOOL_HISTORY_LIMIT, validate_history_limit
 
 
 APP_DATA_DIRECTORY_NAME = ".codex-local-proxy"
@@ -123,10 +122,7 @@ def default_protocol_settings() -> dict[str, Any]:
         "show_provider_launch_command": True,
         "show_status_upload": True,
         "deepseek_compatibility_enabled": False,
-        "reasoning_history_limit_enabled": False,
-        "tool_history_limit_enabled": False,
-        "reasoning_history_limit_count": REASONING_HISTORY_LIMIT,
-        "tool_history_limit_count": TOOL_HISTORY_LIMIT,
+        "conversation_turn_limit_enabled": False,
         "full_request_logging_enabled": False,
     }
 
@@ -269,20 +265,12 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
     compatibility = payload.get("deepseek_compatibility_enabled")
     if isinstance(compatibility, bool):
         settings["deepseek_compatibility_enabled"] = compatibility
-    reasoning_limit = payload.get("reasoning_history_limit_enabled")
-    if isinstance(reasoning_limit, bool):
-        settings["reasoning_history_limit_enabled"] = reasoning_limit
-    tool_limit = payload.get("tool_history_limit_enabled")
-    if isinstance(tool_limit, bool):
-        settings["tool_history_limit_enabled"] = tool_limit
+    turn_limit = payload.get("conversation_turn_limit_enabled")
+    if isinstance(turn_limit, bool):
+        settings["conversation_turn_limit_enabled"] = turn_limit
     full_logging = payload.get("full_request_logging_enabled")
     if isinstance(full_logging, bool):
         settings["full_request_logging_enabled"] = full_logging
-    for field in ("reasoning_history_limit_count", "tool_history_limit_count"):
-        try:
-            settings[field] = validate_history_limit(payload.get(field))
-        except ValueError:
-            pass
     return settings
 
 
@@ -320,20 +308,12 @@ def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
     compatibility = settings.get("deepseek_compatibility_enabled")
     if isinstance(compatibility, bool):
         normalized["deepseek_compatibility_enabled"] = compatibility
-    reasoning_limit = settings.get("reasoning_history_limit_enabled")
-    if isinstance(reasoning_limit, bool):
-        normalized["reasoning_history_limit_enabled"] = reasoning_limit
-    tool_limit = settings.get("tool_history_limit_enabled")
-    if isinstance(tool_limit, bool):
-        normalized["tool_history_limit_enabled"] = tool_limit
+    turn_limit = settings.get("conversation_turn_limit_enabled")
+    if isinstance(turn_limit, bool):
+        normalized["conversation_turn_limit_enabled"] = turn_limit
     full_logging = settings.get("full_request_logging_enabled")
     if isinstance(full_logging, bool):
         normalized["full_request_logging_enabled"] = full_logging
-    for field in ("reasoning_history_limit_count", "tool_history_limit_count"):
-        try:
-            normalized[field] = validate_history_limit(settings.get(field))
-        except ValueError:
-            pass
     _write_json_object(path, normalized)
 
 
@@ -555,23 +535,12 @@ class SharedRuntimeCoordinator:
             raise ValueError("DeepSeek 兼容转换设置必须是布尔值")
         if (
             service_id == "codex"
-            and "reasoning_history_limit_enabled" in payload
-            and not isinstance(payload["reasoning_history_limit_enabled"], bool)
+            and "conversation_turn_limit_enabled" in payload
+            and not isinstance(payload["conversation_turn_limit_enabled"], bool)
         ):
-            raise ValueError("历史 reasoning 限制设置必须是布尔值")
-        if (
-            service_id == "codex"
-            and "tool_history_limit_enabled" in payload
-            and not isinstance(payload["tool_history_limit_enabled"], bool)
-        ):
-            raise ValueError("历史工具调用限制设置必须是布尔值")
+            raise ValueError("历史对话轮次限制设置必须是布尔值")
         if "full_request_logging_enabled" in payload and not isinstance(payload["full_request_logging_enabled"], bool):
             raise ValueError("完整请求日志设置必须是布尔值")
-        if service_id == "codex":
-            for field, label in (("reasoning_history_limit_count", "历史 reasoning 保留数量"),
-                                 ("tool_history_limit_count", "历史工具调用保留数量")):
-                if field in payload:
-                    validate_history_limit(payload[field], label)
         source, loaded = self._prepare_database(database_value)
         with self._lock:
             self.settings_store.replace_runtime(
