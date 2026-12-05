@@ -334,21 +334,9 @@
             <span><strong>DeepSeek 兼容转换</strong><small>修复请求历史、工具调用和回复显示；关闭后停止这些转换。保存后对后续转发生效，模型映射独立生效</small></span>
             <input id="runtime-deepseek-compatibility" type="checkbox">
           </label>
-          <label id="runtime-reasoning-history-limit-row" class="setting-row setting-toggle" hidden>
-            <span><strong>限制历史 reasoning 项</strong><small>普通对话仅转发设定数量的最近历史推理，默认 260 项；压缩请求保留完整历史。本轮继续思考，可能影响历史推理连续性。保存后对新请求生效</small></span>
-            <input id="runtime-reasoning-history-limit" type="checkbox">
-          </label>
-          <label id="runtime-reasoning-history-count-row" class="setting-row" hidden>
-            <span><strong>reasoning 保留数量（项）</strong><small>1 至 100000 的整数；关闭限制时保留此设置</small></span>
-            <input id="runtime-reasoning-history-count" type="number" min="1" max="100000" step="1" value="260" disabled required>
-          </label>
-          <label id="runtime-tool-history-limit-row" class="setting-row setting-toggle" hidden>
-            <span><strong>限制历史工具调用</strong><small>普通对话仅转发设定数量的最近历史工具调用及对应结果，默认 85 组；压缩请求保留完整历史。可能影响历史细节，保存后对新请求生效</small></span>
-            <input id="runtime-tool-history-limit" type="checkbox">
-          </label>
-          <label id="runtime-tool-history-count-row" class="setting-row" hidden>
-            <span><strong>工具调用保留数量（组）</strong><small>1 至 100000 的整数；调用及对应结果成组保留</small></span>
-            <input id="runtime-tool-history-count" type="number" min="1" max="100000" step="1" value="85" disabled required>
+          <label id="runtime-conversation-turn-limit-row" class="setting-row setting-toggle" hidden>
+            <span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩请求保留完整历史。保存后对新请求生效</small></span>
+            <input id="runtime-conversation-turn-limit" type="checkbox">
           </label>
           <label id="runtime-full-request-logging-row" class="setting-row setting-toggle" hidden>
             <span><strong>完整请求日志</strong><small>调试时开启，后台保存请求头、正文及完整响应（敏感请求头脱敏）。默认关闭以减少开销；请求列表和 Token 统计始终保留，保存后对新请求生效</small><small id="runtime-request-debug-error" role="status" hidden></small></span>

@@ -24,7 +24,7 @@ test("classic full logging loads and saves both values and hides unsupported set
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
-    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {}, runtimeToolHistoryLimitInput: {}, runtimeFullRequestLoggingInput: {}, runtimeReasoningHistoryCountInput: {}, runtimeToolHistoryCountInput: {},
+    runtimeDeepseekCompatibilityInput: {}, runtimeConversationTurnLimitInput: {}, runtimeFullRequestLoggingInput: {},
     runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
     timeoutSecondsFromEditor: () => 300, setTimeoutEditor() {},
   });

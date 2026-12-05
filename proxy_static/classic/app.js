@@ -135,8 +135,7 @@ let uiConfig = {
     provider_launch_command: false,
     status_upload: false,
     deepseek_compatibility: false,
-    reasoning_history_limit: false,
-    tool_history_limit: false,
+    conversation_turn_limit: false,
     full_request_logging: false,
     provider_catalog: false,
   },
@@ -170,10 +169,7 @@ const runtimeConsoleUiInputs = [...document.querySelectorAll('input[name="runtim
 const runtimeShowLaunchCommandInput = document.querySelector("#runtime-show-launch-command");
 const runtimeShowStatusUploadInput = document.querySelector("#runtime-show-status-upload");
 const runtimeDeepseekCompatibilityInput = document.querySelector("#runtime-deepseek-compatibility");
-const runtimeReasoningHistoryLimitInput = document.querySelector("#runtime-reasoning-history-limit");
-const runtimeToolHistoryLimitInput = document.querySelector("#runtime-tool-history-limit");
-const runtimeReasoningHistoryCountInput = document.querySelector("#runtime-reasoning-history-count");
-const runtimeToolHistoryCountInput = document.querySelector("#runtime-tool-history-count");
+const runtimeConversationTurnLimitInput = document.querySelector("#runtime-conversation-turn-limit");
 const runtimeFullRequestLoggingInput = document.querySelector("#runtime-full-request-logging");
 const themeButton = document.querySelector("#theme-button");
 const themeMenu = document.querySelector("#theme-menu");
@@ -444,16 +440,10 @@ function applyUiConfig(config) {
     "hidden",
     uiConfig.features.deepseek_compatibility !== true,
   );
-  document.querySelector("#runtime-reasoning-history-limit-row")?.toggleAttribute(
+  document.querySelector("#runtime-conversation-turn-limit-row")?.toggleAttribute(
     "hidden",
-    uiConfig.features.reasoning_history_limit !== true,
+    uiConfig.features.conversation_turn_limit !== true,
   );
-  document.querySelector("#runtime-tool-history-limit-row")?.toggleAttribute(
-    "hidden",
-    uiConfig.features.tool_history_limit !== true,
-  );
-  document.querySelector("#runtime-reasoning-history-count-row")?.toggleAttribute("hidden", uiConfig.features.reasoning_history_limit !== true);
-  document.querySelector("#runtime-tool-history-count-row")?.toggleAttribute("hidden", uiConfig.features.tool_history_limit !== true);
   document.querySelector("#runtime-full-request-logging-row")?.toggleAttribute(
     "hidden",
     uiConfig.features.full_request_logging !== true,
@@ -1287,31 +1277,13 @@ function runtimePayloadFromForm() {
     ...(uiConfig.features.deepseek_compatibility === true
       ? { deepseek_compatibility_enabled: runtimeDeepseekCompatibilityInput.checked }
       : {}),
-    ...(uiConfig.features.reasoning_history_limit === true
-      ? { reasoning_history_limit_enabled: runtimeReasoningHistoryLimitInput.checked,
-          reasoning_history_limit_count: historyLimitCount(runtimeReasoningHistoryCountInput.value, "reasoning 保留数量") }
-      : {}),
-    ...(uiConfig.features.tool_history_limit === true
-      ? { tool_history_limit_enabled: runtimeToolHistoryLimitInput.checked,
-          tool_history_limit_count: historyLimitCount(runtimeToolHistoryCountInput.value, "工具调用保留数量") }
+    ...(uiConfig.features.conversation_turn_limit === true
+      ? { conversation_turn_limit_enabled: runtimeConversationTurnLimitInput.checked }
       : {}),
     ...(uiConfig.features.full_request_logging === true
       ? { full_request_logging_enabled: runtimeFullRequestLoggingInput.checked }
       : {}),
   };
-}
-
-function historyLimitCount(value, label) {
-  const count = Number(value);
-  if (!Number.isInteger(count) || count < 1 || count > 100000) {
-    throw new Error(`${label}必须是 1 到 100000 之间的整数`);
-  }
-  return count;
-}
-
-function syncHistoryLimitInputs() {
-  runtimeReasoningHistoryCountInput.disabled = !runtimeReasoningHistoryLimitInput.checked;
-  runtimeToolHistoryCountInput.disabled = !runtimeToolHistoryLimitInput.checked;
 }
 
 function renderRuntimeSettingsSummary() {
@@ -1346,11 +1318,7 @@ function renderRuntimeSettings(settings) {
   runtimeShowLaunchCommandInput.checked = settings.show_provider_launch_command !== false;
   runtimeShowStatusUploadInput.checked = settings.show_status_upload !== false;
   runtimeDeepseekCompatibilityInput.checked = settings.deepseek_compatibility_enabled === true;
-  runtimeReasoningHistoryLimitInput.checked = settings.reasoning_history_limit_enabled === true;
-  runtimeToolHistoryLimitInput.checked = settings.tool_history_limit_enabled === true;
-  runtimeReasoningHistoryCountInput.value = String(settings.reasoning_history_limit_count ?? 260);
-  runtimeToolHistoryCountInput.value = String(settings.tool_history_limit_count ?? 85);
-  syncHistoryLimitInputs();
+  runtimeConversationTurnLimitInput.checked = settings.conversation_turn_limit_enabled === true;
   runtimeFullRequestLoggingInput.checked = settings.full_request_logging_enabled === true;
   const debugError = document.querySelector("#runtime-request-debug-error");
   if (debugError) {
@@ -4403,8 +4371,6 @@ document.addEventListener("visibilitychange", () => {
 themeMedia.addEventListener("change", () => {
   if (themePreference() === "system") applyTheme("system");
 });
-runtimeReasoningHistoryLimitInput.addEventListener("change", syncHistoryLimitInputs);
-runtimeToolHistoryLimitInput.addEventListener("change", syncHistoryLimitInputs);
 
 async function initialize() {
   await readUiConfig();

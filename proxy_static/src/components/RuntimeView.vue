@@ -14,10 +14,7 @@
       <label v-if="config.features?.provider_launch_command" class="setting-row setting-toggle"><span><strong>供应商临时启动命令</strong><small>在供应商配置列显示“临时启动”按钮</small></span><input v-model="settings.show_provider_launch_command" type="checkbox" /></label>
       <label v-if="config.features?.status_upload" class="setting-row setting-toggle"><span><strong>供应商上传检测</strong><small>在供应商配置列显示“上传检测”按钮</small></span><input v-model="settings.show_status_upload" type="checkbox" /></label>
       <label v-if="config.features?.deepseek_compatibility" class="setting-row setting-toggle"><span><strong>DeepSeek 兼容转换</strong><small>修复请求历史、工具调用和回复显示；关闭后停止这些转换。保存后对后续转发生效，模型映射独立生效</small></span><input v-model="settings.deepseek_compatibility_enabled" type="checkbox" /></label>
-      <label v-if="config.features?.reasoning_history_limit" class="setting-row setting-toggle"><span><strong>限制历史 reasoning 项</strong><small>普通对话仅转发设定数量的最近历史推理，默认 260 项；压缩请求保留完整历史。本轮继续思考，可能影响历史推理连续性。保存后对新请求生效</small></span><input v-model="settings.reasoning_history_limit_enabled" type="checkbox" /></label>
-      <label v-if="config.features?.reasoning_history_limit" class="setting-row"><span><strong>reasoning 保留数量（项）</strong><small>1 至 100000 的整数；关闭限制时保留此设置</small></span><input v-model.number="settings.reasoning_history_limit_count" type="number" min="1" max="100000" step="1" :disabled="!settings.reasoning_history_limit_enabled" required /></label>
-      <label v-if="config.features?.tool_history_limit" class="setting-row setting-toggle"><span><strong>限制历史工具调用</strong><small>普通对话仅转发设定数量的最近历史工具调用及对应结果，默认 85 组；压缩请求保留完整历史。可能影响历史细节，保存后对新请求生效</small></span><input v-model="settings.tool_history_limit_enabled" type="checkbox" /></label>
-      <label v-if="config.features?.tool_history_limit" class="setting-row"><span><strong>工具调用保留数量（组）</strong><small>1 至 100000 的整数；调用及对应结果成组保留</small></span><input v-model.number="settings.tool_history_limit_count" type="number" min="1" max="100000" step="1" :disabled="!settings.tool_history_limit_enabled" required /></label>
+      <label v-if="config.features?.conversation_turn_limit" class="setting-row setting-toggle"><span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩请求保留完整历史。保存后对新请求生效</small></span><input v-model="settings.conversation_turn_limit_enabled" type="checkbox" /></label>
       <label v-if="config.features?.full_request_logging" class="setting-row setting-toggle"><span><strong>完整请求日志</strong><small>调试时开启，后台保存请求头、正文及完整响应（敏感请求头脱敏）。默认关闭以减少开销；请求列表和 Token 统计始终保留，保存后对新请求生效</small><small v-if="settings.request_debug_status?.last_error" role="status">{{ settings.request_debug_status.last_error }}</small></span><input v-model="settings.full_request_logging_enabled" type="checkbox" /></label>
       <div class="setting-row setting-readonly-row"><span><strong>本地数据目录</strong><small>共享设置与两套协议数据均保存在此，不保存供应商 Key</small></span><div class="setting-path-value"><code>{{ settings.data_directory || '—' }}</code><button class="secondary-button setting-action-button" type="button" @click="copyPath">复制路径</button></div></div>
       <div class="setting-row setting-readonly-row"><span><strong>{{ config.config_location_label || '客户端配置文件' }}</strong><small>{{ config.config_location_hint || '配置片段的默认位置' }}</small></span><code>{{ settings.codex_config_file || config.config_location || '—' }}</code></div>
@@ -38,7 +35,7 @@ import { controlFetch, jsonOptions } from '../api.js'
 import UiSelect from './ui/UiSelect.vue'
 const props = defineProps({ config: { type: Object, required: true } })
 const emit = defineEmits(['launch-command-visibility-change', 'status-upload-visibility-change'])
-const settings = ref({ configured_port: 17890, active_port: 17890, database_path: '', health_status_url: '', console_ui: 'modern', show_provider_launch_command: true, show_status_upload: true, deepseek_compatibility_enabled: false, reasoning_history_limit_enabled: false, tool_history_limit_enabled: false, reasoning_history_limit_count: 260, tool_history_limit_count: 85, full_request_logging_enabled: false })
+const settings = ref({ configured_port: 17890, active_port: 17890, database_path: '', health_status_url: '', console_ui: 'modern', show_provider_launch_command: true, show_status_upload: true, deepseek_compatibility_enabled: false, conversation_turn_limit_enabled: false, full_request_logging_enabled: false })
 const timeoutOptions = [{ value: 60, label: '1 分钟' }, { value: 120, label: '2 分钟' }, { value: 300, label: '5 分钟' }, { value: 600, label: '10 分钟' }, { value: 1800, label: '30 分钟' }, { value: 3600, label: '1 小时' }, { value: 'custom', label: '自定义分钟' }, { value: 0, label: '永不' }]
 const timeoutPresetValues = new Set(timeoutOptions.filter(option => typeof option.value === 'number' && option.value > 0).map(option => option.value))
 const responseHeadersTimeoutSelection = ref(120)
@@ -58,11 +55,6 @@ function syncButtonVisibility() { emit('launch-command-visibility-change', setti
 async function loadSettings() { try { settings.value = { ...settings.value, ...(await controlFetch('/api/runtime-settings')) }; settings.value.health_status_url ||= ''; setTimeoutEditor(responseHeadersTimeoutSelection, responseHeadersTimeoutMinutes, settings.value.upstream_response_headers_timeout_seconds); setTimeoutEditor(streamIdleTimeoutSelection, streamIdleTimeoutMinutes, settings.value.upstream_stream_idle_timeout_seconds); syncButtonVisibility() } catch (error) { message.value = `读取失败：${error.message}` }; try { update.value = await controlFetch('/api/update') } catch {} }
 async function validateDatabase() { try { const result = await controlFetch('/api/runtime-settings/validate-database', jsonOptions('POST', { database_path: settings.value.database_path })); settings.value.database_path = result.database_path; message.value = `数据来源可用，已读取 ${result.provider_count} 个供应商。` } catch (error) { message.value = `数据来源不可用：${error.message}` } }
 async function testHealthUrl() { if (!settings.value.health_status_url) { message.value = '检测地址为空，保存后将关闭服务器检测数据。'; return }; try { const response = await fetch(settings.value.health_status_url, { cache: 'no-store', mode: 'cors' }); if (!response.ok) throw new Error(`HTTP ${response.status}`); const payload = await response.json(); if (!Array.isArray(payload.providers)) throw new Error('检测数据格式无效'); message.value = `检测地址可用，接口返回 ${payload.providers.length} 个供应商状态。` } catch (error) { message.value = `检测地址不可用：${error.message}` } }
-function historyLimitCount(value, label) {
-  const count = Number(value)
-  if (!Number.isInteger(count) || count < 1 || count > 100000) throw new Error(`${label}必须是 1 到 100000 之间的整数`)
-  return count
-}
 async function saveSettings() {
   saving.value = true
   message.value = ''
@@ -77,8 +69,7 @@ async function saveSettings() {
       ...(props.config.features?.provider_launch_command ? { show_provider_launch_command: settings.value.show_provider_launch_command } : {}),
       ...(props.config.features?.status_upload ? { show_status_upload: settings.value.show_status_upload } : {}),
       ...(props.config.features?.deepseek_compatibility ? { deepseek_compatibility_enabled: settings.value.deepseek_compatibility_enabled } : {}),
-      ...(props.config.features?.reasoning_history_limit ? { reasoning_history_limit_enabled: settings.value.reasoning_history_limit_enabled, reasoning_history_limit_count: historyLimitCount(settings.value.reasoning_history_limit_count, 'reasoning 保留数量') } : {}),
-      ...(props.config.features?.tool_history_limit ? { tool_history_limit_enabled: settings.value.tool_history_limit_enabled, tool_history_limit_count: historyLimitCount(settings.value.tool_history_limit_count, '工具调用保留数量') } : {}),
+      ...(props.config.features?.conversation_turn_limit ? { conversation_turn_limit_enabled: settings.value.conversation_turn_limit_enabled } : {}),
       ...(props.config.features?.full_request_logging ? { full_request_logging_enabled: settings.value.full_request_logging_enabled } : {})
     }
     settings.value = await controlFetch('/api/runtime-settings', jsonOptions('POST', payload))
