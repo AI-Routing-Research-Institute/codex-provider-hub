@@ -135,6 +135,7 @@ let uiConfig = {
     provider_launch_command: false,
     status_upload: false,
     deepseek_compatibility: false,
+    reasoning_history_limit: false,
     provider_catalog: false,
   },
 };
@@ -167,6 +168,7 @@ const runtimeConsoleUiInputs = [...document.querySelectorAll('input[name="runtim
 const runtimeShowLaunchCommandInput = document.querySelector("#runtime-show-launch-command");
 const runtimeShowStatusUploadInput = document.querySelector("#runtime-show-status-upload");
 const runtimeDeepseekCompatibilityInput = document.querySelector("#runtime-deepseek-compatibility");
+const runtimeReasoningHistoryLimitInput = document.querySelector("#runtime-reasoning-history-limit");
 const themeButton = document.querySelector("#theme-button");
 const themeMenu = document.querySelector("#theme-menu");
 const recovery = document.querySelector("#recovery");
@@ -435,6 +437,10 @@ function applyUiConfig(config) {
   document.querySelector("#runtime-deepseek-compatibility-row")?.toggleAttribute(
     "hidden",
     uiConfig.features.deepseek_compatibility !== true,
+  );
+  document.querySelector("#runtime-reasoning-history-limit-row")?.toggleAttribute(
+    "hidden",
+    uiConfig.features.reasoning_history_limit !== true,
   );
   renderProviderManagementState();
   const refreshButton = document.querySelector("#refresh-button");
@@ -1265,6 +1271,9 @@ function runtimePayloadFromForm() {
     ...(uiConfig.features.deepseek_compatibility === true
       ? { deepseek_compatibility_enabled: runtimeDeepseekCompatibilityInput.checked }
       : {}),
+    ...(uiConfig.features.reasoning_history_limit === true
+      ? { reasoning_history_limit_enabled: runtimeReasoningHistoryLimitInput.checked }
+      : {}),
   };
 }
 
@@ -1300,6 +1309,7 @@ function renderRuntimeSettings(settings) {
   runtimeShowLaunchCommandInput.checked = settings.show_provider_launch_command !== false;
   runtimeShowStatusUploadInput.checked = settings.show_status_upload !== false;
   runtimeDeepseekCompatibilityInput.checked = settings.deepseek_compatibility_enabled === true;
+  runtimeReasoningHistoryLimitInput.checked = settings.reasoning_history_limit_enabled === true;
   document.querySelector("#database-path").textContent = (
     uiConfig.features.provider_catalog === true
       ? settings.provider_catalog

@@ -334,6 +334,10 @@
             <span><strong>DeepSeek 兼容转换</strong><small>修复请求历史、工具调用和回复显示；关闭后停止这些转换。保存后对后续转发生效，模型映射独立生效</small></span>
             <input id="runtime-deepseek-compatibility" type="checkbox">
           </label>
+          <label id="runtime-reasoning-history-limit-row" class="setting-row setting-toggle" hidden>
+            <span><strong>限制历史 reasoning 项</strong><small>普通对话仅转发最近 300 项历史推理；压缩请求保留完整历史。本轮继续思考，可能影响历史推理连续性。保存后对新请求生效</small></span>
+            <input id="runtime-reasoning-history-limit" type="checkbox">
+          </label>
           <div class="setting-row setting-readonly-row">
             <span><strong>本地数据目录</strong><small>共享设置与两套协议数据均保存在此，不保存供应商 Key</small></span>
             <div class="setting-path-value">

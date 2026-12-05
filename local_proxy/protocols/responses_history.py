@@ -1,10 +1,63 @@
-"""Narrow compatibility for third-party reasoning replayed to GPT."""
+"""History transformations applied only to Responses sending copies."""
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Mapping
+
+
+REASONING_HISTORY_LIMIT = 300
+
+
+def limit_reasoning_history(payload: bytes, headers: Mapping[str, str]) -> bytes | None:
+    """Trim only the sending copy; compaction must see the complete history."""
+    try:
+        root = json.loads(payload)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(root, dict) or not isinstance(root.get("input"), list):
+        return None
+    client_metadata = root.get("client_metadata")
+    metadata_sources = [headers]
+    if isinstance(client_metadata, dict):
+        metadata_sources.append(client_metadata)
+    for source in metadata_sources:
+        if source.get("request_kind") == "compaction":
+            return None
+        raw = next((v for k, v in source.items() if k.lower() == "x-codex-turn-metadata"), None)
+        if isinstance(raw, str):
+            try:
+                metadata = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(metadata, dict) and metadata.get("request_kind") == "compaction":
+                return None
+    items = root["input"]
+    reasoning_indexes = [
+        index for index, item in enumerate(items)
+        if isinstance(item, dict) and item.get("type") == "reasoning"
+    ]
+    if len(reasoning_indexes) <= REASONING_HISTORY_LIMIT:
+        return None
+    removed_indexes = set(reasoning_indexes[:-REASONING_HISTORY_LIMIT])
+    removed_ids = {
+        items[index]["id"] for index in removed_indexes
+        if isinstance(items[index].get("id"), str)
+    }
+    retained_ids = {
+        item["id"] for index, item in enumerate(items)
+        if index not in removed_indexes and isinstance(item, dict)
+        and item.get("type") != "item_reference" and isinstance(item.get("id"), str)
+    }
+    removed_ids -= retained_ids
+    root["input"] = [
+        item for index, item in enumerate(items)
+        if index not in removed_indexes
+        and not (isinstance(item, dict) and item.get("type") == "item_reference"
+                 and isinstance(item.get("id"), str) and item["id"] in removed_ids)
+    ]
+    return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 # The DeepSeek Responses bridge uses a UUID plus an output index as its
