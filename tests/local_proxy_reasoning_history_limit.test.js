@@ -24,7 +24,7 @@ test("classic reasoning limit loads and saves both values and hides unsupported 
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
-    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {},
+    runtimeDeepseekCompatibilityInput: {}, runtimeReasoningHistoryLimitInput: {}, runtimeToolHistoryLimitInput: {},
     runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
     timeoutSecondsFromEditor: () => 300, setTimeoutEditor() {},
   });

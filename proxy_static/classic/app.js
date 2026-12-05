@@ -136,6 +136,7 @@ let uiConfig = {
     status_upload: false,
     deepseek_compatibility: false,
     reasoning_history_limit: false,
+    tool_history_limit: false,
     provider_catalog: false,
   },
 };
@@ -169,6 +170,7 @@ const runtimeShowLaunchCommandInput = document.querySelector("#runtime-show-laun
 const runtimeShowStatusUploadInput = document.querySelector("#runtime-show-status-upload");
 const runtimeDeepseekCompatibilityInput = document.querySelector("#runtime-deepseek-compatibility");
 const runtimeReasoningHistoryLimitInput = document.querySelector("#runtime-reasoning-history-limit");
+const runtimeToolHistoryLimitInput = document.querySelector("#runtime-tool-history-limit");
 const themeButton = document.querySelector("#theme-button");
 const themeMenu = document.querySelector("#theme-menu");
 const recovery = document.querySelector("#recovery");
@@ -441,6 +443,10 @@ function applyUiConfig(config) {
   document.querySelector("#runtime-reasoning-history-limit-row")?.toggleAttribute(
     "hidden",
     uiConfig.features.reasoning_history_limit !== true,
+  );
+  document.querySelector("#runtime-tool-history-limit-row")?.toggleAttribute(
+    "hidden",
+    uiConfig.features.tool_history_limit !== true,
   );
   renderProviderManagementState();
   const refreshButton = document.querySelector("#refresh-button");
@@ -1274,6 +1280,9 @@ function runtimePayloadFromForm() {
     ...(uiConfig.features.reasoning_history_limit === true
       ? { reasoning_history_limit_enabled: runtimeReasoningHistoryLimitInput.checked }
       : {}),
+    ...(uiConfig.features.tool_history_limit === true
+      ? { tool_history_limit_enabled: runtimeToolHistoryLimitInput.checked }
+      : {}),
   };
 }
 
@@ -1310,6 +1319,7 @@ function renderRuntimeSettings(settings) {
   runtimeShowStatusUploadInput.checked = settings.show_status_upload !== false;
   runtimeDeepseekCompatibilityInput.checked = settings.deepseek_compatibility_enabled === true;
   runtimeReasoningHistoryLimitInput.checked = settings.reasoning_history_limit_enabled === true;
+  runtimeToolHistoryLimitInput.checked = settings.tool_history_limit_enabled === true;
   document.querySelector("#database-path").textContent = (
     uiConfig.features.provider_catalog === true
       ? settings.provider_catalog

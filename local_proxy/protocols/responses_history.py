@@ -8,10 +8,16 @@ from typing import Any, Mapping
 
 
 REASONING_HISTORY_LIMIT = 300
+TOOL_HISTORY_LIMIT = 85
+_TOOL_OUTPUT_TYPES = {
+    "function_call": "function_call_output",
+    "custom_tool_call": "custom_tool_call_output",
+}
+_TOOL_CALL_TYPES = {output: call for call, output in _TOOL_OUTPUT_TYPES.items()}
 
 
-def limit_reasoning_history(payload: bytes, headers: Mapping[str, str]) -> bytes | None:
-    """Trim only the sending copy; compaction must see the complete history."""
+def _history_root(payload: bytes, headers: Mapping[str, str]) -> dict[str, Any] | None:
+    """Both history limits leave compaction requests unchanged."""
     try:
         root = json.loads(payload)
     except (UnicodeDecodeError, ValueError):
@@ -33,14 +39,11 @@ def limit_reasoning_history(payload: bytes, headers: Mapping[str, str]) -> bytes
                 continue
             if isinstance(metadata, dict) and metadata.get("request_kind") == "compaction":
                 return None
+    return root
+
+
+def _remove_history_items(root: dict[str, Any], removed_indexes: set[int]) -> bytes:
     items = root["input"]
-    reasoning_indexes = [
-        index for index, item in enumerate(items)
-        if isinstance(item, dict) and item.get("type") == "reasoning"
-    ]
-    if len(reasoning_indexes) <= REASONING_HISTORY_LIMIT:
-        return None
-    removed_indexes = set(reasoning_indexes[:-REASONING_HISTORY_LIMIT])
     removed_ids = {
         items[index]["id"] for index in removed_indexes
         if isinstance(items[index].get("id"), str)
@@ -58,6 +61,44 @@ def limit_reasoning_history(payload: bytes, headers: Mapping[str, str]) -> bytes
                  and isinstance(item.get("id"), str) and item["id"] in removed_ids)
     ]
     return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def limit_reasoning_history(payload: bytes, headers: Mapping[str, str]) -> bytes | None:
+    """Trim only the sending copy; compaction must see the complete history."""
+    root = _history_root(payload, headers)
+    if root is None:
+        return None
+    reasoning_indexes = [
+        index for index, item in enumerate(root["input"])
+        if isinstance(item, dict) and item.get("type") == "reasoning"
+    ]
+    if len(reasoning_indexes) <= REASONING_HISTORY_LIMIT:
+        return None
+    return _remove_history_items(root, set(reasoning_indexes[:-REASONING_HISTORY_LIMIT]))
+
+
+def limit_tool_history(payload: bytes, headers: Mapping[str, str]) -> bytes | None:
+    """Keep the latest 85 complete client tool pairs, preserving pending items."""
+    root = _history_root(payload, headers)
+    if root is None:
+        return None
+    calls: dict[tuple[str, str], list[int]] = {}
+    outputs: dict[tuple[str, str], list[int]] = {}
+    for index, item in enumerate(root["input"]):
+        if not isinstance(item, dict):
+            continue
+        kind, call_id = item.get("type"), item.get("call_id")
+        if not isinstance(kind, str) or not isinstance(call_id, str) or not call_id.strip():
+            continue
+        if kind in _TOOL_OUTPUT_TYPES:
+            calls.setdefault((kind, call_id), []).append(index)
+        elif kind in _TOOL_CALL_TYPES:
+            outputs.setdefault((_TOOL_CALL_TYPES[kind], call_id), []).append(index)
+    complete = sorted((key for key in calls if key in outputs), key=lambda key: calls[key][-1])
+    if len(complete) <= TOOL_HISTORY_LIMIT:
+        return None
+    removed = {index for key in complete[:-TOOL_HISTORY_LIMIT] for index in calls[key] + outputs[key]}
+    return _remove_history_items(root, removed)
 
 
 # The DeepSeek Responses bridge uses a UUID plus an output index as its
