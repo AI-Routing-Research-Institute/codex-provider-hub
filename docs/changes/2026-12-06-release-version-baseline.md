@@ -62,8 +62,8 @@ status = "verified"
 - `.venv\Scripts\python.exe -X utf8 -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：最终完整验证通过，0 项失败，未使用基线豁免；npm ci、构建、JS 语法及 Python/JS 全套通过。
 - `verify_ruleset(...)`：agent-delivery-main（21697881）验证通过。
 - 用实际远端标签快照 `origin/release-baseline` 与主线比较，6 条新增 verified 说明计算为 minor v1.14.0；本修复的 patch 说明不会改变该版本。
-- GitHub 发布结果在工作流和最终交付回复中提供；用户授权已获得。
+- 实现提交 e5140bd45505cb737d5fdd890db19bfe7dbc2083 的 pre-push 完整验证通过，0 项失败；最终说明提交继续执行完整门禁。GitHub 发布结果在工作流和最终交付回复中提供；用户授权已获得。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/106
