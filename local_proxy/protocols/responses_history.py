@@ -7,8 +7,17 @@ import re
 from typing import Any, Mapping
 
 
-REASONING_HISTORY_LIMIT = 300
+REASONING_HISTORY_LIMIT = 260
 TOOL_HISTORY_LIMIT = 85
+HISTORY_LIMIT_MAX = 100000
+
+
+def validate_history_limit(value: Any, label: str = "历史保留数量") -> int:
+    if type(value) is not int or not 1 <= value <= HISTORY_LIMIT_MAX:
+        raise ValueError(f"{label}必须是 1 到 {HISTORY_LIMIT_MAX} 之间的整数")
+    return value
+
+
 _TOOL_OUTPUT_TYPES = {
     "function_call": "function_call_output",
     "custom_tool_call": "custom_tool_call_output",
@@ -63,8 +72,9 @@ def _remove_history_items(root: dict[str, Any], removed_indexes: set[int]) -> by
     return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def limit_reasoning_history(payload: bytes, headers: Mapping[str, str]) -> bytes | None:
+def limit_reasoning_history(payload: bytes, headers: Mapping[str, str], *, limit: int = REASONING_HISTORY_LIMIT) -> bytes | None:
     """Trim only the sending copy; compaction must see the complete history."""
+    limit = validate_history_limit(limit)
     root = _history_root(payload, headers)
     if root is None:
         return None
@@ -72,13 +82,14 @@ def limit_reasoning_history(payload: bytes, headers: Mapping[str, str]) -> bytes
         index for index, item in enumerate(root["input"])
         if isinstance(item, dict) and item.get("type") == "reasoning"
     ]
-    if len(reasoning_indexes) <= REASONING_HISTORY_LIMIT:
+    if len(reasoning_indexes) <= limit:
         return None
-    return _remove_history_items(root, set(reasoning_indexes[:-REASONING_HISTORY_LIMIT]))
+    return _remove_history_items(root, set(reasoning_indexes[:-limit]))
 
 
-def limit_tool_history(payload: bytes, headers: Mapping[str, str]) -> bytes | None:
-    """Keep the latest 85 complete client tool pairs, preserving pending items."""
+def limit_tool_history(payload: bytes, headers: Mapping[str, str], *, limit: int = TOOL_HISTORY_LIMIT) -> bytes | None:
+    """Keep the configured number of complete tool pairs, preserving pending items."""
+    limit = validate_history_limit(limit)
     root = _history_root(payload, headers)
     if root is None:
         return None
@@ -95,9 +106,9 @@ def limit_tool_history(payload: bytes, headers: Mapping[str, str]) -> bytes | No
         elif kind in _TOOL_CALL_TYPES:
             outputs.setdefault((_TOOL_CALL_TYPES[kind], call_id), []).append(index)
     complete = sorted((key for key in calls if key in outputs), key=lambda key: calls[key][-1])
-    if len(complete) <= TOOL_HISTORY_LIMIT:
+    if len(complete) <= limit:
         return None
-    removed = {index for key in complete[:-TOOL_HISTORY_LIMIT] for index in calls[key] + outputs[key]}
+    removed = {index for key in complete[:-limit] for index in calls[key] + outputs[key]}
     return _remove_history_items(root, removed)
 
 

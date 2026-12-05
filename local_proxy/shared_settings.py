@@ -22,6 +22,7 @@ from local_proxy.core import (
     retry_policy_from_mapping,
 )
 from local_proxy.paths import display_path, resolve_user_path
+from local_proxy.protocols.responses_history import REASONING_HISTORY_LIMIT, TOOL_HISTORY_LIMIT, validate_history_limit
 
 
 APP_DATA_DIRECTORY_NAME = ".codex-local-proxy"
@@ -124,6 +125,8 @@ def default_protocol_settings() -> dict[str, Any]:
         "deepseek_compatibility_enabled": False,
         "reasoning_history_limit_enabled": False,
         "tool_history_limit_enabled": False,
+        "reasoning_history_limit_count": REASONING_HISTORY_LIMIT,
+        "tool_history_limit_count": TOOL_HISTORY_LIMIT,
         "full_request_logging_enabled": False,
     }
 
@@ -275,6 +278,11 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
     full_logging = payload.get("full_request_logging_enabled")
     if isinstance(full_logging, bool):
         settings["full_request_logging_enabled"] = full_logging
+    for field in ("reasoning_history_limit_count", "tool_history_limit_count"):
+        try:
+            settings[field] = validate_history_limit(payload.get(field))
+        except ValueError:
+            pass
     return settings
 
 
@@ -321,6 +329,11 @@ def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
     full_logging = settings.get("full_request_logging_enabled")
     if isinstance(full_logging, bool):
         normalized["full_request_logging_enabled"] = full_logging
+    for field in ("reasoning_history_limit_count", "tool_history_limit_count"):
+        try:
+            normalized[field] = validate_history_limit(settings.get(field))
+        except ValueError:
+            pass
     _write_json_object(path, normalized)
 
 
@@ -554,6 +567,11 @@ class SharedRuntimeCoordinator:
             raise ValueError("历史工具调用限制设置必须是布尔值")
         if "full_request_logging_enabled" in payload and not isinstance(payload["full_request_logging_enabled"], bool):
             raise ValueError("完整请求日志设置必须是布尔值")
+        if service_id == "codex":
+            for field, label in (("reasoning_history_limit_count", "历史 reasoning 保留数量"),
+                                 ("tool_history_limit_count", "历史工具调用保留数量")):
+                if field in payload:
+                    validate_history_limit(payload[field], label)
         source, loaded = self._prepare_database(database_value)
         with self._lock:
             self.settings_store.replace_runtime(
