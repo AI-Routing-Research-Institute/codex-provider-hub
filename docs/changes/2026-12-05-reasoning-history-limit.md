@@ -68,7 +68,8 @@ status = "verified"
 - `.venv/Scripts/python.exe` 调用 `scripts.team_policy.run_full_verification()`（附加 `_run_capture` 日志包装）：全量门禁通过，耗时 188.81 秒；执行 `npm ci --prefix proxy_static`、`npm run build --prefix proxy_static`、全部 `node --check`、Python discover（654 项）与全部 20 个 JS 测试文件。Python 4 项失败与 merge-base 基线相同，无新增失败；JS 全部通过。日志位于本机临时目录 `reasoning-history-limit-validation-20261205`，不提交。
 - 隔离测试实例 `127.0.0.1:17991`（临时配置与数据库）：浏览器确认经典界面初始关闭，开启保存后新版界面读取为开启；新版关闭保存并刷新后仍关闭。未修改当前运行中转配置。
 - `git diff --check`：通过。
+- 提交 `d2042a2` rebase 到最新 `origin/main` 后，由 `git push` 触发 `.githooks/pre-push` 再次执行完整门禁：通过，忽略基线既有失败 4 项，无新增失败。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/101
