@@ -60,8 +60,8 @@ status = "verified"
 - `node --test tests/local_proxy_conversation_turn_limit.test.js tests/local_proxy_full_request_logging.test.js`：5 个测试通过。
 - `.venv\Scripts\python.exe -X utf8 -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：最终完整验证通过；`npm ci`、Vite 构建、全部 JS 语法检查通过，Python/JS 全套与 merge-base `0fae3456326a03f6a65c73eacd58e9eef585a3c4` 比较仅有 4 项基线既有失败，无新增失败。
 - `verify_ruleset('AI-Routing-Research-Institute/codex-provider-hub', token=...)`：`agent-delivery-main`（21697881）验证通过；凭据仅内存读取。
-- `git diff --check`：通过。提交后的准确 HEAD 仍由 pre-push 门禁重新完整验证；不跳过 hooks。
+- `git diff --check`：通过。实现提交 `53f1da5e636f8f32f53d92ee0c45b182300b95e6` 的 pre-push 全量验证通过（4 项基线既有失败，无新增失败）；补齐本 PR 链接后，最终准确 HEAD 继续由 pre-push 完整验证，不跳过 hooks。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/105
