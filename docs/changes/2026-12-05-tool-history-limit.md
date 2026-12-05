@@ -67,8 +67,9 @@ status = "verified"
 - `.venv\Scripts\python.exe -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：完整验证通过；`npm ci --prefix proxy_static`、`npm run build --prefix proxy_static`、全部 JS 语法检查和 21 个 JS 测试文件通过；Python 全量测试仅 4 项基线既有失败，无新增失败。日志：`%TEMP%/tool-history-limit-validation-20261205/full-verification.log`。
 - Python 基线既有失败：`test_status_provider_upload.StatusProviderUploadTests` 的 `test_importer_rejects_duplicate_provider_without_overwriting`、`test_management_keeps_unlisted_source_order_with_partial_order_file`、`test_status_management_orders_providers_from_order_file`，以及 `test_team_policy.VerificationBaselineTests.test_baseline_cache_roundtrip_and_stale_cleanup`。
 - 浏览器连接独立 `127.0.0.1:17992` 临时数据实例：经典界面默认关闭 → 开启并保存 → 新版读取为开启 → 关闭并保存 → 刷新仍关闭；两套界面均在 reasoning 下方展示新设置。未修改实际运行设置，临时实例已停止。
-- `git diff --check`：通过。交付前 pre-push 将针对最终提交重新完整验证。
+- `git -c url.https://github.com/.insteadOf=git@github.com: -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin feat/tool-history-limit`：pre-push 对准确 HEAD 重新完整验证通过，忽略基线既有失败 4 项，无新增失败。推送日志：`%TEMP%/tool-history-limit-validation-20261205/pre-push.log`。
+- `git diff --check`：通过。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/102
