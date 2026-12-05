@@ -19,7 +19,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: main
+          ref: ${{ github.sha }}
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -28,7 +28,7 @@ jobs:
         id: plan
         shell: bash
         run: |
-          base_tag="$(git describe --tags --match 'v*' --abbrev=0)"
+          base_tag="$(python scripts/team_policy.py release-base)"
           python scripts/team_policy.py release-plan --base-tag "$base_tag" --head "$GITHUB_SHA" | tee .build-release-plan.json
           release="$(python -c 'import json,sys; print(str(json.load(open(".build-release-plan.json"))["release"]).lower())')"
           tag="$(python -c 'import json; print(json.load(open(".build-release-plan.json"))["tag"] or "")')"

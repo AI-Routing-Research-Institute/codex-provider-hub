@@ -334,6 +334,9 @@ class RepositoryGovernanceAssetTests(unittest.TestCase):
         self.assertIn("windows-release.yml", workflow)
         self.assertIn("macos-release.yml", workflow)
         self.assertIn("workflow run", workflow)
+        self.assertIn("python scripts/team_policy.py release-base", workflow)
+        self.assertIn("ref: ${{ github.sha }}", workflow)
+        self.assertNotIn("git describe", workflow)
 
     def test_release_workflows_render_notes_from_records(self) -> None:
         for name in ("windows-release.yml", "macos-release.yml"):
@@ -342,6 +345,8 @@ class RepositoryGovernanceAssetTests(unittest.TestCase):
             )
             if name == "windows-release.yml":
                 self.assertIn("release-notes", workflow)
+                self.assertIn("release-base --before $env:RELEASE_TAG", workflow)
+                self.assertNotIn("git describe", workflow)
 
 
 class VerificationBaselineTests(unittest.TestCase):
@@ -442,8 +447,8 @@ class VerificationBaselineTests(unittest.TestCase):
             def fake_path(merge_base: str) -> Path:
                 return Path(temp) / f"{merge_base}.json"
 
-            self.assertIsNone(read_baseline_cache("new-base"))
             with mock.patch.object(team_policy, "_baseline_cache_path", fake_path):
+                self.assertIsNone(read_baseline_cache("new-base"))
                 write_baseline_cache("new-base", {"python": ["tests.x.Y.test_z"], "node": {}})
                 loaded = read_baseline_cache("new-base")
 

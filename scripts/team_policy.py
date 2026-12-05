@@ -159,6 +159,15 @@ def highest_bump(bumps: list[str]) -> str:
     return max(bumps, key=order.get, default="none")
 
 
+def latest_release_tag(tags: list[str], *, before: str | None = None) -> str:
+    ceiling = parse_version(before) if before is not None else None
+    candidates = [tag for tag in tags if VERSION_RE.fullmatch(tag)
+                  and (ceiling is None or parse_version(tag) < ceiling)]
+    if not candidates:
+        raise PolicyError("没有可用的历史语义版本标签，无法确定发布基线")
+    return max(candidates, key=parse_version)
+
+
 def build_release_plan(base_tag: str, records: list[ChangeRecord]) -> dict[str, object]:
     bumps = [record.metadata["release_bump"] for record in records]
     bump = highest_bump(bumps)
@@ -246,7 +255,13 @@ def render_release_notes(tag: str, records: list[ChangeRecord]) -> str:
 
 
 def release_records(base_tag: str, head: str) -> list[ChangeRecord]:
-    records = _change_records_for_range(base_tag, head)
+    # Release tags can point to a parallel/rebuilt history. Compare snapshots,
+    # not the merge-base, to avoid including already published change records.
+    paths = _paths_from_git(
+        ["diff", "--diff-filter=A", "--name-only", base_tag, head, "--", "docs/changes"]
+    )
+    records = [parse_change_record(Path(path)) for path in paths
+               if path.endswith(".md") and not path.endswith("template.md")]
     for record in records:
         validate_change_record(record, required_status="verified")
     return records
@@ -772,6 +787,8 @@ def main(argv: list[str] | None = None) -> int:
     ruleset_parser.add_argument("--dry-run", action="store_true")
     verify_parser = subparsers.add_parser("verify-ruleset")
     verify_parser.add_argument("--repo", required=True)
+    release_base_parser = subparsers.add_parser("release-base")
+    release_base_parser.add_argument("--before")
     release_plan_parser = subparsers.add_parser("release-plan")
     release_plan_parser.add_argument("--base-tag", required=True)
     release_plan_parser.add_argument("--head", required=True)
@@ -793,6 +810,8 @@ def main(argv: list[str] | None = None) -> int:
             validate_pr(args.base, args.head)
         elif args.command == "configure-ruleset":
             configure_ruleset(args.repo, dry_run=args.dry_run)
+        elif args.command == "release-base":
+            print(latest_release_tag(run_git(["tag", "--list", "v*"]).splitlines(), before=args.before))
         elif args.command == "release-plan":
             command_release_plan(args.base_tag, args.head)
         elif args.command == "release-notes":

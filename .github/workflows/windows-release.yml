@@ -127,7 +127,8 @@ jobs:
       - name: Generate release notes from verified change records
         shell: pwsh
         run: |
-          $previous = git describe --tags --match "v*" --exclude $env:RELEASE_TAG --abbrev=0
+          $previous = python scripts/team_policy.py release-base --before $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw "Could not determine previous release tag" }
           New-Item -ItemType Directory -Force -Path .build | Out-Null
           python scripts\team_policy.py release-notes `
             --base-tag $previous `
