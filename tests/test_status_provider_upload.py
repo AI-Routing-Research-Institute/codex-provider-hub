@@ -75,7 +75,7 @@ timeout_seconds = 90
                 '["alpha"]\n', encoding="utf-8"
             )
 
-            loaded = load_config(config)
+            loaded = load_config(config, resolver=lambda *_args, **_kwargs: ["1.1.1.1"])
 
         self.assertEqual(
             [provider.provider_id for provider in loaded.providers],
@@ -152,7 +152,7 @@ timeout_seconds = 90
                 '["second", "first"]\n', encoding="utf-8"
             )
 
-            loaded = load_config(config)
+            loaded = load_config(config, resolver=lambda *_args, **_kwargs: ["1.1.1.1"])
 
         self.assertEqual([provider.provider_id for provider in loaded.providers], ["second", "first"])
 
@@ -397,7 +397,7 @@ timeout_seconds = 90
 
             self.assertIn("已存在", str(captured.exception))
             self.assertFalse((root / "secrets").exists())
-            self.assertEqual(load_config(config).providers[0].name, "Existing")
+            self.assertEqual(load_config(config, resolver=lambda *_args, **_kwargs: ["1.1.1.1"]).providers[0].name, "Existing")
 
     def test_restart_failure_rolls_back_imported_files_and_dropin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
