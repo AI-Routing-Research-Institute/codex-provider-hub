@@ -65,4 +65,4 @@ Codex 两套界面只有开启/关闭，开启时固定保留 300 项 reasoning 
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/104
