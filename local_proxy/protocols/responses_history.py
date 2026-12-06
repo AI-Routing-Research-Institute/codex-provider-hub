@@ -27,29 +27,14 @@ _ASSISTANT_TYPES = frozenset(_TOOL_OUTPUT_TYPES) | {
 }
 
 
-def _history_root(payload: bytes, headers: Mapping[str, str]) -> dict[str, Any] | None:
-    """History limiting leaves compaction requests unchanged."""
+def _history_root(payload: bytes) -> dict[str, Any] | None:
+    """Parse the explicit history for normal and compaction sending copies."""
     try:
         root = json.loads(payload)
     except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(root, dict) or not isinstance(root.get("input"), list):
         return None
-    client_metadata = root.get("client_metadata")
-    metadata_sources = [headers]
-    if isinstance(client_metadata, dict):
-        metadata_sources.append(client_metadata)
-    for source in metadata_sources:
-        if source.get("request_kind") == "compaction":
-            return None
-        raw = next((v for k, v in source.items() if k.lower() == "x-codex-turn-metadata"), None)
-        if isinstance(raw, str):
-            try:
-                metadata = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(metadata, dict) and metadata.get("request_kind") == "compaction":
-                return None
     return root
 
 
@@ -117,10 +102,10 @@ def limit_conversation_history(payload: bytes, headers: Mapping[str, str]) -> by
     """Drop old history from the sending copy, keeping at most 99 assistant runs.
 
     Keep system/developer instructions and the question preceding the retained
-    replies. Unknown items are preserved as opaque boundaries. Compaction and
-    histories already below the limit retain their original bytes.
+    replies. Unknown items are preserved as opaque boundaries. Compaction uses
+    the same limit; histories already below it retain their original bytes.
     """
-    root = _history_root(payload, headers)
+    root = _history_root(payload)
     if root is None:
         return None
     result = None

@@ -5460,9 +5460,11 @@ async def _forward_request_with_lease(
     attempt = 1
     item_id_repairs = 0
     repaired_item_indexes_by_provider: dict[str, set[int]] = {}
-    responses_request = upstream_path.strip("/").casefold() == "responses"
+    responses_path = upstream_path.strip("/").casefold()
+    responses_request = responses_path == "responses"
     upstream_request_body = request_body
-    if responses_request and request.method == "POST" and conversation_turn_limit_enabled:
+    if (responses_path in {"responses", "responses/compact"}
+            and request.method == "POST" and conversation_turn_limit_enabled):
         trimmed = await asyncio.to_thread(limit_conversation_history, request_body, request.headers)
         if trimmed is not None:
             upstream_request_body = trimmed

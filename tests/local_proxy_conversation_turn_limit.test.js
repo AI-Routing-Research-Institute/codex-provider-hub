@@ -84,6 +84,8 @@ test("both interfaces offer a single default-off history toggle and explain dele
   for (const source of [html, vue]) {
     assert.match(source, /限制历史对话至 99 轮/);
     assert.match(source, /默认关闭.*直接删除更早历史.*丢失相应上下文/);
+    assert.match(source, /普通与压缩请求均仅发送最近最多 99 轮/);
+    assert.match(source, /压缩摘要不包含被删除的早期历史/);
     assert.doesNotMatch(source, /reasoning_history_limit|tool_history_limit|runtime-reasoning-history|runtime-tool-history/);
   }
   assert.doesNotMatch(classic, /reasoning_history_limit|tool_history_limit|runtime-reasoning-history|runtime-tool-history/);
