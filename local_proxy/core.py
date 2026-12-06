@@ -803,7 +803,62 @@ class UsageStore:
                 WHERE succeeded IS NULL
                 """
             )
+            self._initialize_source_usage(connection)
             self._recover_interrupted_requests(connection)
+
+    def _initialize_source_usage(self, connection: sqlite3.Connection) -> None:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='client_source_usage'"
+        ).fetchone()
+        if exists:
+            return
+        connection.execute(
+            "CREATE TABLE client_source_usage (source_id TEXT PRIMARY KEY, "
+            "request_count INTEGER NOT NULL, input_tokens INTEGER NOT NULL, "
+            "output_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL, last_requested_at REAL NOT NULL)"
+        )
+        # Backfill only when creating the aggregate table. History is regularly
+        # pruned, while these content-free counters survive pruning and restarts.
+        connection.execute(
+            """INSERT INTO client_source_usage
+            SELECT source_id, COUNT(*), SUM(input_tokens), SUM(output_tokens),
+                   SUM(total_tokens), MAX(started_at)
+            FROM (SELECT *, json_extract(CASE WHEN json_valid(session_context_json)
+                 THEN session_context_json ELSE '{}' END, '$.source_id') AS source_id
+                 FROM request_history)
+            WHERE typeof(source_id) = 'text' AND source_id != '' GROUP BY source_id"""
+        )
+
+    @staticmethod
+    def _add_source_usage(connection, source_id, started_at, usage=None) -> None:
+        if not source_id:
+            return
+        connection.execute(
+            """INSERT INTO client_source_usage VALUES (?, 1, ?, ?, ?, ?)
+            ON CONFLICT(source_id) DO UPDATE SET
+              request_count = request_count + 1,
+              input_tokens = input_tokens + excluded.input_tokens,
+              output_tokens = output_tokens + excluded.output_tokens,
+              total_tokens = total_tokens + excluded.total_tokens,
+              last_requested_at = MAX(last_requested_at, excluded.last_requested_at)""",
+            (source_id, max(0, usage.input_tokens) if usage else 0,
+             max(0, usage.output_tokens) if usage else 0,
+             max(0, usage.total_tokens) if usage else 0, started_at),
+        )
+
+    def source_usage(self) -> dict[str, dict[str, Any]]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                """SELECT source_id, SUM(request_count), SUM(input_tokens), SUM(output_tokens),
+                          SUM(total_tokens), MAX(last_requested_at)
+                FROM (SELECT * FROM client_source_usage UNION ALL
+                      SELECT json_extract(CASE WHEN json_valid(session_context_json)
+                        THEN session_context_json ELSE '{}' END, '$.source_id'),
+                        1, 0, 0, 0, started_at FROM inflight_requests)
+                WHERE typeof(source_id) = 'text' AND source_id != '' GROUP BY source_id"""
+            ).fetchall()
+        return {row[0]: {"request_count": row[1], "input_tokens": row[2], "output_tokens": row[3],
+                         "total_tokens": row[4], "last_requested_at": round(row[5] * 1000)} for row in rows}
 
     def _recover_interrupted_requests(self, connection: sqlite3.Connection) -> None:
         recovered_at = time.time()
@@ -837,6 +892,8 @@ class UsageStore:
             """,
             (recovered_at, recovered_at, recovered_at),
         )
+        for context, started in connection.execute("SELECT session_context_json, started_at FROM inflight_requests"):
+            self._add_source_usage(connection, decode_context(context).get("source_id"), started)
         connection.execute("DELETE FROM inflight_requests")
 
     def start_inflight_request(
@@ -1099,6 +1156,7 @@ class UsageStore:
                 """,
                 values,
             )
+            self._add_source_usage(connection, attribution.get("source_id"), started, token_usage)
             if request_id is not None:
                 connection.execute(
                     "DELETE FROM inflight_requests WHERE run_id = ? AND request_id = ?",
@@ -3741,7 +3799,7 @@ def create_proxy_app(
     )
     source_store = client_source_store or ClientSourceStore()
     app.add_middleware(ProxyNetworkMiddleware, allow_lan_access=allow_lan_access, client_source_store=source_store)
-    register_source_routes(app, "/control", source_store)
+    register_source_routes(app, "/control", source_store, (usage_store,))
 
     @app.get("/healthz")
     async def health() -> dict[str, Any]:

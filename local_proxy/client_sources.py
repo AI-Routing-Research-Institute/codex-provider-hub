@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import re
+import sqlite3
 import threading
 import uuid
 from pathlib import Path
@@ -155,10 +156,36 @@ class ClientSourceStore:
         return None
 
 
-def register_source_routes(app, prefix, store):
+def source_usage_snapshot(usage_stores):
+    totals, seen = {}, set()
+    for usage_store in usage_stores:
+        if usage_store is None:
+            continue
+        identity = usage_store.path.resolve()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        for source_id, usage in usage_store.source_usage().items():
+            total = totals.setdefault(source_id, {"request_count": 0, "input_tokens": 0, "output_tokens": 0,
+                                                  "total_tokens": 0, "last_requested_at": None})
+            for field in ("request_count", "input_tokens", "output_tokens", "total_tokens"):
+                total[field] += usage[field]
+            total["last_requested_at"] = max(total["last_requested_at"] or 0, usage["last_requested_at"] or 0) or None
+    return totals
+
+
+def register_source_routes(app, prefix, store, usage_stores=()):
     @app.get(prefix + "/api/client-sources")
     async def list_sources():
-        return JSONResponse({"items": store.list()}, headers={"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        try:
+            usage = await asyncio.to_thread(source_usage_snapshot, usage_stores)
+        except (OSError, sqlite3.Error):
+            return JSONResponse({"detail": "无法读取来源调用统计，请稍后重试"}, status_code=503, headers=headers)
+        empty = {"request_count": 0, "input_tokens": 0, "output_tokens": 0,
+                 "total_tokens": 0, "last_requested_at": None}
+        return JSONResponse({"items": [{**item, "usage": usage.get(item["id"], empty)} for item in store.list()],
+                             "usage_available": any(current is not None for current in usage_stores)}, headers=headers)
 
     @app.post(prefix + "/api/client-sources/{source_id}/copy-key")
     async def copy_source_key(source_id: str, request: Request):
