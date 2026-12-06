@@ -48,7 +48,7 @@ import { controlFetch, jsonOptions } from '../api.js'
 import UiIcon from './ui/UiIcon.vue'
 const items = ref([])
 const loading = ref(true)
-const usageAvailable = ref(true)
+const usageAvailable = ref(false)
 const editorDialog = ref(null)
 const loadError = ref('')
 const busy = ref(false)
@@ -107,7 +107,7 @@ async function load() {
   if (loading.value && items.value.length) return
   loading.value = true
   const sequence = ++loadSequence
-  try { const payload = await controlFetch('/api/client-sources'); if (sequence === loadSequence) { items.value = payload.items; usageAvailable.value = payload.usage_available !== false; loadError.value = '' } }
+  try { const payload = await controlFetch('/api/client-sources'); if (sequence === loadSequence) { items.value = payload.items; usageAvailable.value = payload.usage_available === true; loadError.value = '' } }
   catch (error) { if (sequence === loadSequence) loadError.value = `读取失败：${error.message}` }
   finally { if (sequence === loadSequence) loading.value = false }
 }
