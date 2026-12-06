@@ -61,8 +61,8 @@ status = "verified"
 - `.venv\Scripts\python.exe -X utf8 -m unittest tests.test_conversation_turn_limit tests.test_responses_compatibility tests.test_session_attribution -q`：62项通过。
 - `.venv\Scripts\python.exe -X utf8 -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：完整验证通过，0项基线失败、0项新增失败；npm ci、生产构建、JS语法及Python/JS测试全套通过。
 - `verify_ruleset`：agent-delivery-main（21697881）验证通过。测试仅用模拟上游与临时数据库，未触发用户聊天压缩、真实上游调用或服务重启。
-- 最终PR待补。
+- 实现准确提交 b9f77253a4e0d8b67722239ac7c54424765f10f2 的 pre-push 完整验证零失败；最终说明提交继续执行完整门禁。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/111
