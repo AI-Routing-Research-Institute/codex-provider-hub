@@ -22,6 +22,7 @@ from local_proxy.core import (
     retry_policy_from_mapping,
 )
 from local_proxy.paths import display_path, resolve_user_path
+from local_proxy.network_access import local_lan_addresses
 
 
 APP_DATA_DIRECTORY_NAME = ".codex-local-proxy"
@@ -99,6 +100,7 @@ def default_shared_settings() -> dict[str, Any]:
     return {
         "schema_version": SHARED_SETTINGS_VERSION,
         "port": DEFAULT_PORT,
+        "lan_access_enabled": False,
         "database_path": display_path(DEFAULT_DATABASE),
         "retry": RetryPolicy().as_public_dict(),
         "health_status_url": None,
@@ -151,6 +153,8 @@ def load_shared_settings(path: Path | None = None) -> dict[str, Any]:
     target = path or shared_settings_path()
     payload = _read_json_object(target)
     settings = default_shared_settings()
+    if isinstance(payload.get("lan_access_enabled"), bool):
+        settings["lan_access_enabled"] = payload["lan_access_enabled"]
 
     port = payload.get("port")
     if isinstance(port, int) and not isinstance(port, bool) and 1024 <= port <= 65535:
@@ -194,6 +198,8 @@ def load_shared_settings(path: Path | None = None) -> dict[str, Any]:
 
 def _shared_settings_from_mapping(payload: dict[str, Any]) -> dict[str, Any]:
     settings = default_shared_settings()
+    if isinstance(payload.get("lan_access_enabled"), bool):
+        settings["lan_access_enabled"] = payload["lan_access_enabled"]
     port = payload.get("port")
     if isinstance(port, int) and not isinstance(port, bool) and 1024 <= port <= 65535:
         settings["port"] = port
@@ -355,9 +361,12 @@ class SharedSettingsStore:
         console_ui: str,
         upstream_stream_idle_timeout_seconds: int | None,
         upstream_response_headers_timeout_seconds: int | None,
+        lan_access_enabled: bool | None = None,
     ) -> None:
         with self._lock:
             candidate = dict(self._settings)
+            if lan_access_enabled is not None:
+                candidate["lan_access_enabled"] = lan_access_enabled
             candidate.update(
                 port=port,
                 database_path=display_path(database_path),
@@ -393,9 +402,12 @@ class SharedRuntimeCoordinator:
         profiles: Iterable[Any],
         *,
         active_port: int,
+        active_lan_access_enabled: bool = False,
     ) -> None:
         self.settings_store = settings_store
         self.active_port = active_port
+        self.active_lan_access_enabled = active_lan_access_enabled
+        self.lan_addresses = local_lan_addresses()
         self._lock = threading.RLock()
         self.profiles = {profile.service_id: profile for profile in profiles}
         if set(self.profiles) != set(SERVICE_IDS):
@@ -432,7 +444,12 @@ class SharedRuntimeCoordinator:
         return {
             "configured_port": settings["port"],
             "active_port": self.active_port,
-            "restart_required": settings["port"] != self.active_port,
+            "lan_access_enabled": settings["lan_access_enabled"],
+            "active_lan_access_enabled": self.active_lan_access_enabled,
+            "lan_proxy_urls": [f"http://{address}:{settings['port']}/v1" for address in self.lan_addresses]
+                              if settings["lan_access_enabled"] else [],
+            "restart_required": (settings["port"] != self.active_port
+                                 or settings["lan_access_enabled"] != self.active_lan_access_enabled),
             "database_path": settings["database_path"],
             "health_status_url": settings["health_status_url"],
             "console_ui": settings["console_ui"],
@@ -541,6 +558,9 @@ class SharedRuntimeCoordinator:
             raise ValueError("历史对话轮次限制设置必须是布尔值")
         if "full_request_logging_enabled" in payload and not isinstance(payload["full_request_logging_enabled"], bool):
             raise ValueError("完整请求日志设置必须是布尔值")
+        lan_access_enabled = payload.get("lan_access_enabled", current_settings["lan_access_enabled"])
+        if type(lan_access_enabled) is not bool:
+            raise ValueError("局域网访问设置必须是布尔值")
         source, loaded = self._prepare_database(database_value)
         with self._lock:
             self.settings_store.replace_runtime(
@@ -548,6 +568,7 @@ class SharedRuntimeCoordinator:
                 database_path=source,
                 health_status_url=health_url,
                 console_ui=console_ui,
+                lan_access_enabled=lan_access_enabled,
                 upstream_stream_idle_timeout_seconds=stream_idle_timeout_seconds,
                 upstream_response_headers_timeout_seconds=response_headers_timeout_seconds,
             )

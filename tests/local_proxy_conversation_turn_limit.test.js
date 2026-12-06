@@ -24,7 +24,7 @@ test("classic conversation limit loads and saves both values and hides unsupport
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
-    runtimeDeepseekCompatibilityInput: {}, runtimeConversationTurnLimitInput: {}, runtimeFullRequestLoggingInput: {},
+    runtimeLanAccessInput: {}, runtimeDeepseekCompatibilityInput: {}, runtimeConversationTurnLimitInput: {}, runtimeFullRequestLoggingInput: {},
     runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
     timeoutSecondsFromEditor: () => 300, setTimeoutEditor() {},
   });

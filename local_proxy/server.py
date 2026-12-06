@@ -13,7 +13,6 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.background import BackgroundTask
 
@@ -23,6 +22,8 @@ from local_proxy.control_ui import (
     select_control_ui,
 )
 from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
+from local_proxy.client_sources import ClientSourceStore, register_source_routes
+from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.core import (
     CONTROL_ASSET_DIR,
     RECOVERY_HISTORY_API_LIMIT,
@@ -178,6 +179,8 @@ def create_unified_proxy_app(
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     diagnostic_log: DiagnosticLog | None = None,
+    allow_lan_access: bool = False,
+    client_source_store: ClientSourceStore | None = None,
 ) -> FastAPI:
     profiles = {"codex": codex, "claude": claude}
     session_request_coordinators = {
@@ -244,10 +247,10 @@ def create_unified_proxy_app(
         openapi_url=None,
         lifespan=lifespan,
     )
-    app.add_middleware(
-        TrustedHostMiddleware,
-        allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"],
-    )
+    source_store = client_source_store or ClientSourceStore()
+    app.add_middleware(ProxyNetworkMiddleware, allow_lan_access=allow_lan_access, client_source_store=source_store)
+    register_source_routes(app, "/control/codex", source_store)
+    register_source_routes(app, "/control/claude", source_store)
 
     @app.get("/healthz")
     async def health() -> dict[str, Any]:

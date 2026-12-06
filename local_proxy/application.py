@@ -325,6 +325,9 @@ def run_application(
     shared_settings = dict(shared_settings_data or load_settings())
     shared_settings["database_path"] = display_path(database)
     shared_store = SharedSettingsStore(settings=shared_settings)
+    allow_lan_access = shared_settings.get("lan_access_enabled") is True
+    from local_proxy.client_sources import ClientSourceStore
+    source_store = ClientSourceStore(data_directory() / "client-sources.json")
     from local_proxy.claude_profile import load_settings as load_claude_settings
 
     codex_settings = load_codex_settings()
@@ -374,9 +377,12 @@ def run_application(
         shared_store,
         (codex_profile, claude_profile),
         active_port=port,
+        active_lan_access_enabled=allow_lan_access,
     )
 
     application = create_proxy_app(
+        allow_lan_access=allow_lan_access,
+        client_source_store=source_store,
         codex_profile=codex_profile,
         claude_profile=claude_profile,
         on_shutdown_requested=stop_application,
@@ -386,7 +392,8 @@ def run_application(
         ),
     )
     server = LocalProxyServer(
-        host=DEFAULT_HOST,
+        host="0.0.0.0" if allow_lan_access else DEFAULT_HOST,
+        allow_lan_access=allow_lan_access,
         port=port,
         application=application,
     )

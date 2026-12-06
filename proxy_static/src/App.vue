@@ -5,6 +5,7 @@
       <ViewTabs :active-view="activeView" :request-count="requestCount" :requests-enabled="config.features?.usage_history !== false" :usage-enabled="config.features?.usage_history !== false" @change-view="changeView" />
 
       <ProvidersView v-show="activeView === 'providers'" :show-launch-command="showProviderLaunchCommand" :show-status-upload="showStatusUpload" @navigate-requests="navigateToProviderRequests" @notify="showProviderToast" />
+      <SourcesView v-if="activeView === 'sources'" />
       <RequestsView v-if="config.features?.usage_history !== false" v-show="activeView === 'requests'" :config="config" :navigation-provider-id="requestProviderId" @count="requestCount = $event" />
       <UsageTrendView v-if="config.features?.usage_history !== false" v-show="activeView === 'usage'" />
       <SettingsView v-show="activeView === 'settings'" />
@@ -36,6 +37,7 @@ import Titlebar from './components/Titlebar.vue'
 import ConnectionStrip from './components/ConnectionStrip.vue'
 import ViewTabs from './components/ViewTabs.vue'
 import ProvidersView from './components/ProvidersView.vue'
+import SourcesView from './components/SourcesView.vue'
 import RequestsView from './components/RequestsView.vue'
 import UsageTrendView from './components/UsageTrendView.vue'
 import SettingsView from './components/SettingsView.vue'

@@ -1,4 +1,5 @@
 import { createApp, h, onBeforeUnmount, onMounted, ref, Teleport } from 'vue'
+import SourcesView from './components/SourcesView.vue'
 import UsageTrendView from './components/UsageTrendView.vue'
 import ShareCardDialog from './components/ShareCardDialog.vue'
 import './classic-features.css'
@@ -16,6 +17,7 @@ export function mountClassicFeatures(root = document, events = window) {
   const app = createApp({
     setup() {
       const active = ref(false)
+      const sourcesActive = ref(false)
       const shareOpen = ref(false)
       let returnFocus = null
       function closeShare() {
@@ -25,6 +27,8 @@ export function mountClassicFeatures(root = document, events = window) {
       function syncView() {
         const state = classicUsageState(root)
         active.value = state.active
+        const sourcesPanel = root.querySelector('#sources-view')
+        sourcesActive.value = Boolean(sourcesPanel && !sourcesPanel.hidden)
         if (!state.enabled || !root.querySelector('#providers-view') || root.querySelector('#providers-view').hidden) closeShare()
       }
       function openShare() {
@@ -47,7 +51,8 @@ export function mountClassicFeatures(root = document, events = window) {
       })
       return () => [
         active.value ? h(Teleport, { to: '#classic-usage-view' }, [h(UsageTrendView)]) : null,
-        shareOpen.value ? h(ShareCardDialog, { onClose: closeShare }) : null
+        shareOpen.value ? h(ShareCardDialog, { onClose: closeShare }) : null,
+        sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView)]) : null
       ]
     }
   })

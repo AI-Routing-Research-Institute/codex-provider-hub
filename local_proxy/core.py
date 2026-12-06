@@ -21,7 +21,6 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
@@ -32,6 +31,8 @@ from local_proxy.control_ui import (
     select_control_ui,
 )
 from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
+from local_proxy.client_sources import ClientSourceStore, register_source_routes
+from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
 from local_proxy.protocols.responses_history import limit_conversation_history
 from local_proxy.response_models import (
@@ -106,6 +107,7 @@ HOP_BY_HOP_HEADERS = {
 }
 REQUEST_HEADERS_TO_REPLACE = HOP_BY_HOP_HEADERS | {
     "authorization",
+    "x-api-key",
     "content-length",
     "host",
 }
@@ -1232,6 +1234,7 @@ class UsageStore:
                 "OR COALESCE(root_session_name, '') LIKE ? ESCAPE '\\' "
                 "OR COALESCE(agent_name, '') LIKE ? ESCAPE '\\' "
                 "OR COALESCE(agent_nickname, '') LIKE ? ESCAPE '\\' "
+                "OR COALESCE(json_extract(session_context_json, '$.source_name'), '') LIKE ? ESCAPE '\\' "
                 "OR CASE session_kind WHEN 'thread_description' THEN '会话摘要' "
                 "WHEN 'thread_title' THEN '会话命名' WHEN 'subagent' THEN '子 agent' "
                 "WHEN 'guardian' THEN '自动审查' WHEN 'side_chat' THEN '侧边聊天' "
@@ -1244,7 +1247,7 @@ class UsageStore:
             )
             escaped = normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             pattern = f"%{escaped}%"
-            params.extend((pattern,) * 12)
+            params.extend((pattern,) * 13)
             if self.session_search_resolver is not None:
                 try:
                     matched = tuple(thread for thread in self.session_search_resolver(normalized_query)
@@ -3593,6 +3596,8 @@ def create_proxy_app(
     router: ProviderRouter | None = None,
     *,
     client: Any | None = None,
+    allow_lan_access: bool = False,
+    client_source_store: ClientSourceStore | None = None,
     client_factory: Callable[[], Any] | None = None,
     client_selector: Callable[[ProxyProvider], Any] | None = None,
     protocol_adapter: Any | None = None,
@@ -3650,6 +3655,8 @@ def create_proxy_app(
             stream_idle_timeout_seconds=stream_idle_timeout_seconds,
             upstream_response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
             diagnostic_log=diagnostic_log,
+            allow_lan_access=allow_lan_access,
+            client_source_store=client_source_store,
         )
     if router is None:
         raise ValueError("必须提供供应商路由器")
@@ -3732,10 +3739,9 @@ def create_proxy_app(
         openapi_url=None,
         lifespan=lifespan,
     )
-    app.add_middleware(
-        TrustedHostMiddleware,
-        allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"],
-    )
+    source_store = client_source_store or ClientSourceStore()
+    app.add_middleware(ProxyNetworkMiddleware, allow_lan_access=allow_lan_access, client_source_store=source_store)
+    register_source_routes(app, "/control", source_store)
 
     @app.get("/healthz")
     async def health() -> dict[str, Any]:
@@ -5221,7 +5227,7 @@ async def _forward_request_with_lease(
             content={"error": {"message": "本地中转尚未配置可用供应商"}},
         )
     lifecycle.snapshot = snapshot
-    context = request_context(request.headers)
+    context = {**request_context(request.headers), **getattr(request.state, "client_source", {})}
     router.set_request_session_context(snapshot, context)
     provider = snapshot.provider
     if request_debug_store is not None:
@@ -7127,6 +7133,7 @@ class LocalProxyServer:
         router: ProviderRouter | None = None,
         *,
         host: str = DEFAULT_HOST,
+        allow_lan_access: bool = False,
         port: int = DEFAULT_PORT,
         reload_providers: Callable[[], tuple[ProxyProvider, ...]] | None = None,
         on_provider_selected: Callable[[str], None] | None = None,
@@ -7149,8 +7156,8 @@ class LocalProxyServer:
         application: FastAPI | None = None,
         app_factory: Callable[..., FastAPI] = create_proxy_app,
     ) -> None:
-        if host not in {"127.0.0.1", "::1", "localhost"}:
-            raise ValueError("本地中转只允许监听回环地址")
+        if host not in {"127.0.0.1", "::1", "localhost"} and not (host == "0.0.0.0" and allow_lan_access is True):
+            raise ValueError("非回环地址监听必须显式开启局域网访问")
         self.host = host
         self.port = port
         self._server: uvicorn.Server | None = None
@@ -7182,6 +7189,7 @@ class LocalProxyServer:
             on_runtime_settings_changed=on_runtime_settings_changed,
             validate_runtime_database=validate_runtime_database,
             ui_config=ui_config,
+            allow_lan_access=allow_lan_access,
         )
 
     @property
@@ -7197,6 +7205,7 @@ class LocalProxyServer:
             port=self.port,
             log_level="warning",
             access_log=False,
+            proxy_headers=False,
         )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(
