@@ -61,11 +61,11 @@ status = "verified"
 - `node --test tests/client_sources_ui.test.js tests/classic_usage_features.test.js`：18 项通过。
 - `npm run build --prefix proxy_static`：通过。
 - 隔离浏览器 127.0.0.1:18769：两套 UI 全宽来源表显示两个协议合并统计，例 OpenClaw 23.2万 Token、4 次；未调用来源为 0 / 从未调用。新增弹窗生成→复制→保存自动关闭→列表复制，同一 Key 一致。
-- 1440×560 编辑弹窗可保存，Esc 取消并清除草稿 Key；390×740 现代模式弹窗编辑保存成功，正文宽 375px 对应 390px 视口，无横向溢出。已恢复默认视口。所有数据来自临时用量库及隔离来源库。
+- 1440×560 编辑弹窗可保存，Esc 取消并清除草稿 Key；390×740 现代模式弹窗编辑保存成功，正文宽 375px 对应 390px 视口，无横向溢出。已恢复默认视口。最终构建还确认新增弹窗自动聚焦名称，复制成功提示在弹窗内可见。所有数据来自临时用量库及隔离来源库。
 - `.venv\Scripts\python.exe -X utf8 -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：完整验证通过，0 项基线失败、0 项新增失败；npm ci、生产构建、JS 语法及 Python/JS 全套通过。
 - `verify_ruleset`：agent-delivery-main（21697881）通过。
-- 仅临时库用于验证，没有变更实际来源 Key 或运行中的中转配置；最终 PR 待补。
+- 仅临时库用于验证，没有变更实际来源 Key 或运行中的中转配置；实现准确提交 200907f9dd57915138bc3f02ae0ba9347a89d07c 的 pre-push 完整验证零失败；最终说明提交继续执行完整门禁。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/109
