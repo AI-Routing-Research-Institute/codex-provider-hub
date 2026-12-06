@@ -610,8 +610,11 @@ class CodexConfigTests(unittest.TestCase):
             shared_store,
             (codex_profile_instance, claude_profile_instance),
             active_port=17890,
+            active_lan_access_enabled=False,
         )
         app_factory.assert_called_once_with(
+            allow_lan_access=False,
+            client_source_store=mock.ANY,
             codex_profile=codex_profile_instance,
             claude_profile=claude_profile_instance,
             on_shutdown_requested=mock.ANY,
@@ -623,6 +626,7 @@ class CodexConfigTests(unittest.TestCase):
         )
         server_class.assert_called_once_with(
             host="127.0.0.1",
+            allow_lan_access=False,
             port=17890,
             application=app_factory.return_value,
         )

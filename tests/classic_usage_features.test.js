@@ -43,7 +43,7 @@ function fixture({ enabled = true, active = false, hostExists = true } = {}) {
     ref: value => ({ value }),
     onMounted: callback => mounted.push(callback),
     onBeforeUnmount: callback => unmounted.push(callback),
-    Teleport: "Teleport", UsageTrendView: "UsageTrendView", ShareCardDialog: "ShareCardDialog",
+    Teleport: "Teleport", UsageTrendView: "UsageTrendView", ShareCardDialog: "ShareCardDialog", SourcesView: "SourcesView",
   });
   vm.runInContext(entry.slice(entry.indexOf("export function")).replaceAll("export function", "function").replace(/\nmountClassicFeatures\(\)\s*$/, ""), context);
   return { nodes, document, events, context, getRender: () => render() };
@@ -106,6 +106,19 @@ test("share opens, closes with focus return, and closes when leaving providers",
 test("missing mount container is harmless", () => {
   const f = fixture({ hostExists: false });
   assert.equal(f.context.mountClassicFeatures(f.document, f.events), null);
+});
+
+test("source management mounts in the classic peer menu and unmounts on exit", () => {
+  const f = fixture();
+  f.nodes["#sources-view"] = { hidden: true };
+  f.context.mountClassicFeatures(f.document, f.events);
+  assert.equal(f.getRender()[2], null);
+  f.nodes["#sources-view"].hidden = false;
+  f.events.fire("local-proxy:classic-view-change");
+  assert.equal(f.getRender()[2].children[0].type, "SourcesView");
+  f.nodes["#sources-view"].hidden = true;
+  f.events.fire("local-proxy:classic-view-change");
+  assert.equal(f.getRender()[2], null);
 });
 
 test("request count follows the selected usage range without changing active request actions", () => {

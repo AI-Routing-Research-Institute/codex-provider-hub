@@ -1,3 +1,4 @@
+@import "./client-sources.css";
 /* Keep the classic shell intact: shared Vue views receive only local styles. */
 .classic-feature-surface {
   --font-sans: "Segoe UI", "Microsoft YaHei UI", sans-serif;
@@ -122,3 +123,4 @@
   .classic-feature-surface .share-card-modal { padding: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .classic-feature-surface .usage-heat-cell.is-animated, .classic-feature-surface .usage-cal-dot, .classic-feature-surface .usage-punch-dot, .classic-feature-surface .usage-waffle-dot { animation: none; } }
+

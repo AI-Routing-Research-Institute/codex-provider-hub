@@ -123,7 +123,7 @@ let uiConfig = {
   config_location_hint: "配置片段的默认位置",
   data_directory: "—",
   config_location: "—",
-  restart_config_text: "端口将在退出并重新启动本地中转后生效；届时需要重新复制客户端配置。",
+  restart_config_text: "端口和局域网设置重启后生效；端口变更时需更新客户端配置。",
   copy_config_success_title: "配置已复制",
   copy_config_success_detail: "配置片段已复制到剪贴板。",
   shutdown_client_name: "客户端",
@@ -158,6 +158,7 @@ const healthRefreshButton = document.querySelector("#health-refresh-button");
 const footerMessage = document.querySelector("#footer-message");
 const retryForm = document.querySelector("#retry-form");
 const runtimeForm = document.querySelector("#runtime-form");
+const runtimeLanAccessInput = document.querySelector("#runtime-lan-access");
 const runtimePortInput = document.querySelector("#runtime-port");
 const runtimeDatabaseInput = document.querySelector("#runtime-database-path");
 const runtimeHealthUrlInput = document.querySelector("#runtime-health-url");
@@ -358,7 +359,7 @@ function viewStorageKey(serviceId = uiConfig.service_id || "local") {
 }
 
 function normalizeViewName(viewName, requestsEnabled = true) {
-  const allowed = ["providers", "requests", "usage", "settings", "runtime", "monitor"];
+  const allowed = ["providers", "sources", "requests", "usage", "settings", "runtime", "monitor"];
   if (!allowed.includes(viewName)) return "providers";
   return ["requests", "usage"].includes(viewName) && !requestsEnabled ? "providers" : viewName;
 }
@@ -1255,6 +1256,7 @@ function runtimePayloadFromForm() {
   const selectedConsoleUi = runtimeConsoleUiInputs.find((input) => input.checked)?.value;
   return {
     port: Number(runtimePortInput.value),
+    lan_access_enabled: runtimeLanAccessInput?.checked === true,
     database_path: runtimeDatabaseInput.value.trim(),
     health_status_url: healthStatusUrl || null,
     console_ui: selectedConsoleUi || "modern",
@@ -1298,6 +1300,11 @@ function renderRuntimeSettingsSummary() {
 }
 
 function renderRuntimeSettings(settings) {
+  if (runtimeLanAccessInput) runtimeLanAccessInput.checked = settings.lan_access_enabled === true;
+  const serviceScope = document.querySelector(".service-copy span");
+  if (serviceScope) serviceScope.textContent = settings.active_lan_access_enabled ? "局域网 API 已开启" : "仅监听本机";
+  const lanAddresses = document.querySelector("#runtime-lan-addresses");
+  if (lanAddresses) lanAddresses.textContent = (settings.lan_proxy_urls || []).join(" · ");
   latestRuntimeSettings = settings;
   runtimePortInput.value = String(settings.configured_port ?? settings.active_port ?? "");
   runtimeDatabaseInput.value = settings.database_path || "~/.cc-switch/cc-switch.db";
@@ -1845,6 +1852,7 @@ function switchView(viewName, { persist = true } = {}) {
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
   }
+  document.querySelector("#sources-view")?.toggleAttribute("hidden", viewName !== "sources");
   document.querySelector("#providers-view").hidden = viewName !== "providers";
   document.querySelector("#requests-view").hidden = viewName !== "requests";
   document.querySelector("#classic-usage-view").hidden = viewName !== "usage";

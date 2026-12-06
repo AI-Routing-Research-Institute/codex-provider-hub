@@ -15,7 +15,7 @@ test("classic conversion setting sends the selected value when the API advertise
   const payloadFunction = source.slice(source.indexOf("function runtimePayloadFromForm()"), source.indexOf("function renderRuntimeSettingsSummary()"));
   const context = vm.createContext({
     uiConfig: { features: { deepseek_compatibility: true } },
-    runtimeHealthUrlInput: { value: "" }, runtimePortInput: { value: "17890" },
+    runtimeHealthUrlInput: { value: "" }, runtimeLanAccessInput: { checked: false }, runtimePortInput: { value: "17890" },
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},

@@ -12,7 +12,7 @@ CONTEXT_FIELDS = (
     "thread_id", "thread_source", "turn_trigger", "request_kind", "parent_thread_id",
     "forked_from_thread_id", "root_thread_id", "root_session_name",
     "parent_session_name", "agent_name", "agent_path", "agent_nickname",
-    "agent_role", "session_kind", "attribution_origin", "relation_conflict",
+    "source_id", "source_name", "agent_role", "session_kind", "attribution_origin", "relation_conflict",
 )
 KINDS = {
     "main": "", "thread_description": "会话摘要", "thread_title": "会话命名",
@@ -151,7 +151,13 @@ def display_attribution(
             label = "来源信息不足"
     if context.get("request_kind") == "compaction":
         label = f"{label} · 上下文压缩" if label else "上下文压缩"
+    source = context.get("source_name")
+    if source:
+        display_name = f"{display_name} · {source}" if own_name or root_name else source
+        if label == "来源信息不足":
+            label = ""
     return {
+        "source_name": source,
         "session_display_name": display_name,
         "session_label": label,
         "session_tooltip": " · ".join(dict.fromkeys(

@@ -14,11 +14,12 @@
       <label v-if="config.features?.provider_launch_command" class="setting-row setting-toggle"><span><strong>供应商临时启动命令</strong><small>在供应商配置列显示“临时启动”按钮</small></span><input v-model="settings.show_provider_launch_command" type="checkbox" /></label>
       <label v-if="config.features?.status_upload" class="setting-row setting-toggle"><span><strong>供应商上传检测</strong><small>在供应商配置列显示“上传检测”按钮</small></span><input v-model="settings.show_status_upload" type="checkbox" /></label>
       <label v-if="config.features?.deepseek_compatibility" class="setting-row setting-toggle"><span><strong>DeepSeek 兼容转换</strong><small>修复请求历史、工具调用和回复显示；关闭后停止这些转换。保存后对后续转发生效，模型映射独立生效</small></span><input v-model="settings.deepseek_compatibility_enabled" type="checkbox" /></label>
+      <label class="setting-row setting-toggle"><span><strong>局域网 API 访问</strong><small>默认关闭，重启生效。其他设备必须携带“调用来源”中启用的 Key；本机无需 Key，控制台仅本机可用。</small><small v-if="settings.lan_proxy_urls?.length">{{ settings.lan_proxy_urls.join(' · ') }}</small></span><input v-model="settings.lan_access_enabled" type="checkbox" /></label>
       <label v-if="config.features?.conversation_turn_limit" class="setting-row setting-toggle"><span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩请求保留完整历史。保存后对新请求生效</small></span><input v-model="settings.conversation_turn_limit_enabled" type="checkbox" /></label>
       <label v-if="config.features?.full_request_logging" class="setting-row setting-toggle"><span><strong>完整请求日志</strong><small>调试时开启，后台保存请求头、正文及完整响应（敏感请求头脱敏）。默认关闭以减少开销；请求列表和 Token 统计始终保留，保存后对新请求生效</small><small v-if="settings.request_debug_status?.last_error" role="status">{{ settings.request_debug_status.last_error }}</small></span><input v-model="settings.full_request_logging_enabled" type="checkbox" /></label>
       <div class="setting-row setting-readonly-row"><span><strong>本地数据目录</strong><small>共享设置与两套协议数据均保存在此，不保存供应商 Key</small></span><div class="setting-path-value"><code>{{ settings.data_directory || '—' }}</code><button class="secondary-button setting-action-button" type="button" @click="copyPath">复制路径</button></div></div>
       <div class="setting-row setting-readonly-row"><span><strong>{{ config.config_location_label || '客户端配置文件' }}</strong><small>{{ config.config_location_hint || '配置片段的默认位置' }}</small></span><code>{{ settings.codex_config_file || config.config_location || '—' }}</code></div>
-      <div v-if="settings.restart_required" class="setting-notice">{{ config.restart_config_text || '端口将在退出并重新启动本地中转后生效。' }}</div>
+      <div v-if="settings.restart_required" class="setting-notice">{{ config.restart_config_text || '端口和局域网设置将在退出并重新启动本地中转后生效。' }}</div>
       <div v-if="message" class="setting-notice">{{ message }}</div>
       <div class="settings-actions"><span>{{ runtimeSummary }}</span><button class="primary-button" type="submit" :disabled="saving">{{ saving ? '保存中...' : '保存设置' }}</button></div>
     </form>
@@ -35,7 +36,7 @@ import { controlFetch, jsonOptions } from '../api.js'
 import UiSelect from './ui/UiSelect.vue'
 const props = defineProps({ config: { type: Object, required: true } })
 const emit = defineEmits(['launch-command-visibility-change', 'status-upload-visibility-change'])
-const settings = ref({ configured_port: 17890, active_port: 17890, database_path: '', health_status_url: '', console_ui: 'modern', show_provider_launch_command: true, show_status_upload: true, deepseek_compatibility_enabled: false, conversation_turn_limit_enabled: false, full_request_logging_enabled: false })
+const settings = ref({ configured_port: 17890, lan_access_enabled: false, active_port: 17890, database_path: '', health_status_url: '', console_ui: 'modern', show_provider_launch_command: true, show_status_upload: true, deepseek_compatibility_enabled: false, conversation_turn_limit_enabled: false, full_request_logging_enabled: false })
 const timeoutOptions = [{ value: 60, label: '1 分钟' }, { value: 120, label: '2 分钟' }, { value: 300, label: '5 分钟' }, { value: 600, label: '10 分钟' }, { value: 1800, label: '30 分钟' }, { value: 3600, label: '1 小时' }, { value: 'custom', label: '自定义分钟' }, { value: 0, label: '永不' }]
 const timeoutPresetValues = new Set(timeoutOptions.filter(option => typeof option.value === 'number' && option.value > 0).map(option => option.value))
 const responseHeadersTimeoutSelection = ref(120)
@@ -47,7 +48,7 @@ const saving = ref(false)
 const message = ref('')
 const updateMessage = ref('')
 const activeConsoleUi = 'modern'
-const runtimeSummary = computed(() => Number(settings.value.configured_port) !== Number(settings.value.active_port) ? `当前使用 ${settings.value.active_port}，重启后切换到 ${settings.value.configured_port}` : '数据源和检测地址保存后即时生效')
+const runtimeSummary = computed(() => settings.value.restart_required ? '端口或局域网设置已修改，重启后生效' : '数据源和检测地址保存后即时生效')
 function setTimeoutEditor(selection, minutes, seconds) { if (seconds === null) { selection.value = 0; return }; const numeric = Number(seconds); if (timeoutPresetValues.has(numeric)) { selection.value = numeric; minutes.value = numeric / 60 } else { selection.value = 'custom'; minutes.value = numeric / 60 } }
 function timeoutSeconds(selection, minutes, label) { if (selection === 0) return null; if (selection === 'custom') { const value = Number(minutes); if (!Number.isInteger(value) || value < 1 || value > 10080) throw new Error(`${label}必须是 1 到 10080 之间的整数分钟`); return value * 60 }; return Number(selection) }
 const updateAvailable = computed(() => update.value.update_available ?? update.value.has_update ?? false)
@@ -61,6 +62,7 @@ async function saveSettings() {
   try {
     const payload = {
       port: Number(settings.value.configured_port),
+      lan_access_enabled: settings.value.lan_access_enabled,
       database_path: settings.value.database_path,
       health_status_url: settings.value.health_status_url || null,
       console_ui: settings.value.console_ui || 'modern',
@@ -84,7 +86,7 @@ async function saveSettings() {
       else window.location.href = nextUrl.toString()
       return
     }
-    message.value = settings.value.restart_required ? '设置已保存，重启后使用新端口。' : '运行设置已保存。'
+    message.value = settings.value.restart_required ? '设置已保存，重启后应用端口和局域网设置。' : '运行设置已保存。'
   } catch (error) {
     message.value = `保存失败：${error.message}`
   } finally {

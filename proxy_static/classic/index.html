@@ -61,6 +61,7 @@
         <button class="view-tab active" type="button" data-view="providers" aria-selected="true">供应商</button>
         <button class="view-tab" type="button" data-view="requests" aria-selected="false">请求 <span id="request-tab-count" class="view-tab-count" hidden>0</span></button>
         <button class="view-tab" type="button" data-view="usage" aria-selected="false">用量趋势</button>
+        <button class="view-tab" type="button" data-view="sources" aria-selected="false">调用来源</button>
         <button class="view-tab" type="button" data-view="settings" aria-selected="false">重试设置</button>
         <button class="view-tab" type="button" data-view="runtime" aria-selected="false">运行设置</button>
         <button class="view-tab" type="button" data-view="monitor" aria-selected="false">监控管理</button>
@@ -159,6 +160,7 @@
         </aside>
       </div>
 
+      <div id="sources-view" class="classic-feature-surface view-panel" hidden></div>
       <section id="classic-usage-view" class="classic-feature-surface view-panel" aria-label="用量趋势" hidden><p class="classic-feature-loading" role="status">正在加载用量趋势…若长时间未显示，请确认已执行前端构建后刷新页面。</p></section>
 
       <section id="requests-view" class="requests-view view-panel" aria-labelledby="requests-title" hidden>
@@ -333,6 +335,10 @@
           <label id="runtime-deepseek-compatibility-row" class="setting-row setting-toggle" hidden>
             <span><strong>DeepSeek 兼容转换</strong><small>修复请求历史、工具调用和回复显示；关闭后停止这些转换。保存后对后续转发生效，模型映射独立生效</small></span>
             <input id="runtime-deepseek-compatibility" type="checkbox">
+          </label>
+          <label class="setting-row setting-toggle">
+            <span><strong>局域网 API 访问</strong><small>默认关闭，重启生效。其他设备必须携带“调用来源”中启用的 Key；本机无需 Key，控制台仅本机可用。</small><small id="runtime-lan-addresses"></small></span>
+            <input id="runtime-lan-access" type="checkbox">
           </label>
           <label id="runtime-conversation-turn-limit-row" class="setting-row setting-toggle" hidden>
             <span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩请求保留完整历史。保存后对新请求生效</small></span>

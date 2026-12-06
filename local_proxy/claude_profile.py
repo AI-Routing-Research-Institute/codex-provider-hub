@@ -94,7 +94,7 @@ def claude_ui_config(port: int, root: Path | None = None) -> dict[str, Any]:
         "config_location_hint": "“导入到 CCS”会将本地中转注册为 Claude Code 供应商",
         "data_directory": display_path(data_root),
         "config_location": "~/.claude/settings.json",
-        "restart_config_text": "端口将在退出并重新启动本地中转后生效；届时需要重新导入到 CCS。",
+        "restart_config_text": "端口和局域网设置重启后生效；端口变更时需重新导入到 CCS。",
         "copy_config_success_title": "Claude Code 配置已复制",
         "copy_config_success_detail": "在当前终端运行配置后启动 Claude Code。",
         "shutdown_client_name": "Claude Code",

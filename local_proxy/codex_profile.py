@@ -140,7 +140,7 @@ def codex_ui_config(port: int, root: Path | None = None) -> dict[str, Any]:
         "config_location_hint": "“导入到 CCS”会将本地中转注册为 Codex 供应商",
         "data_directory": display_path(data_root),
         "config_location": "~/.codex/config.toml",
-        "restart_config_text": "端口将在退出并重新启动本地中转后生效；届时需要重新导入到 CCS。",
+        "restart_config_text": "端口和局域网设置重启后生效；端口变更时需重新导入到 CCS。",
         "copy_config_success_title": "Codex 配置已复制",
         "copy_config_success_detail": "首次配置后重启一次 Codex，后续切换不再需要重启。",
         "shutdown_client_name": "Codex",
