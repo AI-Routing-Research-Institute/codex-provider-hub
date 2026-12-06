@@ -10,25 +10,34 @@ const vue = fs.readFileSync(path.join(root, "src/components/SourcesView.vue"), "
 
 function fixture() {
   const sent = [];
+  const clipboard = [];
+  const hooks = [];
+  const keys = new Map();
+  let clipboardError = false;
+  let delayedCopy;
   let rows = [];
   let fail = false;
   const script = vue.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "");
   const context = vm.createContext({
-    ref: value => ({ value }), onMounted() {}, crypto: webcrypto, Uint8Array,
-    window: { confirm: () => true }, navigator: { clipboard: { writeText: async () => {} } },
+    ref: value => ({ value }), computed: fn => ({get value() { return fn(); }}), nextTick: async () => {}, onBeforeUnmount: fn => hooks.push(fn), onMounted() {}, crypto: webcrypto, Uint8Array,
+    window: { confirm: () => true, clearTimeout() {}, setTimeout() { return 1; } }, navigator: { clipboard: { writeText: async key => { if (clipboardError) throw new Error("denied"); clipboard.push(key); } } },
     jsonOptions: (method, body) => ({ method, body }),
     controlFetch: async (url, options) => {
       if (!options) return { items: rows };
       sent.push({ url, ...options });
       if (fail) throw new Error("模拟保存失败");
-      if (options.method === "POST") rows = [{ id: "source", name: options.body.name, enabled: true, fingerprint: "abc123" }];
-      else if (options.method === "PUT") rows = [{ ...rows[0], name: options.body.name, enabled: options.body.enabled }];
+      if (url.endsWith('/copy-key')) {
+        if (delayedCopy) return await delayedCopy;
+        return {key: keys.get(url.split('/').at(-2))};
+      }
+      if (options.method === "POST") { rows = [{ id: "source", name: options.body.name, enabled: options.body.enabled, fingerprint: "abc123", key_available: true }]; keys.set("source", options.body.key); }
+      else if (options.method === "PUT") { rows = [{ ...rows[0], name: options.body.name, enabled: options.body.enabled }]; if (options.body.key) keys.set("source", options.body.key); }
       else rows = [];
-      return {};
+      return rows[0] || {deleted: true};
     },
   });
-  vm.runInContext(script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset };", context);
-  return { ui: context.ui, sent, fail: value => { fail = value; } };
+  vm.runInContext(script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual };", context);
+  return { ui: context.ui, sent, clipboard, fail: value => { fail = value; }, rejectClipboard: () => { clipboardError = true; }, delayCopy: promise => { delayedCopy = promise; }, unmount: () => hooks.forEach(fn => fn()) };
 }
 
 test("source UI generates unique keys and supports create, blank-key edit, disable and delete", async () => {
@@ -41,6 +50,7 @@ test("source UI generates unique keys and supports create, blank-key edit, disab
   assert.equal(sent[0].method, "POST");
   assert.equal(ui.form.value.key, "");
   assert.equal(ui.reveal.value, false);
+  assert.equal(ui.editing.value, "source");
   assert.equal(ui.items.value[0].name, "手机");
   ui.edit(ui.items.value[0]);
   assert.equal(ui.form.value.key, "");
@@ -80,4 +90,60 @@ test("both consoles expose a source menu between usage and retry settings and ex
   assert.doesNotMatch(vue, /v-html|localStorage|sessionStorage/);
   assert.match(vue, /v-if="loadError"/);
   assert.match(vue, /v-else-if="!items.length"/);
+});
+
+
+test("generate, copy, save and copy again preserves the same key and allows further edits", async () => {
+  const f = fixture();
+  f.ui.form.value.name = "OpenClaw";
+  f.ui.generate();
+  const key = f.ui.form.value.key;
+  await f.ui.copyEditorKey();
+  assert.equal(f.ui.form.value.key, key);
+  assert.equal(f.ui.message.value, "");
+  assert.equal(f.clipboard[0], key);
+  await f.ui.save();
+  assert.equal(f.ui.items.value.length, 1);
+  assert.equal(f.ui.form.value.key, "");
+  await f.ui.copySaved(f.ui.items.value[0]);
+  assert.equal(f.clipboard[1], key);
+  assert.match(f.sent.at(-1).url, /copy-key$/);
+  f.ui.form.value.name = "新名称";
+  await f.ui.copyEditorKey();
+  await f.ui.save();
+  assert.equal(f.ui.items.value[0].name, "新名称");
+  assert.equal(f.clipboard[2], key);
+});
+
+test("clipboard denial opens manual copy without losing draft; stale copy does not reveal after unmount", async () => {
+  const f = fixture();
+  f.ui.generate(); const key = f.ui.form.value.key;
+  f.rejectClipboard();
+  await f.ui.copyEditorKey();
+  assert.equal(f.ui.manualKey.value, key);
+  assert.equal(f.ui.form.value.key, key);
+  f.ui.clearManual();
+  assert.equal(f.ui.manualKey.value, "");
+  let resolveCopy;
+  f.delayCopy(new Promise(resolve => { resolveCopy = resolve; }));
+  const pending = f.ui.copySaved({id: "source", key_available: true});
+  f.unmount();
+  resolveCopy({key});
+  await pending;
+  assert.equal(f.ui.manualKey.value, "");
+  assert.equal(f.clipboard.length, 0);
+});
+
+
+test("switching drafts cancels a pending saved-key copy", async () => {
+  const f = fixture();
+  let finish;
+  f.delayCopy(new Promise(resolve => { finish = resolve; }));
+  const pending = f.ui.copySaved({id: "source", key_available: true});
+  f.ui.reset();
+  finish({key: "lp_disposable_stale_key_1234567890"});
+  await pending;
+  assert.equal(f.clipboard.length, 0);
+  assert.equal(f.ui.manualKey.value, "");
+  assert.equal(f.ui.copying.value, "");
 });
