@@ -51,8 +51,10 @@ status = "verified"
 - `node --test tests/client_sources_ui.test.js tests/token_format.test.js tests/classic_usage_features.test.js`：21项通过，含K/M/B边界、来源交互与经典挂载回归。
 - `git diff --check`：通过。
 - `.venv\Scripts\python.exe -X utf8 -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：完整验证通过，0项基线失败、0项新增失败；依赖安装、生产构建、JS语法及Python/JS全套通过。
-- `verify_ruleset`：agent-delivery-main（21697881）验证通过；最终PR待补。
+- `verify_ruleset`：agent-delivery-main（21697881）验证通过。
+
+- 实现提交170e6c035193d767948007c5000197fc7fc9e412的pre-push完整验证零失败，最终提交继续执行完整门禁。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/112
