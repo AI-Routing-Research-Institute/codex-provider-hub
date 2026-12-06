@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -156,7 +157,8 @@ class ClientSourceStore:
         return None
 
 
-def source_usage_snapshot(usage_stores):
+def source_usage_snapshot(usage_stores, *, now=None):
+    end_at = time.time() if now is None else float(now)
     totals, seen = {}, set()
     for usage_store in usage_stores:
         if usage_store is None:
@@ -167,10 +169,13 @@ def source_usage_snapshot(usage_stores):
         seen.add(identity)
         for source_id, usage in usage_store.source_usage().items():
             total = totals.setdefault(source_id, {"request_count": 0, "input_tokens": 0, "output_tokens": 0,
-                                                  "total_tokens": 0, "last_requested_at": None})
+                                                  "total_tokens": 0, "last_requested_at": None, "token_trend": [0] * 12})
             for field in ("request_count", "input_tokens", "output_tokens", "total_tokens"):
                 total[field] += usage[field]
             total["last_requested_at"] = max(total["last_requested_at"] or 0, usage["last_requested_at"] or 0) or None
+        for source_id, buckets in usage_store.source_usage_trend(end_at=end_at).items():
+            if source_id in totals:
+                totals[source_id]["token_trend"] = [a + b for a, b in zip(totals[source_id]["token_trend"], buckets)]
     return totals
 
 
@@ -178,14 +183,19 @@ def register_source_routes(app, prefix, store, usage_stores=()):
     @app.get(prefix + "/api/client-sources")
     async def list_sources():
         headers = {"Cache-Control": "no-store"}
+        end_at = time.time()
+        available = any(current is not None for current in usage_stores)
         try:
-            usage = await asyncio.to_thread(source_usage_snapshot, usage_stores)
+            usage = await asyncio.to_thread(source_usage_snapshot, usage_stores, now=end_at)
         except (OSError, sqlite3.Error):
             return JSONResponse({"detail": "无法读取来源调用统计，请稍后重试"}, status_code=503, headers=headers)
         empty = {"request_count": 0, "input_tokens": 0, "output_tokens": 0,
-                 "total_tokens": 0, "last_requested_at": None}
+                 "total_tokens": 0, "last_requested_at": None, "token_trend": [0] * 12}
         return JSONResponse({"items": [{**item, "usage": usage.get(item["id"], empty)} for item in store.list()],
-                             "usage_available": any(current is not None for current in usage_stores)}, headers=headers)
+                             "usage_available": available,
+                             "trend_window": {"start_at": round((end_at - 86400) * 1000),
+                                              "end_at": round(end_at * 1000), "bucket_seconds": 7200}
+                             if available else None}, headers=headers)
 
     @app.post(prefix + "/api/client-sources/{source_id}/copy-key")
     async def copy_source_key(source_id: str, request: Request):

@@ -6,6 +6,7 @@ defineProps({
 })
 
 const paths = {
+  key: ['M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z', 'm11 10 9 9m-3-3 3-3m-6 0 3-3'],
   copy: ['M9 9h11v12H9z', 'M15 9V3H3v12h6'],
   check: ['m5 12 4 4L19 6'],
   trash: ['M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7'],
