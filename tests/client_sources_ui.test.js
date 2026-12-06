@@ -7,6 +7,7 @@ const test = require("node:test");
 const { webcrypto } = require("node:crypto");
 const root = path.join(__dirname, "..", "proxy_static");
 const vue = fs.readFileSync(path.join(root, "src/components/SourcesView.vue"), "utf8");
+const tokenFormatter = fs.readFileSync(path.join(root, "src/token-format.js"), "utf8").replace(/^export /gm, "");
 
 function fixture() {
   const sent = [];
@@ -36,7 +37,7 @@ function fixture() {
       return rows[0] || {deleted: true};
     },
   });
-  vm.runInContext(script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual, editorDialog, openAdd, closeEditor, onEditorCancel, onEditorClosed, formatTokens, formatExact, formatLast, visibleItems, summary, filter, search, clearFilters, trendWindow, usageAvailable, sparkline, trendTotal, trendAvailable, trendDescription, sourceTone };", context);
+  vm.runInContext(tokenFormatter + "\n" + script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual, editorDialog, openAdd, closeEditor, onEditorCancel, onEditorClosed, formatTokenCount, formatExact, formatLast, visibleItems, summary, filter, search, clearFilters, trendWindow, usageAvailable, sparkline, trendTotal, trendAvailable, trendDescription, sourceTone };", context);
   context.ui.editorDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
   return { ui: context.ui, sent, clipboard, fail: value => { fail = value; }, rejectClipboard: () => { clipboardError = true; }, delayCopy: promise => { delayedCopy = promise; }, unmount: () => hooks.forEach(fn => fn()) };
 }
@@ -168,7 +169,7 @@ test("add and edit dialogs open only on demand, close on success, and clear canc
   assert.equal(ui.form.value.key, "");
   assert.equal(ui.editorDialog.value.open, false);
   assert.equal(ui.formatLast(null), "从未调用");
-  assert.equal(ui.formatTokens(123456), "12.35万");
+  assert.equal(ui.formatTokenCount(123456), "123.46K");
   assert.equal(ui.formatExact(123456), "123,456");
 });
 
