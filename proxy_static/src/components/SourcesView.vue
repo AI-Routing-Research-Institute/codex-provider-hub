@@ -64,4 +64,3 @@ async function toggle(item) { if (await mutate(`/api/client-sources/${item.id}`,
 async function remove(item) { if (!window.confirm(`删除“${item.name}”？该 Key 的局域网调用将立即失效。`)) return; if (await mutate(`/api/client-sources/${item.id}`, 'DELETE')) { if (editing.value === item.id) reset(); await load() } }
 onMounted(load)
 </script>
-

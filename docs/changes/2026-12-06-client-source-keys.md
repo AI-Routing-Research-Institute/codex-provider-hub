@@ -68,8 +68,9 @@ loopback 与局域网需按实际连接来源区分，IPv4 映射地址统一规
 - `verify_ruleset`：agent-delivery-main（21697881）通过。
 - `.venv\Scripts\python.exe -X utf8 -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：完整验证通过，0 项基线失败、0 项新增失败；npm ci、生产构建、JS 语法及 Python/JS 全套通过。
 - 修复原有测试的 LAN 输入控件 fixture，并保持默认非回环监听拒绝提示兼容；完整验证未使用任何失败豁免。
+- 实现提交 `877d801882c533009b2bddac644b98e4b6df520a` 的 pre-push 完整验证零失败；最终说明提交仍执行完整门禁。
 - 实际运行端口 17890 的新来源接口返回 404，而隔离新版后端 18767 返回 200，确认需要重启更新后端才能与新前端匹配；没有自动停止用户运行中的中转。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/107

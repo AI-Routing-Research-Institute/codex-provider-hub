@@ -123,4 +123,3 @@
   .classic-feature-surface .share-card-modal { padding: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .classic-feature-surface .usage-heat-cell.is-animated, .classic-feature-surface .usage-cal-dot, .classic-feature-surface .usage-punch-dot, .classic-feature-surface .usage-waffle-dot { animation: none; } }
-
