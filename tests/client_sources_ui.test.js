@@ -36,7 +36,7 @@ function fixture() {
       return rows[0] || {deleted: true};
     },
   });
-  vm.runInContext(script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual, editorDialog, openAdd, closeEditor, onEditorCancel, onEditorClosed, formatTokens, formatExact, formatLast };", context);
+  vm.runInContext(script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual, editorDialog, openAdd, closeEditor, onEditorCancel, onEditorClosed, formatTokens, formatExact, formatLast, visibleItems, summary, filter, search, clearFilters, trendWindow, usageAvailable, sparkline, trendTotal, trendAvailable, trendDescription, sourceTone };", context);
   context.ui.editorDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
   return { ui: context.ui, sent, clipboard, fail: value => { fail = value; }, rejectClipboard: () => { clipboardError = true; }, delayCopy: promise => { delayedCopy = promise; }, unmount: () => hooks.forEach(fn => fn()) };
 }
@@ -186,4 +186,47 @@ test("failed modal saves stay open with the draft intact and block Esc while sav
   let prevented = false;
   f.ui.onEditorCancel({preventDefault() { prevented = true; }});
   assert.equal(prevented, true);
+});
+
+
+test("card filters search without changing global source usage totals", () => {
+  const { ui } = fixture();
+  ui.items.value = [
+    {id: "one", name: "OpenClaw", enabled: true, usage: {total_tokens: 120, request_count: 3}},
+    {id: "two", name: "Cherry Studio", enabled: false, usage: {total_tokens: 80, request_count: 2}},
+  ];
+  assert.equal(ui.summary.value.totalTokens, 200);
+  assert.equal(ui.summary.value.requestCount, 5);
+  assert.equal(ui.summary.value.enabledCount, 1);
+  ui.search.value = "  oPEN  ";
+  assert.equal(ui.visibleItems.value.length, 1);
+  assert.equal(ui.visibleItems.value[0].name, "OpenClaw");
+  ui.filter.value = "disabled";
+  assert.equal(ui.visibleItems.value.length, 0);
+  assert.equal(ui.summary.value.totalTokens, 200);
+  ui.clearFilters();
+  ui.filter.value = "disabled";
+  assert.equal(ui.visibleItems.value[0].name, "Cherry Studio");
+  ui.clearFilters();
+  assert.equal(ui.visibleItems.value.length, 2);
+});
+
+test("card trends use backend buckets, handle zero values and require available data", () => {
+  const { ui } = fixture();
+  const item = {id: "one", usage: {token_trend: [0, 10, 0, 20, 0, 0, 0, 0, 0, 0, 0, 40]}};
+  assert.equal(ui.trendAvailable(item), false);
+  ui.usageAvailable.value = true;
+  ui.trendWindow.value = {start_at: 1000, end_at: 86401000};
+  assert.equal(ui.trendAvailable(item), true);
+  assert.equal(ui.trendTotal(item), 70);
+  assert.match(ui.sparkline(item), /^M0 42\.00 L24 33\.00/);
+  assert.match(ui.sparkline(item), /L264 6\.00$/);
+  assert.doesNotMatch(ui.sparkline(item), /NaN|Infinity/);
+  assert.match(ui.trendDescription(item), /70 Token/);
+  item.usage.token_trend = Array(12).fill(0);
+  assert.equal(ui.trendTotal(item), 0);
+  assert.match(ui.sparkline(item), /L264 42\.00$/);
+  delete item.usage.token_trend;
+  assert.equal(ui.trendAvailable(item), false);
+  assert.equal(ui.sparkline(item), "");
 });

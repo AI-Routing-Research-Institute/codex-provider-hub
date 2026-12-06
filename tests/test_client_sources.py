@@ -226,6 +226,10 @@ class SourceProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["items"][0]["usage"]["request_count"], 2)
         self.assertTrue(response.json()["items"][0]["usage"]["last_requested_at"])
+        self.assertEqual(len(response.json()["items"][0]["usage"]["token_trend"]), 12)
+        window = response.json()["trend_window"]
+        self.assertEqual(window["end_at"] - window["start_at"], 86400000)
+        self.assertEqual(window["bucket_seconds"], 7200)
         self.assertEqual(response.headers["cache-control"], "no-store")
         with mock.patch.object(self.usage, "source_usage", side_effect=sqlite3.OperationalError("private database path")):
             response = await local.get("/control/codex/api/client-sources")
@@ -360,6 +364,35 @@ class SourceUsageTests(unittest.TestCase):
             self.assertEqual(merged["request_count"], 2)
             self.assertEqual(merged["total_tokens"], 140)
             self.assertEqual(merged["last_requested_at"], 200000)
+
+    def test_real_trend_obeys_two_hour_buckets_and_excludes_outside_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = UsageStore(Path(directory) / "trend.db")
+            end = 2000000000.0
+            start = end - 86400
+            for finished, tokens in ((start - 1, 9), (start, 30), (start + 7200, 70),
+                                     (end - 1, 110), (end, 130)):
+                self.complete(store, started=finished - 2, usage=TokenUsage(tokens, 0, tokens))
+            store.start_inflight_request(request_id=8, started_at=start, provider_id="relay", thread_id=None,
+                                         session_context={"source_id": self.source})
+            expected = [30, 70] + [0] * 9 + [110]
+            self.assertEqual(store.source_usage_trend(end_at=end)[self.source], expected)
+            self.assertEqual(store.source_usage()[self.source]["request_count"], 6)
+
+    def test_trend_merge_aligns_protocol_windows_and_preserves_cumulative_totals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            codex = UsageStore(Path(directory) / "codex.db")
+            claude = UsageStore(Path(directory) / "claude.db")
+            end = 2000000000.0
+            self.complete(codex, started=end - 12, usage=TokenUsage(10, 20, 30))
+            self.complete(claude, started=end - 22, usage=TokenUsage(50, 60, 110))
+            self.complete(claude, started=end - 86402, usage=TokenUsage(70, 10, 80))
+            before = codex.source_usage()[self.source]
+            merged = source_usage_snapshot((codex, claude, codex), now=end)[self.source]
+            self.assertEqual(merged["token_trend"], [80] + [0] * 10 + [140])
+            self.assertEqual(merged["total_tokens"], 220)
+            self.assertEqual(merged["request_count"], 3)
+            self.assertEqual(codex.source_usage()[self.source], before)
 
 
 class LanSettingsTests(unittest.TestCase):

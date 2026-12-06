@@ -860,6 +860,25 @@ class UsageStore:
         return {row[0]: {"request_count": row[1], "input_tokens": row[2], "output_tokens": row[3],
                          "total_tokens": row[4], "last_requested_at": round(row[5] * 1000)} for row in rows}
 
+    def source_usage_trend(self, *, end_at: float) -> dict[str, list[int]]:
+        start_at = end_at - 24 * 3600
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                """SELECT source_id, bucket, SUM(total_tokens) FROM (
+                    SELECT json_extract(CASE WHEN json_valid(session_context_json)
+                      THEN session_context_json ELSE '{}' END, '$.source_id') AS source_id,
+                      CAST((finished_at - ?) / 7200 AS INTEGER) AS bucket, total_tokens
+                    FROM request_history WHERE finished_at >= ? AND finished_at < ?
+                ) WHERE typeof(source_id) = 'text' AND source_id != ''
+                GROUP BY source_id, bucket""",
+                (start_at, start_at, end_at),
+            ).fetchall()
+        totals: dict[str, list[int]] = {}
+        for source_id, bucket, tokens in rows:
+            if 0 <= bucket < 12:
+                totals.setdefault(source_id, [0] * 12)[bucket] = max(0, int(tokens))
+        return totals
+
     def _recover_interrupted_requests(self, connection: sqlite3.Connection) -> None:
         recovered_at = time.time()
         connection.execute(
