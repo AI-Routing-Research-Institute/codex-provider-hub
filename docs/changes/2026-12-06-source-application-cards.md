@@ -63,8 +63,8 @@ status = "verified"
 - 实际新增→生成→复制→保存→卡片再次复制，Key 内容一致；现代 Claude 控制台读取相同共享来源和趋势，390×740 单列343px/正文375px，无横向溢出，弹窗保存成功；1440×560 短窗口编辑保存成功。已恢复默认视口与深色预览。
 - `.venv\Scripts\python.exe -X utf8 -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：完整验证通过，0项基线失败、0项新增失败；npm ci、生产构建、JS语法和Python/JS全套通过。
 - `verify_ruleset`：agent-delivery-main（21697881）通过。
-- 所有验证写入均使用临时来源/用量库，实际 Key、LAN 配置与运行进程未修改；最终 PR 待补。
+- 所有验证写入均使用临时来源/用量库，实际 Key、LAN 配置与运行进程未修改；实现准确提交 def7f38e3ec57920eee2c3c4f0cf2718a71b1195 的 pre-push 完整验证零失败；最终说明提交继续执行完整门禁。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/110
