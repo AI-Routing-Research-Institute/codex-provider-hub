@@ -28,15 +28,57 @@ class SourceStoreTests(unittest.TestCase):
             item = store.put({"name": "Cherry Studio", "key": KEY})
             self.assertNotIn(KEY, path.read_text(encoding="utf8"))
             self.assertNotIn("key_hash", item)
+            self.assertTrue(item["key_available"])
+            self.assertEqual(ClientSourceStore(path).copy_key(item["id"]), KEY)
             self.assertEqual(ClientSourceStore(path).match(KEY)["source_name"], "Cherry Studio")
             for enabled in (False, True):
                 store.put({"name": "手机", "enabled": enabled}, item["id"])
                 self.assertEqual(bool(store.match(KEY)), enabled)
+                self.assertEqual(ClientSourceStore(path).copy_key(item["id"]), KEY)
             store.put({"name": "手机", "key": OTHER}, item["id"])
             self.assertIsNone(store.match(KEY))
             self.assertTrue(store.match(OTHER))
+            self.assertEqual(ClientSourceStore(path).copy_key(item["id"]), OTHER)
             store.delete(item["id"])
             self.assertIsNone(ClientSourceStore(path).match(OTHER))
+
+    def test_legacy_hash_can_be_supplemented_without_changing_the_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sources.json"
+            store = ClientSourceStore(path)
+            item = store.put({"name": "旧应用", "key": KEY})
+            rows = json.loads(path.read_text(encoding="utf8"))
+            rows[0].pop("encrypted_key")
+            path.write_text(json.dumps(rows), encoding="utf8")
+            store = ClientSourceStore(path)
+            self.assertFalse(store.list()[0]["key_available"])
+            self.assertTrue(store.match(KEY))
+            with self.assertRaisesRegex(ValueError, "旧记录未保留"):
+                store.copy_key(item["id"])
+            store.put({"name": "旧应用", "key": KEY}, item["id"])
+            self.assertEqual(store.list()[0]["fingerprint"], item["fingerprint"])
+            self.assertEqual(ClientSourceStore(path).copy_key(item["id"]), KEY)
+
+    def test_ciphertext_is_bound_to_source_and_missing_master_does_not_break_auth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sources.json"
+            store = ClientSourceStore(path)
+            first = store.put({"name": "A", "key": KEY})
+            second = store.put({"name": "B", "key": OTHER})
+            rows = json.loads(path.read_text(encoding="utf8"))
+            rows[0]["encrypted_key"] = rows[1]["encrypted_key"]
+            path.write_text(json.dumps(rows), encoding="utf8")
+            reopened = ClientSourceStore(path)
+            with self.assertRaisesRegex(ValueError, "无法读取"):
+                reopened.copy_key(first["id"])
+            self.assertTrue(reopened.match(KEY))
+            self.assertNotIn(KEY, json.dumps(reopened.list()))
+            self.assertNotIn("encrypted_key", json.dumps(reopened.list()))
+            path.with_suffix(".key").unlink()
+            reopened = ClientSourceStore(path)
+            with self.assertRaisesRegex(ValueError, "无法读取"):
+                reopened.copy_key(second["id"])
+            self.assertTrue(reopened.match(OTHER))
 
     def test_invalid_duplicate_and_failed_save_leave_registry_unchanged(self):
         store = ClientSourceStore()
@@ -148,6 +190,29 @@ class SourceProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await local.post(prefix, content=b"x" * 17000, headers={"X-Local-Proxy-Control": "1"})).status_code, 413)
         self.assertEqual((await local.delete(path, headers={"X-Local-Proxy-Control": "1"})).status_code, 200)
         self.assertEqual((await remote.post("/v1/messages", json=body, headers={"x-api-key": OTHER})).status_code, 401)
+
+    async def test_copy_key_requires_local_control_request_and_never_caches(self):
+        app = self.app(unified=True)
+        local = await self.client(app)
+        remote = await self.client(app, "192.168.1.10", "192.168.1.20")
+        path = f'/control/codex/api/client-sources/{self.source["id"]}/copy-key'
+        self.assertEqual((await local.post(path)).status_code, 403)
+        self.assertEqual((await local.get(path)).status_code, 405)
+        headers = {"X-Local-Proxy-Control": "1", "Authorization": f"Bearer {KEY}"}
+        self.assertEqual((await remote.post(path, headers=headers)).status_code, 403)
+        response = await local.post(path, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["key"], KEY)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual((await local.post(path.replace(self.source["id"], "missing"), headers=headers)).status_code, 404)
+        rows = json.loads(self.store.path.read_text(encoding="utf8"))
+        rows[0].pop("encrypted_key")
+        self.store.path.write_text(json.dumps(rows), encoding="utf8")
+        legacy = ClientSourceStore(self.store.path)
+        self.store._items = legacy._items
+        response = await local.post(path, headers=headers)
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn(KEY, response.text)
 
     async def test_attribution_snapshot_search_codex_identity_and_upstream_credentials(self):
         app = self.app(unified=True)

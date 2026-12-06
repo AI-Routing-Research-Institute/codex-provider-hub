@@ -1,4 +1,4 @@
-"""Shared local client labels and hashed keys, independent of conversation ids."""
+"""Shared client labels, hashed authentication and encrypted local key copies."""
 from __future__ import annotations
 
 import asyncio
@@ -19,6 +19,7 @@ class ClientSourceStore:
         self.path = path
         self._lock = threading.RLock()
         self._items: dict[str, dict] = {}
+        self._cipher_instance = None
         if path is not None and path.exists():
             # A broken registry must fail closed, never silently drop identities.
             rows = json.loads(path.read_text(encoding="utf8"))
@@ -35,6 +36,50 @@ class ClientSourceStore:
                 if row["id"] in self._items or any(x["key_hash"] == row["key_hash"] for x in self._items.values()):
                     raise ValueError("调用来源配置包含重复记录")
                 self._items[row["id"]] = {k: row[k] for k in ("id", "name", "key_hash", "enabled")}
+                encrypted = row.get("encrypted_key")
+                if encrypted is not None:
+                    if not isinstance(encrypted, str) or len(encrypted) > 2048:
+                        raise ValueError("调用来源密文损坏")
+                    self._items[row["id"]]["encrypted_key"] = encrypted
+
+    def _cipher(self, *, create=False):
+        from cryptography.fernet import Fernet
+
+        if self._cipher_instance is not None:
+            return self._cipher_instance
+        if self.path is None:
+            key = Fernet.generate_key()
+        else:
+            key_path = self.path.with_suffix(".key")
+            if create and not key_path.exists():
+                key_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    with key_path.open("xb") as stream:
+                        key_path.chmod(0o600)
+                        stream.write(Fernet.generate_key())
+                except FileExistsError:
+                    pass
+            key = key_path.read_bytes()
+        self._cipher_instance = Fernet(key)
+        return self._cipher_instance
+
+    def copy_key(self, source_id):
+        from cryptography.fernet import InvalidToken
+
+        with self._lock:
+            item = self._items.get(source_id)
+            if item is None:
+                raise KeyError(source_id)
+            if not item.get("encrypted_key"):
+                raise ValueError("旧记录未保留 Key，请编辑并填回原 Key 补存，或生成新 Key 替换")
+            try:
+                plaintext = self._cipher().decrypt(item["encrypted_key"].encode("ascii")).decode("ascii")
+                stored_id, _, key = plaintext.partition("\n")
+                if stored_id != source_id or not hmac.compare_digest(self._digest(key), item["key_hash"]):
+                    raise ValueError("Key 不匹配")
+                return key
+            except (InvalidToken, OSError, ValueError, UnicodeError):
+                raise ValueError("无法读取已存 Key，请恢复本地加密文件，或重新填入 Key 保存") from None
 
     @staticmethod
     def _validate_name(value):
@@ -52,7 +97,7 @@ class ClientSourceStore:
     @staticmethod
     def _public(item):
         return {"id": item["id"], "name": item["name"], "enabled": item["enabled"],
-                "fingerprint": item["key_hash"][:12]}
+                "fingerprint": item["key_hash"][:12], "key_available": bool(item.get("encrypted_key"))}
 
     def list(self):
         return [self._public(item) for item in self._items.values()]
@@ -84,6 +129,10 @@ class ClientSourceStore:
             if previous is None and len(self._items) >= 1000:
                 raise ValueError("调用来源最多 1000 条")
             item = {"id": source_id or uuid.uuid4().hex, "name": name, "enabled": enabled, "key_hash": digest}
+            if key not in (None, ""):
+                item["encrypted_key"] = self._cipher(create=True).encrypt((item["id"] + "\n" + key).encode("ascii")).decode("ascii")
+            elif previous and previous.get("encrypted_key"):
+                item["encrypted_key"] = previous["encrypted_key"]
             self._save({**self._items, item["id"]: item})
             return self._public(item)
 
@@ -110,6 +159,20 @@ def register_source_routes(app, prefix, store):
     @app.get(prefix + "/api/client-sources")
     async def list_sources():
         return JSONResponse({"items": store.list()}, headers={"Cache-Control": "no-store"})
+
+    @app.post(prefix + "/api/client-sources/{source_id}/copy-key")
+    async def copy_source_key(source_id: str, request: Request):
+        # Network middleware rejects every remote control route, even with a valid key.
+        headers = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+        if request.headers.get("X-Local-Proxy-Control") != "1":
+            return JSONResponse({"detail": "Invalid control request"}, status_code=403, headers=headers)
+        try:
+            key = await asyncio.to_thread(store.copy_key, source_id)
+            return JSONResponse({"key": key}, headers=headers)
+        except KeyError:
+            return JSONResponse({"detail": "调用来源不存在"}, status_code=404, headers=headers)
+        except ValueError as error:
+            return JSONResponse({"detail": str(error)}, status_code=409, headers=headers)
 
     async def mutate(request: Request, source_id=None):
         if request.headers.get("X-Local-Proxy-Control") != "1":
