@@ -163,9 +163,11 @@ class ConversationHistoryTests(unittest.TestCase):
         self.assertEqual(actual[:3], unknown)
         self.assertEqual(actual[-1]["call_id"], "already-orphaned")
 
-    def test_invalid_and_compaction_payloads_are_unchanged(self):
+    def test_invalid_payloads_are_unchanged(self):
         for raw in (b"invalid", b"[]", b"null", b'{}', b'{"input":"question"}'):
             self.assertIsNone(limit_conversation_history(raw, {}))
+
+    def test_compaction_metadata_does_not_exempt_history_from_limiting(self):
         metadata = {"request_kind": "compaction"}
         for source in ("headers", "metadata", "request_kind"):
             body, headers = history(), {}
@@ -175,7 +177,14 @@ class ConversationHistoryTests(unittest.TestCase):
                 body["client_metadata"] = {"x-codex-turn-metadata": json.dumps(metadata)}
             else:
                 body["client_metadata"] = metadata
-            self.assertIsNone(limit_conversation_history(encoded(body), headers))
+            result = limit_conversation_history(encoded(body), headers)
+            self.assertIsNotNone(result)
+            actual = json.loads(result)
+            self.assertEqual(count_conversation_turns(actual["input"]), 99)
+            self.assertEqual(actual.get("client_metadata"), body.get("client_metadata"))
+            self.assertEqual(actual["instructions"], body["instructions"])
+            self.assertIsNone(limit_conversation_history(result, headers))
+            self.assertIsNone(limit_conversation_history(encoded(history(99)), headers))
 
 
 class ConversationForwardingTests(unittest.IsolatedAsyncioTestCase):
@@ -217,46 +226,98 @@ class ConversationForwardingTests(unittest.IsolatedAsyncioTestCase):
                 if not enabled:
                     self.assertEqual(captured[-1], raw)
             settings["conversation_turn_limit_enabled"] = True
-            for path, method, headers in (("/v1/responses/compact", "POST", {}), ("/v1/responses", "PUT", {}),
-                ("/v1/responses", "POST", {"x-codex-turn-metadata": '{"request_kind":"compaction"}'})):
+            for path, method, headers in (("/v1/responses", "PUT", {}), ("/v1/responses/compact", "PUT", {})):
                 self.assertEqual((await client.request(method, path, content=raw, headers=headers)).status_code, 200)
                 self.assertEqual(captured[-1], raw)
             if unified:
                 self.assertEqual((await client.post("/v1/messages", content=raw)).status_code, 200)
                 self.assertEqual(captured[-1], raw)
 
+    async def test_compaction_105_turn_rejection_is_prevented_only_when_enabled(self):
+        cases = (
+            ("/v1/responses/compact", {}, None),
+            ("/v1/responses", {"x-codex-turn-metadata": '{"request_kind":"compaction"}'}, None),
+            ("/v1/responses", {}, {"request_kind": "compaction"}),
+            ("/v1/responses", {}, {"x-codex-turn-metadata": '{"request_kind":"compaction"}'}),
+        )
+        for unified in (False, True):
+            for path, headers, metadata in cases:
+                with self.subTest(unified=unified, path=path, headers=headers, metadata=metadata):
+                    captured = []
+                    settings = {"conversation_turn_limit_enabled": False}
+                    def handle(request):
+                        sent = json.loads(request.content)
+                        captured.append(sent)
+                        turns = count_conversation_turns(sent["input"])
+                        if turns >= 100:
+                            return httpx.Response(400, json={"error": {
+                                "code": "session_turn_limit_exceeded", "message": f"reached {turns} model turns"}})
+                        return httpx.Response(200, json={"object": "response.compaction", "output": []})
+                    client = await self.make_client(handle, settings=settings, unified=unified)
+                    body = history(105)
+                    body["input"].insert(1, message("developer", "保留开发约束"))
+                    body["instructions"] = "压缩保留工作进度与关键约束"
+                    if metadata is not None:
+                        body["client_metadata"] = metadata
+                    raw = encoded(body)
+                    response = await client.post(path, content=raw, headers=headers)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(captured[-1], body)
+                    settings["conversation_turn_limit_enabled"] = True
+                    response = await client.post(path, content=raw, headers=headers)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    sent = captured[-1]
+                    self.assertEqual(count_conversation_turns(sent["input"]), 99)
+                    self.assertEqual(sent["instructions"], body["instructions"])
+                    self.assertEqual(sent.get("client_metadata"), metadata)
+                    self.assertIn(message("system", "系统约束"), sent["input"])
+                    self.assertIn(message("developer", "保留开发约束"), sent["input"])
+                    self.assertEqual(sent["input"][-1], message("user", "继续当前任务"))
+                    reasoning = [item["id"] for item in sent["input"] if item.get("type") == "reasoning"]
+                    self.assertEqual(reasoning, [f"r{i}" for i in range(6, 105)])
+                    calls = [item["call_id"] for item in sent["input"] if item.get("type") == "function_call"]
+                    outputs = [item["call_id"] for item in sent["input"] if item.get("type") == "function_call_output"]
+                    self.assertEqual(calls, outputs)
+                    self.assertEqual(len(calls), 99)
     async def test_retry_uses_toggle_snapshot_next_request_uses_new_value(self):
-        settings, captured = {"conversation_turn_limit_enabled": True}, []
-        def handle(request):
-            captured.append(request.content)
-            if len(captured) == 1:
-                settings["conversation_turn_limit_enabled"] = False
-                return httpx.Response(503, content=b"retry")
-            return httpx.Response(200, content=b"ok")
-        client = await self.make_client(handle, settings=settings, retry_policy=RetryPolicy(max_attempts=2, delay_seconds=0))
-        raw = encoded(history())
-        self.assertEqual((await client.post("/v1/responses", content=raw)).status_code, 200)
-        self.assertEqual(captured[0], captured[1])
-        self.assertEqual(count_conversation_turns(json.loads(captured[1])["input"]), 99)
-        await client.post("/v1/responses", content=raw)
-        self.assertEqual(captured[2], raw)
+        for path, headers in (("/v1/responses", {}), ("/v1/responses/compact", {}),
+                              ("/v1/responses", {"x-codex-turn-metadata": '{"request_kind":"compaction"}'})):
+            with self.subTest(path=path, headers=headers):
+                settings, captured = {"conversation_turn_limit_enabled": True}, []
+                def handle(request):
+                    captured.append(request.content)
+                    if len(captured) == 1:
+                        settings["conversation_turn_limit_enabled"] = False
+                        return httpx.Response(503, content=b"retry")
+                    return httpx.Response(200, content=b"ok")
+                client = await self.make_client(handle, settings=settings, retry_policy=RetryPolicy(max_attempts=2, delay_seconds=0))
+                raw = encoded(history())
+                self.assertEqual((await client.post(path, content=raw, headers=headers)).status_code, 200)
+                self.assertEqual(captured[0], captured[1])
+                self.assertEqual(count_conversation_turns(json.loads(captured[1])["input"]), 99)
+                await client.post(path, content=raw, headers=headers)
+                self.assertEqual(captured[2], raw)
 
     async def test_debug_original_and_mapped_sending_copy(self):
-        with tempfile.TemporaryDirectory() as directory:
-            store = RequestDebugStore(Path(directory) / "debug.sqlite3")
-            captured = []
-            def handle(request):
-                captured.append(request.content)
-                return httpx.Response(200, content=b"ok")
-            client = await self.make_client(handle, debug=store,
-                settings={"conversation_turn_limit_enabled": True, "full_request_logging_enabled": True},
-                model_mappings={"gpt-test": "gpt-mapped"})
-            raw = encoded(history())
-            self.assertEqual((await client.post("/v1/responses", content=raw)).status_code, 200)
-            self.assertEqual(json.loads(captured[0])["model"], "gpt-mapped")
-            item = store.get(store.list()[0]["debug_id"])
-            self.assertEqual(json.loads(item["request_body"]["text"]), json.loads(raw))
-            self.assertEqual(json.loads(item["attempts"][0]["request_body"]["text"]), json.loads(captured[0]))
+        for path, headers in (("/v1/responses", {}), ("/v1/responses/compact", {}),
+                              ("/v1/responses", {"x-codex-turn-metadata": '{"request_kind":"compaction"}'})):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
+                store = RequestDebugStore(Path(directory) / "debug.sqlite3")
+                captured = []
+                def handle(request):
+                    captured.append(request.content)
+                    return httpx.Response(200, content=b"ok")
+                client = await self.make_client(handle, debug=store,
+                    settings={"conversation_turn_limit_enabled": True, "full_request_logging_enabled": True},
+                    model_mappings={"gpt-test": "gpt-mapped"})
+                raw = encoded(history(105))
+                self.assertEqual((await client.post(path, content=raw, headers=headers)).status_code, 200)
+                # Mapping remains restricted to the ordinary Responses endpoint.
+                self.assertEqual(json.loads(captured[0])["model"], "gpt-test" if path.endswith('/compact') else "gpt-mapped")
+                self.assertEqual(count_conversation_turns(json.loads(captured[0])["input"]), 99)
+                item = store.get(store.list()[0]["debug_id"])
+                self.assertEqual(json.loads(item["request_body"]["text"]), json.loads(raw))
+                self.assertEqual(json.loads(item["attempts"][0]["request_body"]["text"]), json.loads(captured[0]))
 
     async def test_item_id_repair_targets_trimmed_sending_indexes(self):
         captured = []

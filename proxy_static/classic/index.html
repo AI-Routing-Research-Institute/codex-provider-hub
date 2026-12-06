@@ -341,7 +341,7 @@
             <input id="runtime-lan-access" type="checkbox">
           </label>
           <label id="runtime-conversation-turn-limit-row" class="setting-row setting-toggle" hidden>
-            <span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩请求保留完整历史。保存后对新请求生效</small></span>
+            <span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后普通与压缩请求均仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩摘要不包含被删除的早期历史。保存后对新请求生效</small></span>
             <input id="runtime-conversation-turn-limit" type="checkbox">
           </label>
           <label id="runtime-full-request-logging-row" class="setting-row setting-toggle" hidden>
