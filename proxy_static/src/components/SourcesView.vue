@@ -6,7 +6,7 @@
         <div class="cs-head-actions"><span class="cs-shared"><UiIcon name="monitor" :size="14" />Codex / Claude 共用</span><button type="button" class="primary-button cs-add-button" :disabled="busy" @click="openAdd"><UiIcon name="plus" :size="14" />新增来源</button></div>
       </header>
       <section class="cs-summary" aria-label="来源用量概览" :aria-busy="loading">
-        <div><strong :title="usageAvailable && !loadError ? formatExact(summary.totalTokens) : ''">{{ usageAvailable && !loadError ? formatTokens(summary.totalTokens) : '—' }}</strong><span>累计 Token</span></div>
+        <div><strong :title="usageAvailable && !loadError ? formatExact(summary.totalTokens) : ''">{{ usageAvailable && !loadError ? formatTokenCount(summary.totalTokens) : '—' }}</strong><span>累计 Token</span></div>
         <div><strong>{{ usageAvailable && !loadError ? formatExact(summary.requestCount) : '—' }}</strong><span>累计调用</span></div>
         <div><strong>{{ loadError ? '—' : summary.enabledCount }}</strong><span>启用的来源</span></div>
       </section>
@@ -24,13 +24,13 @@
             <header class="cs-app-heading"><div class="cs-app-identity"><span class="cs-app-mark" aria-hidden="true">{{ Array.from(item.name)[0] }}</span><div><h3 :title="item.name">{{ item.name }}</h3><span class="cs-app-caption">{{ item.key_available ? '已保存 Key' : '需补存 Key' }}</span></div></div><button type="button" class="cs-icon-button cs-edit-arrow" :aria-label="`编辑 ${item.name}`" title="编辑来源" :disabled="busy" @click="edit(item)"><UiIcon name="arrowRight" :size="15" /></button></header>
             <div class="cs-key-meta"><code title="Key 指纹"><UiIcon name="key" :size="13" />{{ item.fingerprint }}</code><span class="cs-state" :class="{ 'is-enabled': item.enabled }"><i></i>{{ item.enabled ? '已启用' : '已停用' }}</span></div>
             <div class="cs-token-label"><span>累计 Token</span><span>全部时间</span></div>
-            <div class="cs-token-total" :title="usageAvailable ? `${formatExact(item.usage?.total_tokens)} Token` : '统计不可用'"><strong>{{ usageAvailable ? formatTokens(item.usage?.total_tokens) : '—' }}</strong><span>tokens</span></div>
-            <div class="cs-token-detail"><span><i class="cs-input-dot"></i>输入 {{ usageAvailable ? formatTokens(item.usage?.input_tokens) : '—' }}</span><span><i class="cs-output-dot"></i>输出 {{ usageAvailable ? formatTokens(item.usage?.output_tokens) : '—' }}</span></div>
+            <div class="cs-token-total" :title="usageAvailable ? `${formatExact(item.usage?.total_tokens)} Token` : '统计不可用'"><strong>{{ usageAvailable ? formatTokenCount(item.usage?.total_tokens) : '—' }}</strong><span>tokens</span></div>
+            <div class="cs-token-detail"><span><i class="cs-input-dot"></i>输入 {{ usageAvailable ? formatTokenCount(item.usage?.input_tokens) : '—' }}</span><span><i class="cs-output-dot"></i>输出 {{ usageAvailable ? formatTokenCount(item.usage?.output_tokens) : '—' }}</span></div>
             <div class="cs-trend" :title="trendDescription(item)">
               <svg v-if="trendAvailable(item)" viewBox="0 0 264 46" preserveAspectRatio="none" role="img" :aria-label="trendDescription(item)"><path class="cs-trend-area" :d="`${sparkline(item)} L264 46 L0 46 Z`" /><path class="cs-trend-line" :class="{ 'is-flat': !trendTotal(item) }" :d="sparkline(item)" /></svg>
               <div v-else class="cs-trend-unavailable">近 24 小时趋势暂不可用</div>
             </div>
-            <div class="cs-trend-caption"><span>近 24 小时</span><span>{{ trendAvailable(item) ? trendTotal(item) ? formatTokens(trendTotal(item)) + ' Token' : '暂无 Token 记录' : '—' }}</span></div>
+            <div class="cs-trend-caption"><span>近 24 小时</span><span>{{ trendAvailable(item) ? trendTotal(item) ? formatTokenCount(trendTotal(item)) + ' Token' : '暂无 Token 记录' : '—' }}</span></div>
             <dl class="cs-card-metrics"><div><dt>调用次数</dt><dd>{{ usageAvailable ? formatExact(item.usage?.request_count) : '—' }}<span>次</span></dd></div><div><dt>最后调用</dt><dd class="cs-last-call" :title="formatLast(item.usage?.last_requested_at)">{{ usageAvailable ? formatLastShort(item.usage?.last_requested_at) : '统计不可用' }}</dd></div></dl>
             <div class="cs-card-actions"><button type="button" class="cs-copy-button" :disabled="busy || !!copying || !item.key_available" :title="item.key_available ? '复制已保存的 Key' : '旧记录仅有摘要，编辑并填回原 Key 后可复制'" @click="copySaved(item)"><UiIcon name="copy" :size="14" />{{ copying === item.id ? '读取中' : '复制 Key' }}</button><button type="button" class="cs-text-button" :disabled="busy" @click="edit(item)">编辑</button><button type="button" class="cs-text-button" :disabled="busy" @click="toggle(item)">{{ item.enabled ? '停用' : '启用' }}</button><button type="button" class="cs-icon-button cs-delete" :aria-label="`删除 ${item.name}`" title="删除来源" :disabled="busy" @click="remove(item)"><UiIcon name="trash" :size="14" /></button></div>
           </article>
@@ -61,6 +61,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { controlFetch, jsonOptions } from '../api.js'
+import { formatTokenCount } from '../token-format.js'
 import UiIcon from './ui/UiIcon.vue'
 const items = ref([])
 const loading = ref(true)
@@ -117,7 +118,6 @@ function closeEditor() { if (busy.value) return; editorDialog.value?.close(); re
 function onEditorCancel(event) { if (busy.value) event.preventDefault() }
 function onEditorClosed() { reset() }
 function formatExact(value) { return Math.max(0, Number(value) || 0).toLocaleString('zh-CN') }
-function formatTokens(value) { return new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 2 }).format(Math.max(0, Number(value) || 0)) }
 function formatLast(value) { return value ? new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '从未调用' }
 function generate() { invalidateCopy(); const bytes = crypto.getRandomValues(new Uint8Array(24)); form.value.key = 'lp_' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''); reveal.value = true; message.value = ''; messageError.value = false }
 function feedback(text) { copyFeedback.value = text; window.clearTimeout(feedbackTimer); feedbackTimer = window.setTimeout(() => { copyFeedback.value = '' }, 3500) }
