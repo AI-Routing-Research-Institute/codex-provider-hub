@@ -1,14 +1,16 @@
 import asyncio
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
 import httpx
 
-from local_proxy.client_sources import ClientSourceStore
-from local_proxy.core import LocalProxyServer, ProviderRouter, ProxyProvider, UsageStore, create_proxy_app
+from local_proxy.client_sources import ClientSourceStore, source_usage_snapshot
+from local_proxy.core import LocalProxyServer, ProviderRouter, ProxyProvider, TokenUsage, UsageStore, create_proxy_app
 from local_proxy.network_access import is_lan_address
 from local_proxy.protocols.claude_messages import ClaudeMessagesProtocol
 from local_proxy.request_debug import RequestDebugStore
@@ -214,6 +216,22 @@ class SourceProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 409)
         self.assertNotIn(KEY, response.text)
 
+    async def test_source_listing_returns_stats_and_reports_database_errors(self):
+        app = self.app(unified=True)
+        local = await self.client(app)
+        for path in ("/v1/responses", "/v1/messages"):
+            response = await local.post(path, json={"model": "test", "input": "hi", "messages": []}, headers={"x-api-key": KEY})
+            self.assertEqual(response.status_code, 200)
+        response = await local.get("/control/claude/api/client-sources")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["items"][0]["usage"]["request_count"], 2)
+        self.assertTrue(response.json()["items"][0]["usage"]["last_requested_at"])
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        with mock.patch.object(self.usage, "source_usage", side_effect=sqlite3.OperationalError("private database path")):
+            response = await local.get("/control/codex/api/client-sources")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("private database", response.text)
+
     async def test_attribution_snapshot_search_codex_identity_and_upstream_credentials(self):
         app = self.app(unified=True)
         local = await self.client(app)
@@ -289,6 +307,59 @@ class SourceProxyTests(unittest.IsolatedAsyncioTestCase):
             detail = debug.get(row["debug_id"])
             self.assertNotIn(KEY, json.dumps(detail))
             self.assertNotIn("supplier-secret", json.dumps(detail))
+
+
+class SourceUsageTests(unittest.TestCase):
+    source = "a" * 32
+
+    def complete(self, store, *, started=100.0, request_id=None, usage=None, successful=True, retries=0):
+        store.record_request(request_id=request_id, started_at=started, provider_id="relay", thread_id=None,
+                             session_name="source", model="test", status_code=200 if successful else 500,
+                             successful=successful, outcome="completed" if successful else "failed", retry_count=retries,
+                             usage=usage, finished_at=started + 2, session_context={"source_id": self.source, "source_name": "App"})
+
+    def test_live_to_completed_totals_survive_history_cleanup_and_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "usage.db"
+            store = UsageStore(path)
+            store.start_inflight_request(request_id=1, started_at=100, provider_id="relay", thread_id=None,
+                                         session_context={"source_id": self.source})
+            self.assertEqual(store.source_usage()[self.source]["request_count"], 1)
+            self.complete(store, request_id=1, usage=TokenUsage(100, 30, 130), retries=3)
+            self.complete(store, started=120, successful=False)
+            expected = {"request_count": 2, "input_tokens": 100, "output_tokens": 30,
+                        "total_tokens": 130, "last_requested_at": 120000}
+            self.assertEqual(store.source_usage()[self.source], expected)
+            # Simulate clearing retained history; cumulative data must remain.
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.execute("DELETE FROM request_history")
+            self.assertEqual(UsageStore(path).source_usage()[self.source], expected)
+
+    def test_backfill_and_interrupted_recovery_run_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "usage.db"
+            store = UsageStore(path)
+            self.complete(store, usage=TokenUsage(10, 20, 30))
+            store.start_inflight_request(request_id=9, started_at=140, provider_id="relay", thread_id=None,
+                                         session_context={"source_id": self.source})
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.execute("DROP TABLE client_source_usage")
+            recovered = UsageStore(path).source_usage()[self.source]
+            self.assertEqual(recovered["request_count"], 2)
+            self.assertEqual(recovered["total_tokens"], 30)
+            self.assertEqual(recovered["last_requested_at"], 140000)
+            self.assertEqual(UsageStore(path).source_usage()[self.source], recovered)
+
+    def test_protocol_totals_merge_and_shared_database_is_not_counted_twice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            codex = UsageStore(Path(directory) / "codex.db")
+            claude = UsageStore(Path(directory) / "claude.db")
+            self.complete(codex, usage=TokenUsage(10, 20, 30))
+            self.complete(claude, started=200, usage=TokenUsage(50, 60, 110))
+            merged = source_usage_snapshot((codex, claude, codex))[self.source]
+            self.assertEqual(merged["request_count"], 2)
+            self.assertEqual(merged["total_tokens"], 140)
+            self.assertEqual(merged["last_requested_at"], 200000)
 
 
 class LanSettingsTests(unittest.TestCase):

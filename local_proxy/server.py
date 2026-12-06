@@ -249,8 +249,9 @@ def create_unified_proxy_app(
     )
     source_store = client_source_store or ClientSourceStore()
     app.add_middleware(ProxyNetworkMiddleware, allow_lan_access=allow_lan_access, client_source_store=source_store)
-    register_source_routes(app, "/control/codex", source_store)
-    register_source_routes(app, "/control/claude", source_store)
+    usage_stores = (codex.usage_store, claude.usage_store)
+    register_source_routes(app, "/control/codex", source_store, usage_stores)
+    register_source_routes(app, "/control/claude", source_store, usage_stores)
 
     @app.get("/healthz")
     async def health() -> dict[str, Any]:

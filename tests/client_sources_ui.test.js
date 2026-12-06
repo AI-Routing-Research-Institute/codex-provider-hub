@@ -20,7 +20,7 @@ function fixture() {
   const script = vue.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "");
   const context = vm.createContext({
     ref: value => ({ value }), computed: fn => ({get value() { return fn(); }}), nextTick: async () => {}, onBeforeUnmount: fn => hooks.push(fn), onMounted() {}, crypto: webcrypto, Uint8Array,
-    window: { confirm: () => true, clearTimeout() {}, setTimeout() { return 1; } }, navigator: { clipboard: { writeText: async key => { if (clipboardError) throw new Error("denied"); clipboard.push(key); } } },
+    window: { confirm: () => true, clearTimeout() {}, setTimeout() { return 1; }, clearInterval() {}, setInterval() { return 1; } }, navigator: { clipboard: { writeText: async key => { if (clipboardError) throw new Error("denied"); clipboard.push(key); } } },
     jsonOptions: (method, body) => ({ method, body }),
     controlFetch: async (url, options) => {
       if (!options) return { items: rows };
@@ -36,7 +36,8 @@ function fixture() {
       return rows[0] || {deleted: true};
     },
   });
-  vm.runInContext(script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual };", context);
+  vm.runInContext(script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual, editorDialog, openAdd, closeEditor, onEditorCancel, onEditorClosed, formatTokens, formatExact, formatLast };", context);
+  context.ui.editorDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
   return { ui: context.ui, sent, clipboard, fail: value => { fail = value; }, rejectClipboard: () => { clipboardError = true; }, delayCopy: promise => { delayedCopy = promise; }, unmount: () => hooks.forEach(fn => fn()) };
 }
 
@@ -50,7 +51,7 @@ test("source UI generates unique keys and supports create, blank-key edit, disab
   assert.equal(sent[0].method, "POST");
   assert.equal(ui.form.value.key, "");
   assert.equal(ui.reveal.value, false);
-  assert.equal(ui.editing.value, "source");
+  assert.equal(ui.editing.value, "");
   assert.equal(ui.items.value[0].name, "手机");
   ui.edit(ui.items.value[0]);
   assert.equal(ui.form.value.key, "");
@@ -108,6 +109,7 @@ test("generate, copy, save and copy again preserves the same key and allows furt
   await f.ui.copySaved(f.ui.items.value[0]);
   assert.equal(f.clipboard[1], key);
   assert.match(f.sent.at(-1).url, /copy-key$/);
+  f.ui.edit(f.ui.items.value[0]);
   f.ui.form.value.name = "新名称";
   await f.ui.copyEditorKey();
   await f.ui.save();
@@ -146,4 +148,42 @@ test("switching drafts cancels a pending saved-key copy", async () => {
   assert.equal(f.clipboard.length, 0);
   assert.equal(f.ui.manualKey.value, "");
   assert.equal(f.ui.copying.value, "");
+});
+
+
+test("add and edit dialogs open only on demand, close on success, and clear cancelled keys", async () => {
+  const { ui } = fixture();
+  assert.equal(ui.editorDialog.value.open, false);
+  await ui.openAdd();
+  assert.equal(ui.editorDialog.value.open, true);
+  ui.form.value.name = "应用";
+  ui.generate();
+  await ui.save();
+  assert.equal(ui.editorDialog.value.open, false);
+  await ui.edit(ui.items.value[0]);
+  assert.equal(ui.editorDialog.value.open, true);
+  assert.equal(ui.form.value.name, "应用");
+  ui.generate();
+  ui.closeEditor();
+  assert.equal(ui.form.value.key, "");
+  assert.equal(ui.editorDialog.value.open, false);
+  assert.equal(ui.formatLast(null), "从未调用");
+  assert.equal(ui.formatTokens(123456), "12.35万");
+  assert.equal(ui.formatExact(123456), "123,456");
+});
+
+test("failed modal saves stay open with the draft intact and block Esc while saving", async () => {
+  const f = fixture();
+  await f.ui.openAdd();
+  f.ui.form.value.name = "应用";
+  f.ui.generate();
+  const key = f.ui.form.value.key;
+  f.fail(true);
+  await f.ui.save();
+  assert.equal(f.ui.editorDialog.value.open, true);
+  assert.equal(f.ui.form.value.key, key);
+  f.ui.busy.value = true;
+  let prevented = false;
+  f.ui.onEditorCancel({preventDefault() { prevented = true; }});
+  assert.equal(prevented, true);
 });
