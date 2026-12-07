@@ -49,6 +49,8 @@ status = "verified"
 - `.venv\Scripts\python.exe -X utf8 -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：全量门禁通过，无新增失败，基线共有既有失败1项按仓库规则放行；依赖安装、构建和JS语法检查通过。发布runner仍须全部通过，无基线豁免。
 - `git diff --check`及规则集验证通过，最终准确HEAD继续执行pre-push。
 
+- 实现提交7f75347b9eac9475105bc52449b6cfed347ab1ea完整pre-push通过，0项基线失败/0项新增失败；最终准确HEAD继续验证。
+
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/116
