@@ -420,6 +420,7 @@ def run_local_proxy_server(
     started = False
     active_tray_holder = tray_holder if tray_holder is not None else {}
     restart_requested = False
+    stopped = True
     try:
         server.start()
         started = True
@@ -442,14 +443,32 @@ def run_local_proxy_server(
         pass
     finally:
         if started:
-            server.stop()
+            if restart_requested and active_tray_holder.get("fast_restart"):
+                stopped = server.stop(timeout=1.0)
+                active_tray_holder.get("mark", lambda *args: None)("old_service_stopped" if stopped else "restart_cleanup_timeout")
+            else:
+                stopped = server.stop()
+    if stopped is False:
+        force_exit = active_tray_holder.get("force_exit")
+        if restart_requested and active_tray_holder.get("fast_restart") and force_exit is not None:
+            launch_replacement_process(restart_started_at=active_tray_holder.get("restart_started_at"), wait_pid=os.getpid())
+            active_tray_holder.get("mark", lambda *args: None)("restart_forced_exit")
+            force_exit()
+            return 0
+        raise RuntimeError("旧服务尚未退出，已停止交接以防两个实例同时运行")
     update_apply_path = active_tray_holder.get("update_apply_path")
     if update_apply_path or restart_requested:
         active_tray_holder.get("release_instance", lambda: None)()
     if update_apply_path:
         launch_update_helper(Path(update_apply_path))
     elif restart_requested:
-        launch_replacement_process()
+        if active_tray_holder.get("fast_restart"):
+            launch_replacement_process(restart_started_at=active_tray_holder.get("restart_started_at"), wait_pid=os.getpid())
+            active_tray_holder.get("mark", lambda *args: None)("replacement_launched")
+            if active_tray_holder.get("external_loop"):
+                active_tray_holder["icon"].stop()
+        else:
+            launch_replacement_process()
     return 0
 
 
@@ -502,8 +521,16 @@ def _run_tray(
         if restart_requested.is_set():
             return
         restart_requested.set()
-        server.request_stop()
-        icon.stop()
+        tray_holder["fast_restart"] = True
+        tray_holder["restart_started_at"] = tray_holder.get("begin_restart", time.time)()
+        icon.title = "模型路由服务：正在重启"
+        icon.menu = pystray.Menu(pystray.MenuItem("正在重启并中断旧请求…", lambda *_: None, enabled=False))
+        icon.update_menu()
+        server.request_stop(fast=True)
+        if external_icon is not None:
+            tray_holder["stop_requested"].set()
+        else:
+            icon.stop()
 
     def exit_proxy(icon: Any, item: Any = None) -> None:
         server.request_stop()
@@ -630,13 +657,13 @@ def _run_tray(
 
     threading.Thread(target=_startup_check, daemon=True).start()
     if external_icon is not None:
-        tray_holder["loop_exited"].wait()
+        tray_holder["stop_requested"].wait()
     else:
         icon.run()
     return restart_requested.is_set()
 
 
-def launch_replacement_process() -> None:
+def launch_replacement_process(*, restart_started_at: float | None = None, wait_pid: int | None = None) -> None:
     if getattr(sys, "frozen", False):
         command = [sys.executable, "--no-browser"]
         working_directory = Path(sys.executable).resolve().parent
@@ -644,6 +671,10 @@ def launch_replacement_process() -> None:
         command = _hidden_source_proxy_command()
         working_directory = Path(__file__).resolve().parents[1]
 
+    if restart_started_at is not None:
+        command.extend(("--restart-started-at", str(restart_started_at)))
+    if wait_pid is not None:
+        command.extend(("--restart-parent-pid", str(wait_pid)))
     options: dict[str, Any] = {
         "cwd": str(working_directory),
         "stdin": subprocess.DEVNULL,
@@ -863,6 +894,8 @@ def main(argv: list[str] | None = None, *, startup_context: dict[str, Any] | Non
     browser_group.add_argument("--open-browser", action="store_true")
     browser_group.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--tray", action="store_true")
+    parser.add_argument("--restart-started-at", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("--restart-parent-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--smoke-test", action="store_true")
     parser.add_argument("--write-icon", type=Path)
     parser.add_argument("--finalize-update", action="store_true", help=argparse.SUPPRESS)

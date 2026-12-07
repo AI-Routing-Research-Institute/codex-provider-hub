@@ -222,10 +222,11 @@ def create_unified_proxy_app(
                 watchdog.stop()
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
+            from local_proxy.shutdown import close_resource, close_debug_resource
             closed: set[int] = set()
             for profile in profiles.values():
                 if getattr(profile.request_debug_store, "background", False):
-                    await asyncio.to_thread(profile.request_debug_store.close)
+                    await close_debug_resource(_, profile.request_debug_store)
                 owned_clients = profile.additional_owned_clients
                 if profile.owns_client:
                     owned_clients = (profile.upstream_client, *owned_clients)
@@ -233,7 +234,7 @@ def create_unified_proxy_app(
                     if id(owned_client) in closed:
                         continue
                     closed.add(id(owned_client))
-                    await owned_client.aclose()
+                    await close_resource(_, owned_client.aclose)
             if diagnostic_log is not None:
                 diagnostic_log.write_event(
                     "service_stopped",

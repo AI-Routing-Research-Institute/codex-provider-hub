@@ -134,13 +134,13 @@ class BackgroundRequestDebugStore:
                     raise TimeoutError("等待完整请求日志后台写入超时")
                 self._condition.wait(remaining)
 
-    def close(self):
+    def close(self, timeout=30):
         with self._condition:
             self._closed = True
             self._condition.notify_all()
             thread = self._thread
         if thread is not None:
-            thread.join(timeout=30)
+            thread.join(timeout=max(0.0, float(timeout)))
             if thread.is_alive():
                 raise TimeoutError("完整请求日志后台关闭超时，仍有记录等待写入")
 

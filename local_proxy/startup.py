@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -75,7 +76,8 @@ class InstanceLock:
 
 
 class StartupTrace:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, restart_started_at: float | None = None):
+        self.restart_started_at = restart_started_at if restart_started_at is not None and math.isfinite(restart_started_at) else None
         self.path = root / "logs" / "startup.log"
         self.started = time.perf_counter()
         self._lock = threading.Lock()
@@ -87,10 +89,51 @@ class StartupTrace:
                 if self.path.exists() and self.path.stat().st_size > 256 * 1024:
                     self.path.replace(self.path.with_suffix(".log.1"))
                 with self.path.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps({"pid": os.getpid(), "phase": phase,
-                        "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 1)}) + "\n")
+                    payload = {"pid": os.getpid(), "phase": phase, "timestamp": round(time.time() * 1000),
+                        "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 1)}
+                    if self.restart_started_at is not None:
+                        payload["restart_started_at"] = self.restart_started_at
+                        payload["restart_elapsed_ms"] = round((time.time() - self.restart_started_at) * 1000, 1)
+                    stream.write(json.dumps(payload) + "\n")
         except OSError:
             pass
+
+    def begin_restart(self):
+        self.restart_started_at = time.time()
+        self.mark("restart_clicked")
+        return self.restart_started_at
+
+
+def wait_for_restart_parent(pid: int, timeout: float = 3.0):
+    """The replacement must not touch user databases until its owner has exited."""
+    if pid <= 0 or pid == os.getpid():
+        raise ValueError("无效的重启交接进程")
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
+        handle = kernel.OpenProcess(0x00100000, False, pid)
+        if not handle:
+            if ctypes.get_last_error() == 87:
+                return
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if kernel.WaitForSingleObject(handle, int(timeout * 1000)) != 0:
+                raise RuntimeError("旧中转进程未结束，已停止重启交接")
+        finally:
+            kernel.CloseHandle(handle)
+    else:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.02)
+        raise RuntimeError("旧中转进程未结束，已停止重启交接")
 
 
 def _startup_port(root: Path, explicit: int | None) -> int:
@@ -128,10 +171,11 @@ def _run_early_tray(argv: list[str], root: Path, lock: InstanceLock, trace: Star
     import pystray
     from local_proxy.tray_icon import create_app_icon
 
-    cancelled, loop_exited = threading.Event(), threading.Event()
+    cancelled, loop_exited, stop_requested = threading.Event(), threading.Event(), threading.Event()
     result = {"code": 0}
     context = {"external_loop": True, "cancelled": cancelled, "loop_exited": loop_exited,
-               "release_instance": lock.release, "mark": trace.mark}
+               "release_instance": lock.release, "mark": trace.mark, "begin_restart": trace.begin_restart,
+               "stop_requested": stop_requested, "force_exit": lambda: os._exit(0)}
 
     def stop(icon=None, item=None):
         cancelled.set()
@@ -186,6 +230,7 @@ def _run_early_tray(argv: list[str], root: Path, lock: InstanceLock, trace: Star
     finally:
         cancelled.set()
         loop_exited.set()
+        stop_requested.set()
         context.get("stop_server", lambda: None)()
         if worker.ident is not None:
             worker.join()
@@ -202,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int)
     parser.add_argument("--database")
     parser.add_argument("--tray", action="store_true")
+    parser.add_argument("--restart-started-at", type=float)
+    parser.add_argument("--restart-parent-pid", type=int)
     browser = parser.add_mutually_exclusive_group()
     browser.add_argument("--open-browser", action="store_true")
     browser.add_argument("--no-browser", action="store_true")
@@ -210,10 +257,13 @@ def main(argv: list[str] | None = None) -> int:
         from local_proxy.application import main as application_main
         return application_main(args)
     root = Path.home() / ".codex-local-proxy"
-    trace = StartupTrace(root)
+    trace = StartupTrace(root, options.restart_started_at)
     trace.mark("entry")
     lock = None
     try:
+        if options.restart_parent_pid is not None:
+            wait_for_restart_parent(options.restart_parent_pid)
+            trace.mark("previous_process_exited")
         port = _startup_port(root, options.port)
         lock = InstanceLock(root, port)
         if not lock.acquire():

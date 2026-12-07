@@ -439,17 +439,19 @@ class CodexConfigTests(unittest.TestCase):
 
         self.assertTrue(restart_requested)
         self.assertTrue(tray_holder["icon"].stopped)
-        server.request_stop.assert_called_once_with()
+        server.request_stop.assert_called_once_with(fast=True)
         self.assertEqual(
             menu_labels,
-            ["打开控制台", "开机自启", "检查更新", "重启本地中转", "退出本地中转"],
+            ["打开控制台", "开机自启", "检查更新", "重启本地中转", "退出本地中转", "正在重启并中断旧请求…"],
         )
+        self.assertTrue(tray_holder["fast_restart"])
+        self.assertFalse(menu_items_by_label["正在重启并中断旧请求…"].enabled)
         self.assertNotIn("打开 Claude Code 控制台", menu_items_by_label)
         self.assertTrue(auto_start_checked)
         self.assertFalse(visible_open_item.default)
         self.assertTrue(default_item.default)
         self.assertFalse(default_item.visible)
-        self.assertEqual(tray_holder["icon"].title, "模型路由服务")
+        self.assertEqual(tray_holder["icon"].title, "模型路由服务：正在重启")
         self.assertEqual(
             browser.call_args_list,
             [
