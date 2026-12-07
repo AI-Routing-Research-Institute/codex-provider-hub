@@ -136,13 +136,14 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { controlFetch } from '../api.js'
 import TimeRangeSelect from './TimeRangeSelect.vue'
 import UiIcon from './ui/UiIcon.vue'
 import { formatTokenCount } from '../token-format.js'
 import { buildShareCardData } from '../share-card.js'
 
+const props = defineProps({ active: { type: Boolean, default: true } })
 const chartWidth = 720
 const chartHeight = 220
 const padLeft = 52
@@ -729,25 +730,28 @@ async function loadAuxData() {
   }
 }
 async function loadAll() {
-  if (document.hidden || disposed) return
+  if (document.hidden || disposed || props.active === false) return
   if (loading.value) { reloadAfterCurrent = true; return }
   if (windowName.value === 'custom' && !customRange.value) return
   loading.value = true
   error.value = ''
   await loadTimeline()
-  if (!disposed) await loadAuxData()
+  if (!disposed && props.active !== false && !document.hidden) await loadAuxData()
   loading.value = false
   if (reloadAfterCurrent) { reloadAfterCurrent = false; void loadAll() }
 }
+watch(() => props.active, active => { if (active) void loadAll() })
 onMounted(() => {
+  document.addEventListener('visibilitychange', loadAll)
   loadAll()
   timer = window.setInterval(loadAll, 30000)
   carouselTimer = window.setInterval(() => {
-    if (!carouselling.value || document.hidden || hoverIndex.value >= 0 || hoverCell.value) return
+    if (!carouselling.value || document.hidden || props.active === false || hoverIndex.value >= 0 || hoverCell.value) return
     metricIndex.value = (metricIndex.value + 1) % metrics.length
   }, CAROUSEL_MS)
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', loadAll)
   disposed = true
   reloadAfterCurrent = false
   window.clearInterval(timer)

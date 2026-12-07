@@ -78,6 +78,7 @@ class RequestDebugStore:
         retention: int = DEFAULT_REQUEST_DEBUG_RETENTION,
         max_body_bytes: int = DEFAULT_REQUEST_DEBUG_BODY_BYTES,
         max_total_bytes: int = DEFAULT_REQUEST_DEBUG_TOTAL_BYTES,
+        initialize: bool = True,
     ) -> None:
         self.path = path.expanduser().resolve()
         self.service_id = str(service_id)[:32]
@@ -87,7 +88,8 @@ class RequestDebugStore:
         self.max_total_bytes = max(1024 * 1024, int(max_total_bytes))
         self._lock = threading.RLock()
         self._batch_local = threading.local()
-        self._initialize()
+        if initialize:
+            self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
         batched = getattr(self._batch_local, "connection", None)
@@ -252,14 +254,17 @@ class RequestDebugStore:
                     """,
                     (now, now),
                 )
+            # Cover metadata reads without walking legacy multi-megabyte BLOB rows.
+            connection.execute("CREATE INDEX IF NOT EXISTS debug_requests_retention_meta ON debug_requests(started_at DESC,request_key DESC,body_bytes)")
+            connection.execute("CREATE INDEX IF NOT EXISTS debug_attempts_retention_meta ON debug_attempts(request_key,body_bytes,response_bytes,forwarded_bytes)")
             self._prune(connection)
 
     def _prune(self, connection: sqlite3.Connection) -> None:
         rows = connection.execute("""
             SELECT r.request_key, r.body_bytes + COALESCE(a.bytes,0) AS bytes
-            FROM debug_requests r LEFT JOIN (
+            FROM debug_requests r INDEXED BY debug_requests_retention_meta LEFT JOIN (
                 SELECT request_key,SUM(body_bytes+response_bytes+forwarded_bytes) AS bytes
-                FROM debug_attempts GROUP BY request_key
+                FROM debug_attempts INDEXED BY debug_attempts_retention_meta GROUP BY request_key
             ) a ON a.request_key=r.request_key
             ORDER BY r.started_at DESC,r.request_key DESC
         """).fetchall()

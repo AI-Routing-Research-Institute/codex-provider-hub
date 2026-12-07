@@ -52,7 +52,7 @@ import TimeRangeSelect from './TimeRangeSelect.vue'
 import UiSelect from './ui/UiSelect.vue'
 import UiIcon from './ui/UiIcon.vue'
 import { formatTokenCount } from '../token-format.js'
-const props = defineProps({ config: { type: Object, required: true }, navigationProviderId: { type: String, default: '' } })
+const props = defineProps({ active: { type: Boolean, default: true }, config: { type: Object, required: true }, navigationProviderId: { type: String, default: '' } })
 const emit = defineEmits(['count'])
 const activeItems = ref([])
 const historyItems = ref([])
@@ -148,6 +148,7 @@ function requestParams(includeCursor = false) {
   return params
 }
 async function loadRequests() {
+  if (props.active === false || document.hidden) return
   if (loading.value) { reloadAfterCurrent = true; return }
   if (windowName.value === 'custom' && !customRange.value) return
   void loadSources()
@@ -193,6 +194,7 @@ watch(() => props.navigationProviderId, (providerId) => {
   statusFilter.value = 'all'
   loadRequests()
 })
-onMounted(() => { loadRequests(); timer = window.setInterval(loadRequests, 5000); window.addEventListener('resize', positionRoutePopover) })
-onBeforeUnmount(() => { window.clearInterval(timer); window.clearTimeout(searchTimer); window.removeEventListener('resize', positionRoutePopover) })
+watch(() => props.active, active => { if (active) void loadRequests() })
+onMounted(() => { document.addEventListener('visibilitychange', loadRequests); loadRequests(); timer = window.setInterval(loadRequests, 5000); window.addEventListener('resize', positionRoutePopover) })
+onBeforeUnmount(() => { document.removeEventListener('visibilitychange', loadRequests); window.clearInterval(timer); window.clearTimeout(searchTimer); window.removeEventListener('resize', positionRoutePopover) })
 </script>

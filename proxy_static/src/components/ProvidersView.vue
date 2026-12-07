@@ -151,7 +151,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { controlFetch, jsonOptions } from '../api.js'
 import TimeRangeSelect from './TimeRangeSelect.vue'
 import ShareCardDialog from './ShareCardDialog.vue'
@@ -161,7 +161,7 @@ import { formatTokenCount } from '../token-format.js'
 
 const status = ref({ providers: [], usage: { total: {}, by_provider: {} }, retry: {} })
 const uiConfig = ref({ features: {} })
-const props = defineProps({ showLaunchCommand: { type: Boolean, default: true }, showStatusUpload: { type: Boolean, default: true } })
+const props = defineProps({ active: { type: Boolean, default: true }, showLaunchCommand: { type: Boolean, default: true }, showStatusUpload: { type: Boolean, default: true } })
 const emit = defineEmits(['navigate-requests', 'notify'])
 const health = ref(null)
 const healthError = ref('')
@@ -327,7 +327,9 @@ function closeHealthDetails() { selectedHealth.value = null; healthAnchor.value 
 function positionHealthDetails() { const anchor = healthAnchor.value; const popover = healthPopover.value; if (!anchor || !popover) return; const margin = 12; const gap = 8; const anchorRect = anchor.getBoundingClientRect(); const popoverRect = popover.getBoundingClientRect(); const left = Math.min(window.innerWidth - popoverRect.width - margin, Math.max(margin, anchorRect.right - popoverRect.width)); const below = anchorRect.bottom + gap; const above = anchorRect.top - popoverRect.height - gap; const top = below + popoverRect.height <= window.innerHeight - margin ? below : Math.max(margin, above); healthPopoverStyle.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` } }
 
 async function loadStatus() {
+  if (props.active === false || document.hidden) return
   if (loading.value && providers.value.length) return
+  loading.value = true
   try {
     localStorage.setItem('local-proxy-usage-window', usageWindow.value)
     if (usageWindow.value === 'custom' && !customRange.value) return
@@ -430,6 +432,7 @@ async function uploadStatus() {
 }
 function applyCustomRange(range) { customRange.value = range; usageWindow.value = 'custom'; loadStatus() }
 
-onMounted(() => { loadStatus(); timer = window.setInterval(() => loadStatus(), 5000); window.addEventListener('resize', positionUsageHistory); window.addEventListener('resize', positionRecoveryDetails); window.addEventListener('resize', positionHealthDetails); window.addEventListener('resize', positionHistoryDetail) })
-onBeforeUnmount(() => { window.clearInterval(timer); window.removeEventListener('resize', positionUsageHistory); window.removeEventListener('resize', positionRecoveryDetails); window.removeEventListener('resize', positionHealthDetails); window.removeEventListener('resize', positionHistoryDetail) })
+watch(() => props.active, active => { if (active) void loadStatus() })
+onMounted(() => { document.addEventListener('visibilitychange', loadStatus); loadStatus(); timer = window.setInterval(() => loadStatus(), 5000); window.addEventListener('resize', positionUsageHistory); window.addEventListener('resize', positionRecoveryDetails); window.addEventListener('resize', positionHealthDetails); window.addEventListener('resize', positionHistoryDetail) })
+onBeforeUnmount(() => { document.removeEventListener('visibilitychange', loadStatus); window.clearInterval(timer); window.removeEventListener('resize', positionUsageHistory); window.removeEventListener('resize', positionRecoveryDetails); window.removeEventListener('resize', positionHealthDetails); window.removeEventListener('resize', positionHistoryDetail) })
 </script>
