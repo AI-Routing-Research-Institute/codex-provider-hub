@@ -66,6 +66,8 @@ status = "verified"
 
 - 内部Windows便携包构建通过（`.build/fast-restart-package-smoke`）；`--version`、`--smoke-test`退出0，携带父PID等待和重启起点参数的实际托盘服务启动成功、记录完整耗时、正常关闭退出0。此项为参数与启动兼容性烟测，不声称便携包菜单全链路计时。
 
+- 实现提交3883782132be2fd54b020c3c5575399730f49aff完整pre-push门禁通过，0项基线/新增失败；最终说明提交继续验证准确HEAD。
+
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/115
