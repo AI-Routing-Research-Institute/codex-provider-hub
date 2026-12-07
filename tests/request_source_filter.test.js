@@ -22,7 +22,7 @@ function modernFixture({ failSources = false, pending } = {}) {
     onMounted() {}, onBeforeUnmount() {}, watch: (_, callback) => watchers.push(callback),
     localStorage: {getItem: () => null, setItem() {}},
     window: {clearTimeout() {}, setTimeout() {}, setInterval() {}, clearInterval() {}},
-    URLSearchParams,
+    URLSearchParams, document: { hidden: false },
     controlFetch: async url => {
       calls.push(url);
       if (url === "/api/client-sources") {

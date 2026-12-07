@@ -490,12 +490,15 @@ class CodexConfigTests(unittest.TestCase):
         browser.assert_not_called()
 
     def test_existing_proxy_url_accepts_expected_service_name(self) -> None:
-        response = mock.Mock(status_code=200)
-        response.json.return_value = {"service": "codex-provider-hub"}
-        with mock.patch.object(local_proxy_app.httpx, "get", return_value=response):
-            url = local_proxy_app.existing_proxy_url(
-                17890,
-            )
+        from local_proxy import startup
+        response = mock.Mock(status=200)
+        response.read.return_value = b'{"service":"codex-provider-hub"}'
+        connection = mock.Mock()
+        connection.getresponse.return_value = response
+        with mock.patch.object(startup.http.client, "HTTPConnection", return_value=connection) as factory:
+            url = local_proxy_app.existing_proxy_url(17890)
+        factory.assert_called_once_with("127.0.0.1", 17890, timeout=0.15)
+        connection.close.assert_called_once()
 
         self.assertEqual(url, "http://127.0.0.1:17890/control/codex/")
 

@@ -180,7 +180,7 @@ test("usage trend view renders a time-bucketed token curve", () => {
   assert.match(tabs, /\{ id: 'usage', label: '用量趋势' \}/);
   assert.match(tabs, /usageEnabled: \{ type: Boolean, default: true \}/);
   assert.match(tabs, /tab\.id !== 'usage' \|\| props\.usageEnabled/);
-  assert.match(app, /<UsageTrendView v-if="config\.features\?\.usage_history !== false" v-show="activeView === 'usage'" \/>/);
+  assert.match(app, /<UsageTrendView :active="activeView === 'usage'" v-if="config\.features\?\.usage_history !== false" v-show="activeView === 'usage'" \/>/);
   assert.match(app, /import UsageTrendView from '\.\/components\/UsageTrendView\.vue'/);
   assert.match(app, /\['requests', 'usage'\]\.includes\(storedView\)/);
   assert.match(usage, /\/api\/usage-timeline\?\$\{timelineParams\(\)\}/);
@@ -391,7 +391,7 @@ test("Vue templates preserve the original desktop console structure", () => {
 
   assert.match(app, /class="stage"/);
   assert.match(app, /class="app-window"/);
-  assert.match(app, /<footer class="footer">\s*<ConnectionStrip :config="config" \/>/);
+  assert.match(app, /<footer class="footer">\s*<ConnectionStrip :config="config" @count="requestCount = \$event" \/>/);
   assert.match(app, /class="primary-button ccs-import-button"[^>]*@click="importToCcSwitch"><UiIcon name="upload"/);
   assert.match(app, /serviceId: config\.value\.service_id/);
   assert.match(app, /buildCcSwitchImportDeeplink/);

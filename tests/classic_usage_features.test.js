@@ -193,7 +193,7 @@ test("leaving trend during a pending request cancels queued and auxiliary reload
   let auxiliary = 0;
   let unmount;
   const context = vm.createContext({
-    document: { hidden: false }, disposed: false, reloadAfterCurrent: false,
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} }, props: { active: true }, watch() {}, disposed: false, reloadAfterCurrent: false,
     loading: { value: false }, error: { value: "old error" },
     windowName: { value: "24h" }, customRange: { value: null },
     hoverIndex: { value: -1 }, hoverCell: { value: null },

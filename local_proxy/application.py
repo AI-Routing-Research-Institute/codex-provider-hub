@@ -210,15 +210,8 @@ def existing_proxy_url(
     *,
     service_name: str = "codex-provider-hub",
 ) -> str | None:
-    url = f"http://127.0.0.1:{port}"
-    try:
-        response = httpx.get(f"{url}/healthz", timeout=1.0)
-        payload = response.json()
-    except (httpx.HTTPError, ValueError):
-        return None
-    if response.status_code == 200 and payload.get("service") == service_name:
-        return f"{url}/control/codex/"
-    return None
+    from local_proxy.startup import existing_proxy_url as probe
+    return probe(port, service_name=service_name)
 
 
 def smoke_test(database: Path = DEFAULT_DATABASE) -> dict[str, Any]:
@@ -314,8 +307,9 @@ def run_application(
     open_browser: bool = False,
     tray: bool = False,
     shared_settings_data: dict[str, Any] | None = None,
+    startup_context: dict[str, Any] | None = None,
 ) -> int:
-    existing = existing_proxy_url(port)
+    existing = None if startup_context is not None else existing_proxy_url(port)
     if existing is not None:
         if open_browser:
             webbrowser.open(existing)
@@ -333,7 +327,8 @@ def run_application(
     codex_settings = load_codex_settings()
     claude_settings = load_claude_settings()
     status_upload_manager = StatusUploadManager()
-    tray_holder: dict[str, Any] = {}
+    tray_holder: dict[str, Any] = startup_context if startup_context is not None else {}
+    mark = tray_holder.get("mark", lambda *args, **kwargs: None)
     server_holder: dict[str, LocalProxyServer] = {}
 
     def stop_application() -> None:
@@ -363,6 +358,7 @@ def run_application(
         health_status_url_store=shared_store.health_status_url_store,
         status_upload_manager=status_upload_manager,
     )
+    mark("codex_profile_ready")
     from local_proxy.claude_profile import build_claude_profile
 
     claude_profile = build_claude_profile(
@@ -373,6 +369,7 @@ def run_application(
         health_status_url_store=shared_store.health_status_url_store,
         status_upload_manager=status_upload_manager,
     )
+    mark("claude_profile_ready")
     SharedRuntimeCoordinator(
         shared_store,
         (codex_profile, claude_profile),
@@ -398,6 +395,9 @@ def run_application(
         application=application,
     )
     server_holder["server"] = server
+    tray_holder["stop_server"] = server.request_stop
+    if tray_holder.get("cancelled") is not None and tray_holder["cancelled"].is_set():
+        return 0
     return run_local_proxy_server(
         server,
         codex_control_url=f"http://127.0.0.1:{port}/control/codex/",
@@ -423,6 +423,9 @@ def run_local_proxy_server(
     try:
         server.start()
         started = True
+        active_tray_holder.get("mark", lambda *args, **kwargs: None)("server_ready")
+        if active_tray_holder.get("cancelled") is not None and active_tray_holder["cancelled"].is_set():
+            return 0
         if open_browser:
             webbrowser.open(codex_control_url)
             webbrowser.open(claude_control_url)
@@ -441,6 +444,8 @@ def run_local_proxy_server(
         if started:
             server.stop()
     update_apply_path = active_tray_holder.get("update_apply_path")
+    if update_apply_path or restart_requested:
+        active_tray_holder.get("release_instance", lambda: None)()
     if update_apply_path:
         launch_update_helper(Path(update_apply_path))
     elif restart_requested:
@@ -458,7 +463,8 @@ def _run_tray(
     except ImportError as exc:
         raise RuntimeError("托盘模式需要安装 pystray 和 Pillow") from exc
 
-    image = create_app_icon()
+    external_icon = tray_holder.get("icon") if tray_holder.get("external_loop") else None
+    image = None if external_icon is not None else create_app_icon()
     restart_requested = threading.Event()
     update_state: dict[str, Any] = {"info": None, "busy": False}
 
@@ -604,20 +610,29 @@ def _run_tray(
         )
     )
 
-    icon = pystray.Icon(
+    icon = external_icon or pystray.Icon(
         "codex-local-proxy",
         image,
         "模型路由服务",
         menu=pystray.Menu(*menu_items),
     )
     tray_holder["icon"] = icon
+    if external_icon is not None:
+        icon.title = "模型路由服务：运行中"
+        icon.menu = pystray.Menu(*menu_items)
+        icon.update_menu()
+        tray_holder["ready"] = True
+        tray_holder.get("mark", lambda *args, **kwargs: None)("tray_ready")
 
     def _startup_check() -> None:
         time.sleep(3)
         _run_update_check(icon, announce=False)
 
     threading.Thread(target=_startup_check, daemon=True).start()
-    icon.run()
+    if external_icon is not None:
+        tray_holder["loop_exited"].wait()
+    else:
+        icon.run()
     return restart_requested.is_set()
 
 
@@ -818,47 +833,8 @@ def _relaunch_target(target: Path) -> None:
 
 
 def create_app_icon() -> Any:
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except ImportError as exc:
-        raise RuntimeError("图标生成需要安装 Pillow") from exc
-    canvas = 64
-    margin = 3
-    stroke_width = 3
-    target = canvas - 2 * margin
-    image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    # "segoeuib.ttf" only resolves on Windows; pick a platform-appropriate
-    # bold font so the tray/bundle icon keeps crisp glyphs on every OS.
-    font_candidates = (
-        ["segoeuib.ttf", "segoeui.ttf"]
-        if sys.platform == "win32"
-        else ["/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-              "/System/Library/Fonts/Helvetica.ttc"]
-    )
-    font = None
-    for candidate in font_candidates:
-        # Measure the stroked bbox at each size and keep the largest one that
-        # fits the canvas margin, so the glyphs stay big without clipping on
-        # any platform's font metrics.
-        for font_size in range(target, 8, -1):
-            try:
-                trial = ImageFont.truetype(candidate, font_size)
-            except OSError:
-                break
-            box = draw.textbbox((0, 0), "CX", font=trial, stroke_width=stroke_width)
-            if box[2] - box[0] <= target and box[3] - box[1] <= target:
-                font = trial
-                break
-        if font is not None:
-            break
-    if font is None:
-        font = ImageFont.load_default()
-    box = draw.textbbox((0, 0), "CX", font=font, stroke_width=stroke_width)
-    x = (canvas - (box[2] - box[0])) / 2 - box[0]
-    y = (canvas - (box[3] - box[1])) / 2 - box[1]
-    draw.text((x, y), "CX", font=font, fill="white", stroke_fill="#146c73", stroke_width=stroke_width)
-    return image
+    from local_proxy.tray_icon import create_app_icon as create
+    return create()
 
 
 def write_app_icon(path: Path) -> None:
@@ -879,7 +855,7 @@ def write_app_icon(path: Path) -> None:
     create_app_icon().save(target, format=image_format, sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, startup_context: dict[str, Any] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Codex CC Switch 本地中转")
     parser.add_argument("--database", type=Path)
     parser.add_argument("--port", type=int)
@@ -917,7 +893,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         migrate_legacy_data_directory()
     except (OSError, sqlite3.Error) as exc:
-        show_startup_error(f"无法迁移旧版本地数据：{exc}")
+        (startup_context.get("failed", show_startup_error) if startup_context is not None else show_startup_error)(f"无法迁移旧版本地数据：{exc}")
         return 1
     if auto_start_supported():
         try:
@@ -934,7 +910,8 @@ def main(argv: list[str] | None = None) -> int:
             open_browser=args.open_browser,
             tray=args.tray or bool(getattr(sys, "frozen", False)),
             shared_settings_data=settings,
+            **({"startup_context": startup_context} if startup_context is not None else {}),
         )
     except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
-        show_startup_error(str(exc))
+        (startup_context.get("failed", show_startup_error) if startup_context is not None else show_startup_error)(str(exc))
         return 1

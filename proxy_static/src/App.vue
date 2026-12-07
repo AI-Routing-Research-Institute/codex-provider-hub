@@ -4,16 +4,16 @@
       <Titlebar :config="config" />
       <ViewTabs :active-view="activeView" :request-count="requestCount" :requests-enabled="config.features?.usage_history !== false" :usage-enabled="config.features?.usage_history !== false" @change-view="changeView" />
 
-      <ProvidersView v-show="activeView === 'providers'" :show-launch-command="showProviderLaunchCommand" :show-status-upload="showStatusUpload" @navigate-requests="navigateToProviderRequests" @notify="showProviderToast" />
+      <ProvidersView :active="activeView === 'providers'" v-show="activeView === 'providers'" :show-launch-command="showProviderLaunchCommand" :show-status-upload="showStatusUpload" @navigate-requests="navigateToProviderRequests" @notify="showProviderToast" />
       <SourcesView v-if="activeView === 'sources'" />
-      <RequestsView v-if="config.features?.usage_history !== false" v-show="activeView === 'requests'" :config="config" :navigation-provider-id="requestProviderId" @count="requestCount = $event" />
-      <UsageTrendView v-if="config.features?.usage_history !== false" v-show="activeView === 'usage'" />
+      <RequestsView :active="activeView === 'requests'" v-if="config.features?.usage_history !== false" v-show="activeView === 'requests'" :config="config" :navigation-provider-id="requestProviderId" @count="requestCount = $event" />
+      <UsageTrendView :active="activeView === 'usage'" v-if="config.features?.usage_history !== false" v-show="activeView === 'usage'" />
       <SettingsView v-show="activeView === 'settings'" />
       <RuntimeView v-show="activeView === 'runtime'" :config="config" @launch-command-visibility-change="showProviderLaunchCommand = $event" @status-upload-visibility-change="showStatusUpload = $event" />
       <MonitorView v-show="activeView === 'monitor'" />
 
       <footer class="footer">
-        <ConnectionStrip :config="config" />
+        <ConnectionStrip :config="config" @count="requestCount = $event" />
         <div class="footer-actions">
           <button class="primary-button ccs-import-button" type="button" @click="importToCcSwitch"><UiIcon name="upload" />{{ config.config_button_label || '导入到 CCS' }}</button>
           <button class="power-button" type="button" title="退出本地中转" @click="shutdownProxy">退出中转</button>

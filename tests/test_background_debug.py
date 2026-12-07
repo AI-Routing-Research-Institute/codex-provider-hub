@@ -186,6 +186,8 @@ class BackgroundDebugTests(unittest.TestCase):
             old.finish(state="succeeded")
             with contextlib.closing(sqlite3.connect(path)) as db, db:
                 db.execute("DROP TABLE debug_body_chunks")
+                db.execute("DROP INDEX IF EXISTS debug_requests_retention_meta")
+                db.execute("DROP INDEX IF EXISTS debug_attempts_retention_meta")
                 for table, fields in (("debug_requests", ("body_bytes", "capture_error")),
                                       ("debug_attempts", ("body_bytes", "response_bytes", "forwarded_bytes"))):
                     for field in fields:
