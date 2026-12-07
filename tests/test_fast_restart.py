@@ -117,8 +117,9 @@ class RestartForwardingTests(unittest.TestCase):
                 self.assertEqual(rows, [("interrupted", "process_restarted")])
                 self.assertEqual(active, 0)
                 self.assertEqual(router.status().active_by_provider, {})
-                # The same address can be rebound; the old server has actually stopped.
+                # Match the listener policy; TIME_WAIT is not an active listener.
                 with socket.socket() as sock:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     sock.bind(("127.0.0.1", server.port))
             finally:
                 server.request_stop(fast=True)
