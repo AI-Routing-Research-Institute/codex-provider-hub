@@ -1261,6 +1261,7 @@ class UsageStore:
         end_at: float | None = None,
         status: str = "all",
         provider_id: str | None = None,
+        source_id: str | None = None,
         query: str = "",
         cursor: str | None = None,
         limit: int = REQUEST_HISTORY_PAGE_LIMIT,
@@ -1301,6 +1302,10 @@ class UsageStore:
         if provider_id:
             clauses.append("provider_id = ?")
             params.append(str(provider_id))
+        if source_id:
+            source_expression = "COALESCE(json_extract(CASE WHEN json_valid(session_context_json) THEN session_context_json ELSE '{}' END, '$.source_id'), '')"
+            clauses.append(f"{source_expression} = ?")
+            params.append("" if source_id == "__none__" else source_id)
         normalized_query = query.strip()[:100]
         matched: tuple[str, ...] = ()
         if normalized_query:
@@ -4074,6 +4079,7 @@ def create_proxy_app(
                 end_at=end_at,
                 status_filter=status_filter,
                 provider_id=provider_id,
+                source_id=request.query_params.get("source_id", "").strip() or None,
                 query=query,
                 cursor=request.query_params.get("cursor"),
                 session_name_resolver=session_name_resolver,
@@ -4609,6 +4615,7 @@ def _public_requests(
     end_at: float | None = None,
     status_filter: str = "all",
     provider_id: str | None = None,
+    source_id: str | None = None,
     query: str = "",
     cursor: str | None = None,
     session_name_resolver: Callable[[Iterable[str]], Mapping[str, str]] | None = None,
@@ -4642,6 +4649,8 @@ def _public_requests(
             context = router.request_session_context(detail.request_id)
             if usage_store is not None:
                 context = usage_store.attribute(detail.thread_id, context)
+            if source_id and (context.get("source_id") or "") != ("" if source_id == "__none__" else source_id):
+                continue
             attribution = display_attribution(detail.thread_id, session_name, context) if (
                 context or (usage_store is not None and usage_store.session_attribution_resolver is not None)
             ) else {}
@@ -4719,6 +4728,7 @@ def _public_requests(
             end_at=end_at,
             status=normalized_status,
             provider_id=provider_id,
+            source_id=source_id,
             query=query,
             cursor=cursor,
         )

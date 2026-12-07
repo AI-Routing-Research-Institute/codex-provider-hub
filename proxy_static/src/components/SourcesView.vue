@@ -26,18 +26,13 @@
             <div class="cs-token-label"><span>累计 Token</span><span>全部时间</span></div>
             <div class="cs-token-total" :title="usageAvailable ? `${formatExact(item.usage?.total_tokens)} Token` : '统计不可用'"><strong>{{ usageAvailable ? formatTokenCount(item.usage?.total_tokens) : '—' }}</strong><span>tokens</span></div>
             <div class="cs-token-detail"><span><i class="cs-input-dot"></i>输入 {{ usageAvailable ? formatTokenCount(item.usage?.input_tokens) : '—' }}</span><span><i class="cs-output-dot"></i>输出 {{ usageAvailable ? formatTokenCount(item.usage?.output_tokens) : '—' }}</span></div>
-            <div class="cs-trend" :title="trendDescription(item)">
-              <svg v-if="trendAvailable(item)" viewBox="0 0 264 46" preserveAspectRatio="none" role="img" :aria-label="trendDescription(item)"><path class="cs-trend-area" :d="`${sparkline(item)} L264 46 L0 46 Z`" /><path class="cs-trend-line" :class="{ 'is-flat': !trendTotal(item) }" :d="sparkline(item)" /></svg>
-              <div v-else class="cs-trend-unavailable">近 24 小时趋势暂不可用</div>
-            </div>
-            <div class="cs-trend-caption"><span>近 24 小时</span><span>{{ trendAvailable(item) ? trendTotal(item) ? formatTokenCount(trendTotal(item)) + ' Token' : '暂无 Token 记录' : '—' }}</span></div>
             <dl class="cs-card-metrics"><div><dt>调用次数</dt><dd>{{ usageAvailable ? formatExact(item.usage?.request_count) : '—' }}<span>次</span></dd></div><div><dt>最后调用</dt><dd class="cs-last-call" :title="formatLast(item.usage?.last_requested_at)">{{ usageAvailable ? formatLastShort(item.usage?.last_requested_at) : '统计不可用' }}</dd></div></dl>
             <div class="cs-card-actions"><button type="button" class="cs-copy-button" :disabled="busy || !!copying || !item.key_available" :title="item.key_available ? '复制已保存的 Key' : '旧记录仅有摘要，编辑并填回原 Key 后可复制'" @click="copySaved(item)"><UiIcon name="copy" :size="14" />{{ copying === item.id ? '读取中' : '复制 Key' }}</button><button type="button" class="cs-text-button" :disabled="busy" @click="edit(item)">编辑</button><button type="button" class="cs-text-button" :disabled="busy" @click="toggle(item)">{{ item.enabled ? '停用' : '启用' }}</button><button type="button" class="cs-icon-button cs-delete" :aria-label="`删除 ${item.name}`" title="删除来源" :disabled="busy" @click="remove(item)"><UiIcon name="trash" :size="14" /></button></div>
           </article>
         </div>
         <div class="cs-list-meta"><span>{{ visibleItems.length }} 个来源<span v-if="visibleItems.length !== items.length"> / 共 {{ items.length }} 个</span></span><span><UiIcon name="refresh" :size="11" />每 15 秒更新 · Codex / Claude 合并统计</span></div>
       </section>
-      <div class="cs-access-note"><UiIcon name="info" :size="14" /><p>局域网访问需要启用的来源 Key，本机可直接调用。调用含失败与进行中的请求，Token 在结束后计入。<span class="cs-note-secondary">累计从已有保留记录起持续保存，趋势展示近 24 小时保留记录。</span></p></div>
+      <div class="cs-access-note"><UiIcon name="info" :size="14" /><p>局域网访问需要启用的来源 Key，本机可直接调用。调用含失败与进行中的请求，Token 在结束后计入。<span class="cs-note-secondary">累计从已有保留记录起持续保存。</span></p></div>
       <dialog ref="editorDialog" class="cs-editor-dialog" aria-labelledby="source-editor-title" @cancel="onEditorCancel" @close="onEditorClosed">
         <form class="cs-card cs-editor" @submit.prevent="save">
           <div class="cs-card-heading"><div><h3 id="source-editor-title">{{ editing ? '编辑来源' : '新增来源' }}</h3><p>{{ editing ? '更新应用名称、Key 或启用状态。' : '为常用应用分配一个专属 Key。' }}</p></div><button type="button" class="cs-icon-button" aria-label="关闭来源表单" :disabled="busy" @click="closeEditor"><UiIcon name="close" /></button></div>
@@ -66,7 +61,6 @@ import UiIcon from './ui/UiIcon.vue'
 const items = ref([])
 const loading = ref(true)
 const usageAvailable = ref(false)
-const trendWindow = ref(null)
 const filter = ref('all')
 const search = ref('')
 const filters = [{ id: 'all', label: '全部来源' }, { id: 'enabled', label: '已启用' }, { id: 'disabled', label: '已停用' }]
@@ -94,15 +88,6 @@ const summary = computed(() => items.value.reduce((total, item) => ({
 }), { totalTokens: 0, requestCount: 0, enabledCount: 0 }))
 function clearFilters() { search.value = ''; filter.value = 'all' }
 function sourceTone(id) { return Array.from(id).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 3 }
-function trendAvailable(item) { return usageAvailable.value && !!trendWindow.value && Array.isArray(item.usage?.token_trend) && item.usage.token_trend.length === 12 }
-function trendTotal(item) { return trendAvailable(item) ? item.usage.token_trend.reduce((sum, value) => sum + Math.max(0, Number(value) || 0), 0) : 0 }
-function sparkline(item) {
-  if (!trendAvailable(item)) return ''
-  const values = item.usage.token_trend.map(value => Math.max(0, Number(value) || 0))
-  const max = Math.max(1, ...values)
-  return values.map((value, i) => `${i ? 'L' : 'M'}${i * 24} ${(42 - value / max * 36).toFixed(2)}`).join(' ')
-}
-function trendDescription(item) { return trendAvailable(item) ? `近 24 小时 ${formatExact(trendTotal(item))} Token，每 2 小时汇总；${formatLast(trendWindow.value.start_at)} 至 ${formatLast(trendWindow.value.end_at)}` : '近 24 小时趋势暂不可用' }
 function formatLastShort(value) { return value ? new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) : '从未调用' }
 let loadSequence = 0
 let refreshTimer
@@ -148,7 +133,7 @@ async function load() {
   if (loading.value && items.value.length) return
   loading.value = true
   const sequence = ++loadSequence
-  try { const payload = await controlFetch('/api/client-sources'); if (sequence === loadSequence) { items.value = payload.items; usageAvailable.value = payload.usage_available === true; trendWindow.value = payload.trend_window || null; loadError.value = '' } }
+  try { const payload = await controlFetch('/api/client-sources'); if (sequence === loadSequence) { items.value = payload.items; usageAvailable.value = payload.usage_available === true; loadError.value = '' } }
   catch (error) { if (sequence === loadSequence) loadError.value = `读取失败：${error.message}` }
   finally { if (sequence === loadSequence) loading.value = false }
 }

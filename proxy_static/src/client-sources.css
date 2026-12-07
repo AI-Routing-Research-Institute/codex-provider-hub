@@ -75,13 +75,6 @@
 .client-sources-page .cs-token-detail i { display: inline-block; width: 5px; height: 5px; border-radius: 50%; margin-right: 4px; }
 .client-sources-page .cs-input-dot { background: var(--cs-tone); }
 .client-sources-page .cs-output-dot { background: var(--line-strong); }
-.client-sources-page .cs-trend { height: 46px; margin-top: 15px; }
-.client-sources-page .cs-trend svg { display: block; width: 100%; height: 46px; overflow: visible; }
-.client-sources-page .cs-trend-area { fill: var(--cs-tone); opacity: .09; }
-.client-sources-page .cs-trend-line { fill: none; stroke: var(--cs-tone); stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-.client-sources-page .cs-trend-line.is-flat { opacity: .4; stroke-dasharray: 3 4; }
-.client-sources-page .cs-trend-unavailable { display: grid; place-items: center; height: 46px; font-size: 10px; color: var(--muted); border-bottom: 1px dashed var(--line); }
-.client-sources-page .cs-trend-caption { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; color: var(--muted); font-size: 9px; }
 .client-sources-page .cs-card-metrics { display: grid; grid-template-columns: 1fr 1.3fr; gap: 10px; border-top: 1px solid var(--line); padding: 15px 0; margin: 16px 0 0; }
 .client-sources-page .cs-card-metrics dt { color: var(--muted); font-size: 10px; margin-bottom: 5px; }
 .client-sources-page .cs-card-metrics dd { margin: 0; font-family: var(--font-mono, Consolas, monospace); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }

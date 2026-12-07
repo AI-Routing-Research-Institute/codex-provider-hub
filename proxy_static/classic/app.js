@@ -224,6 +224,9 @@ const requestsEmpty = document.querySelector("#requests-empty");
 const requestWindow = document.querySelector("#request-window");
 const requestStatus = document.querySelector("#request-status");
 const requestProvider = document.querySelector("#request-provider");
+const requestSource = document.querySelector("#request-source");
+let requestSourcesReadAt = 0;
+let requestSourcesLoading = false;
 const requestQuery = document.querySelector("#request-query");
 const sessionRouteSettingsButton = document.querySelector("#session-route-settings");
 const sessionRoutePopover = document.querySelector("#session-route-popover");
@@ -1642,6 +1645,33 @@ function populateRequestProviders() {
   ) ? selected : "";
 }
 
+async function readRequestSources() {
+  if (!requestSource || requestSourcesLoading || Date.now() - requestSourcesReadAt < 60_000) return;
+  requestSourcesLoading = true;
+  requestSourcesReadAt = Date.now();
+  try {
+    const response = await fetchControl(controlUrl("/api/client-sources"), { cache: "no-store" });
+    if (!response.ok) throw new Error("来源列表读取失败");
+    const payload = await response.json();
+    const selected = requestSource.value;
+    const items = payload.items || [];
+    const options = [{ value: "", label: "全部调用来源" }, { value: "__none__", label: "未标记来源" },
+      ...items.map(item => ({ value: item.id, label: `${item.name} · ${item.fingerprint}${item.enabled ? "" : "（已停用）"}` }))];
+    if (selected && !options.some(option => option.value === selected)) options.push({ value: selected, label: "已移除的来源" });
+    requestSource.replaceChildren();
+    for (const item of options) {
+      const option = document.createElement("option");
+      option.value = item.value;
+      option.textContent = item.label;
+      requestSource.append(option);
+    }
+    requestSource.value = selected;
+    requestSource.title = "按调用来源 Key 筛选";
+  } catch {
+    requestSource.title = "来源列表读取失败，稍后自动重试；请求记录仍可正常读取";
+  } finally { requestSourcesLoading = false; }
+}
+
 function createRequestProviderCell(item) {
   const cell = document.createElement("div");
   cell.className = "request-provider-cell";
@@ -1789,9 +1819,11 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
   requestLoading = true;
   if (!quiet) renderRequests();
   const sequence = ++requestSequence;
+  void readRequestSources();
   const params = timeRangeParams("requests");
   params.set("status", requestStatus.value);
   if (requestProvider.value) params.set("provider_id", requestProvider.value);
+  if (requestSource.value) params.set("source_id", requestSource.value);
   if (requestQuery.value.trim()) params.set("query", requestQuery.value.trim());
   if (loadMore && requestNextCursor) params.set("cursor", requestNextCursor);
   try {
@@ -1837,6 +1869,7 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
 function openAllRequests() {
   populateRequestProviders();
   requestProvider.value = "";
+  requestSource.value = "";
   requestStatus.value = "all";
   requestQuery.value = "";
   switchView("requests");
@@ -4209,7 +4242,7 @@ requestWindow.addEventListener("change", () => {
   persistTimeRange("requests");
   refreshForTimeRange("requests");
 });
-for (const control of [requestStatus, requestProvider]) {
+for (const control of [requestStatus, requestProvider, requestSource]) {
   control.addEventListener("change", () => void readRequests({ reset: true }));
 }
 for (const button of document.querySelectorAll("[data-time-range-edit]")) {

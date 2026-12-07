@@ -9,6 +9,7 @@
       <TimeRangeSelect v-model="windowName" class="request-window-control" aria-label="时间范围" title="时间范围" :options="requestWindowOptions" :initial-range="customRange" @change="loadRequests" @apply="applyCustomRange" />
       <UiSelect v-model="statusFilter" aria-label="请求状态" :options="statusOptions" @change="loadRequests" />
       <UiSelect v-model="providerFilter" aria-label="供应商" :options="providerOptions" @change="loadRequests" />
+      <UiSelect v-model="sourceFilter" aria-label="调用来源 Key" :title="sourceError" :options="sourceOptions" @change="loadRequests" />
     </div>
     <div class="request-table-shell">
       <div class="request-table-header" aria-hidden="true"><span class="request-column-status">状态</span><span class="request-column-time">开始时间</span><span>会话</span><span>供应商</span><span>模型</span><span>映射模型</span><span>上游响应模型</span><span class="request-column-reasoning">推理强度</span><span class="request-column-duration">耗时</span><span class="request-column-token">Token</span><span class="request-column-result">结果</span></div>
@@ -62,6 +63,11 @@ const windowName = ref(localStorage.getItem('local-proxy-request-window') || '24
 const customRange = ref(null)
 const statusFilter = ref('all')
 const providerFilter = ref('')
+const sourceFilter = ref('')
+const sources = ref([])
+const sourceError = ref('')
+let sourcesReadAt = 0
+let sourcesLoading = false
 const query = ref('')
 const loading = ref(false)
 const error = ref('')
@@ -80,6 +86,21 @@ const statusOptions = [{ value: 'all', label: '全部状态' }, { value: 'runnin
 const combinedItems = computed(() => [...activeItems.value, ...historyItems.value])
 const providerNames = computed(() => new Map(providers.value.map(provider => [provider.provider_id, provider.name])))
 const providerOptions = computed(() => [{ value: '', label: '全部供应商' }, ...providers.value.map(provider => ({ value: provider.provider_id, label: provider.name }))])
+const sourceOptions = computed(() => [
+  { value: '', label: '全部调用来源' },
+  { value: '__none__', label: '未标记来源' },
+  ...sources.value.map(source => ({ value: source.id, label: `${source.name} · ${source.fingerprint}${source.enabled ? '' : '（已停用）'}` })),
+  ...(sourceFilter.value && sourceFilter.value !== '__none__' && !sources.value.some(source => source.id === sourceFilter.value)
+    ? [{ value: sourceFilter.value, label: '已移除的来源' }] : [])
+])
+async function loadSources() {
+  if (sourcesLoading || Date.now() - sourcesReadAt < 60_000) return
+  sourcesLoading = true
+  sourcesReadAt = Date.now()
+  try { const payload = await controlFetch('/api/client-sources'); sources.value = payload.items || []; sourceError.value = '' }
+  catch { sourceError.value = '来源列表读取失败，稍后自动重试；请求记录仍可正常读取' }
+  finally { sourcesLoading = false }
+}
 const providerOptionsWithDefault = computed(() => [{ value: '', label: '跟随全局路由' }, ...providers.value.map(provider => ({ value: provider.provider_id, label: provider.name }))])
 const sessionOptions = computed(() => {
   const groups = new Map()
@@ -122,23 +143,26 @@ function requestParams(includeCursor = false) {
   }
   if (includeCursor && nextCursor.value) params.set('cursor', nextCursor.value)
   if (providerFilter.value) params.set('provider_id', providerFilter.value)
+  if (sourceFilter.value) params.set('source_id', sourceFilter.value)
   if (query.value.trim()) params.set('query', query.value.trim())
   return params
 }
 async function loadRequests() {
   if (loading.value) { reloadAfterCurrent = true; return }
   if (windowName.value === 'custom' && !customRange.value) return
+  void loadSources()
   loading.value = true; error.value = ''; localStorage.setItem('local-proxy-request-window', windowName.value)
   try {
     const params = requestParams()
     const [payload, status] = await Promise.all([controlFetch(`/api/requests?${params}`), controlFetch('/api/status')])
+    if (params.toString() !== requestParams().toString()) { reloadAfterCurrent = true; return }
     activeItems.value = payload.active || []; historyItems.value = payload.items || []; totalCount.value = Number(payload.total_count || 0); nextCursor.value = payload.next_cursor || null; providers.value = status.providers || []; emit('count', Number(status.active_requests || 0))
   } catch (requestError) { error.value = requestError.message } finally {
     loading.value = false
     if (reloadAfterCurrent) { reloadAfterCurrent = false; void loadRequests() }
   }
 }
-async function loadMore() { if (!nextCursor.value) return; const payload = await controlFetch(`/api/requests?${requestParams(true)}`); historyItems.value.push(...(payload.items || [])); nextCursor.value = payload.next_cursor || null }
+async function loadMore() { if (!nextCursor.value) return; const params = requestParams(true).toString(); const payload = await controlFetch(`/api/requests?${params}`); if (params !== requestParams(true).toString()) return; historyItems.value.push(...(payload.items || [])); nextCursor.value = payload.next_cursor || null }
 function applyCustomRange(range) { customRange.value = range; windowName.value = 'custom'; loadRequests() }
 function positionRoutePopover() {
   const anchor = routeAnchor.value
@@ -164,6 +188,7 @@ async function saveSessionRoute() { if (!selectedSession.value) return; await co
 watch(() => props.navigationProviderId, (providerId) => {
   if (!providerId) return
   providerFilter.value = providerId
+  sourceFilter.value = ''
   query.value = ''
   statusFilter.value = 'all'
   loadRequests()

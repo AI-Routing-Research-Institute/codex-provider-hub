@@ -37,7 +37,7 @@ function fixture() {
       return rows[0] || {deleted: true};
     },
   });
-  vm.runInContext(tokenFormatter + "\n" + script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual, editorDialog, openAdd, closeEditor, onEditorCancel, onEditorClosed, formatTokenCount, formatExact, formatLast, visibleItems, summary, filter, search, clearFilters, trendWindow, usageAvailable, sparkline, trendTotal, trendAvailable, trendDescription, sourceTone };", context);
+  vm.runInContext(tokenFormatter + "\n" + script + "\nthis.ui = { items, form, editing, message, busy, reveal, generate, save, edit, toggle, remove, reset, copyEditorKey, copySaved, copying, copyFeedback, manualKey, clearManual, editorDialog, openAdd, closeEditor, onEditorCancel, onEditorClosed, formatTokenCount, formatExact, formatLast, visibleItems, summary, filter, search, clearFilters, usageAvailable, sourceTone };", context);
   context.ui.editorDialog.value = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
   return { ui: context.ui, sent, clipboard, fail: value => { fail = value; }, rejectClipboard: () => { clipboardError = true; }, delayCopy: promise => { delayedCopy = promise; }, unmount: () => hooks.forEach(fn => fn()) };
 }
@@ -212,22 +212,9 @@ test("card filters search without changing global source usage totals", () => {
   assert.equal(ui.visibleItems.value.length, 2);
 });
 
-test("card trends use backend buckets, handle zero values and require available data", () => {
-  const { ui } = fixture();
-  const item = {id: "one", usage: {token_trend: [0, 10, 0, 20, 0, 0, 0, 0, 0, 0, 0, 40]}};
-  assert.equal(ui.trendAvailable(item), false);
-  ui.usageAvailable.value = true;
-  ui.trendWindow.value = {start_at: 1000, end_at: 86401000};
-  assert.equal(ui.trendAvailable(item), true);
-  assert.equal(ui.trendTotal(item), 70);
-  assert.match(ui.sparkline(item), /^M0 42\.00 L24 33\.00/);
-  assert.match(ui.sparkline(item), /L264 6\.00$/);
-  assert.doesNotMatch(ui.sparkline(item), /NaN|Infinity/);
-  assert.match(ui.trendDescription(item), /70 Token/);
-  item.usage.token_trend = Array(12).fill(0);
-  assert.equal(ui.trendTotal(item), 0);
-  assert.match(ui.sparkline(item), /L264 42\.00$/);
-  delete item.usage.token_trend;
-  assert.equal(ui.trendAvailable(item), false);
-  assert.equal(ui.sparkline(item), "");
+test("source cards keep cumulative usage and omit the 24-hour curve", () => {
+  assert.doesNotMatch(vue, /cs-trend|sparkline|近 24 小时|token_trend/);
+  assert.match(vue, /累计 Token/);
+  assert.match(vue, /调用次数/);
+  assert.match(vue, /最后调用/);
 });

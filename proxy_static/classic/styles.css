@@ -878,7 +878,7 @@ button.provider-token-cell:disabled { border-color: transparent; background: tra
 .requests-heading-actions { display: flex; align-items: center; gap: 8px; }
 .requests-heading h2 { font-size: 15px; }
 .requests-heading p { margin-top: 3px; color: var(--muted); font-size: 11px; }
-.request-filters { display: grid; grid-template-columns: 176px 130px minmax(170px, 220px) minmax(220px, 1fr); gap: 8px; }
+.request-filters { display: grid; grid-template-columns: 176px 120px minmax(145px, 190px) minmax(190px, 240px) minmax(180px, 1fr); gap: 8px; }
 .request-window-control label { min-width: 0; }
 .request-filters select, .request-filters input { width: 100%; height: 36px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--surface); color: var(--text); font-size: 11px; }
 .request-filters select { padding: 0 28px 0 10px; }
@@ -1228,4 +1228,9 @@ a.secondary-button.setting-action-button { display: inline-flex; align-items: ce
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; }
+}
+
+@media (max-width: 1000px) {
+  .request-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .request-search { grid-column: 1 / -1; }
 }

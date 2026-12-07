@@ -2,6 +2,7 @@ import asyncio
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -267,6 +268,47 @@ class SourceProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items[0]["source_name"], "Cherry Studio")
         self.assertEqual(request_context({"x-codex-turn-metadata": '{"source_name":"injected"}'}), {})
 
+    async def test_request_source_filter_matches_live_history_and_all_control_routes(self):
+        other = self.store.put({"name": "Cherry Studio", "key": OTHER, "enabled": False})
+        for unified in (False, True):
+            with self.subTest(unified=unified):
+                client = await self.client(self.app(unified=unified))
+                now = time.time()
+                contexts = [{"source_id": self.source["id"], "source_name": "Original"},
+                            {"source_id": other["id"], "source_name": "Original"}, {}]
+                for index, context in enumerate(contexts + contexts[:2]):
+                    self.usage.record_request(started_at=now - 20 + index, finished_at=now - 19 + index,
+                        provider_id="relay", thread_id=None, session_name="needle", model=f"gpt-test-{index % 3}",
+                        status_code=500 if index == 3 else 200, successful=index != 3,
+                        outcome="failed" if index == 3 else "completed", retry_count=0,
+                        usage=TokenUsage(10, 2, 12), session_context=context)
+                for index, context in enumerate(contexts):
+                    snapshot = self.router.begin_request()
+                    self.router.update_request_model(snapshot, f"gpt-test-{index}")
+                    self.router.set_request_session_context(snapshot, context)
+                prefixes = ("/control/codex", "/control/claude") if unified else ("/control",)
+                for prefix in prefixes:
+                    endpoint = prefix + "/api/requests"
+                    self.assertEqual((await client.get(endpoint)).json()["total_count"], 8)
+                    for source_id, expected in ((self.source["id"], 3), (other["id"], 3), ("__none__", 2)):
+                        response = await client.get(endpoint, params={"source_id": source_id})
+                        self.assertEqual(response.status_code, 200, response.text)
+                        payload = response.json()
+                        self.assertEqual(payload["total_count"], expected)
+                        self.assertEqual(len(payload["active"]), 1)
+                        rows = payload["items"] + payload["active"]
+                        self.assertEqual({row["model"] for row in rows}, {f"gpt-test-{0 if source_id == self.source["id"] else 1 if source_id == other["id"] else 2}"})
+                        self.assertNotIn(KEY, response.text)
+                        self.assertNotIn(OTHER, response.text)
+                        running = (await client.get(endpoint, params={"source_id": source_id, "status": "running"})).json()
+                        self.assertEqual(running["total_count"], 1)
+                        self.assertEqual(running["items"], [])
+                    filtered = (await client.get(endpoint, params={"source_id": self.source["id"],
+                        "provider_id": "relay", "status": "failed", "query": "needle"})).json()
+                    self.assertEqual(filtered["total_count"], 1)
+                    self.assertEqual(len(filtered["items"]), 1)
+                    self.assertEqual((await client.get(endpoint, params={"source_id": "missing' OR 1=1 --"})).json()["total_count"], 0)
+
     async def test_same_source_concurrent_requests_do_not_supersede_each_other(self):
         app = self.app(unified=True)
         client = await self.client(app)
@@ -321,6 +363,30 @@ class SourceUsageTests(unittest.TestCase):
                              session_name="source", model="test", status_code=200 if successful else 500,
                              successful=successful, outcome="completed" if successful else "failed", retry_count=retries,
                              usage=usage, finished_at=started + 2, session_context={"source_id": self.source, "source_name": "App"})
+
+    def test_source_filter_applies_before_cursor_count_and_includes_legacy_as_unmarked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = UsageStore(Path(directory) / "usage.db")
+            for index, source_id in enumerate((self.source, "other", self.source, "other", self.source)):
+                store.record_request(started_at=100 + index, finished_at=101 + index, provider_id="relay",
+                    thread_id=None, session_name="needle", model="gpt-test", status_code=200,
+                    successful=True, outcome="completed", retry_count=0, usage=TokenUsage(10, 2, 12),
+                    session_context={"source_id": source_id})
+            store.record(provider_id="relay", model="legacy", usage=TokenUsage(10, 2, 12), status_code=200, recorded_at=106)
+            cursor, seen = None, []
+            for _ in range(3):
+                page = store.request_history(source_id=self.source, limit=1, cursor=cursor, now=110)
+                self.assertEqual(page["total_count"], 3)
+                self.assertEqual(page["items"][0]["_session_context"]["source_id"], self.source)
+                seen.append(page["items"][0]["started_at"])
+                cursor = page["next_cursor"]
+            self.assertIsNone(cursor)
+            self.assertEqual(seen, [104000, 102000, 100000])
+            unmarked = store.request_history(source_id="__none__", now=110)
+            self.assertEqual(unmarked["total_count"], 1)
+            self.assertEqual(unmarked["items"][0]["model"], "legacy")
+            self.assertEqual(store.request_history(source_id="", now=110)["total_count"], 6)
+            self.assertEqual(store.request_history(source_id=self.source, window="custom", start_at=100, end_at=102, now=110)["total_count"], 1)
 
     def test_live_to_completed_totals_survive_history_cleanup_and_restart(self):
         with tempfile.TemporaryDirectory() as directory:
