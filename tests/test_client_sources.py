@@ -492,7 +492,7 @@ class LanSettingsTests(unittest.TestCase):
         self.assertEqual(server.host, "0.0.0.0")
         fake_server = mock.Mock(started=True)
         with mock.patch("local_proxy.core.uvicorn.Config") as config, \
-             mock.patch("local_proxy.core.uvicorn.Server", return_value=fake_server), \
+             mock.patch("local_proxy.shutdown.ManagedUvicornServer", return_value=fake_server), \
              mock.patch("local_proxy.core.threading.Thread"):
             server.start()
         self.assertFalse(config.call_args.kwargs["proxy_headers"])

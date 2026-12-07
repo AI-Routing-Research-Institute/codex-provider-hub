@@ -2832,6 +2832,11 @@ class ForwardRequestLifecycle:
     stream: AsyncIterator[bytes] | None = None
     cleaned: bool = False
     cleanup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    shutdown: Any = None
+
+    @property
+    def restarting(self) -> bool:
+        return bool(self.shutdown is not None and self.shutdown.restarting)
 
     async def record_superseded(self) -> None:
         await self._record_cancelled(
@@ -2845,6 +2850,8 @@ class ForwardRequestLifecycle:
         kind: str = "client_disconnected",
         summary: str = "客户端取消",
     ) -> None:
+        if self.restarting:
+            kind, summary = "process_restarted", "用户手动重启本地中转，请求已中断"
         await self._record_cancelled(kind=kind, summary=summary)
 
     async def _record_cancelled(self, *, kind: str, summary: str) -> None:
@@ -2876,7 +2883,7 @@ class ForwardRequestLifecycle:
                     reasoning_effort=self.reasoning_effort,
                     status_code=status_code,
                     successful=False,
-                    outcome="cancelled",
+                    outcome="interrupted" if kind == "process_restarted" else "cancelled",
                     retry_count=self.retry_count,
                     error_kind=kind,
                     error_summary=summary,
@@ -2892,15 +2899,15 @@ class ForwardRequestLifecycle:
 
             await _debug_attempt_finish_async(
                 self.debug_attempt,
-                state="cancelled",
+                state="interrupted" if kind == "process_restarted" else "cancelled",
                 error_kind=kind,
                 error_summary=summary,
             )
             await _debug_finish_async(
                 self.request_debug,
                 finished_at=time.time(),
-                state="cancelled",
-                outcome="cancelled",
+                state="interrupted" if kind == "process_restarted" else "cancelled",
+                outcome="interrupted" if kind == "process_restarted" else "cancelled",
                 status_code=status_code,
                 provider_id=(
                     None if snapshot is None else snapshot.provider.provider_id
@@ -3807,10 +3814,11 @@ def create_proxy_app(
                 watchdog.stop()
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
+            from local_proxy.shutdown import close_resource, close_debug_resource
             if owns_client:
-                await upstream_client.aclose()
+                await close_resource(_, upstream_client.aclose)
             if getattr(request_debug_store, "background", False):
-                await asyncio.to_thread(request_debug_store.close)
+                await close_debug_resource(_, request_debug_store)
             if diagnostic_log is not None:
                 diagnostic_log.write_event("service_stopped", service=service_name)
                 diagnostic_log.close()
@@ -5163,7 +5171,7 @@ def _record_stream_completion(
         outcome=(
             "succeeded"
             if successful
-            else "cancelled"
+            else "interrupted" if error_kind == "process_restarted" else "cancelled"
             if error_kind in {"client_disconnected", "session_superseded"}
             else "failed"
         ),
@@ -5223,6 +5231,7 @@ async def _forward_request(
         request_debug=None,
         session_name_resolver=session_name_resolver,
         thread_id=thread_id,
+        shutdown=request.scope.get("state", {}).get("proxy_shutdown"),
     )
     lease.set_superseded_cleanup(lifecycle.record_superseded)
     try:
@@ -6153,8 +6162,12 @@ async def _forward_request_with_lease(
                 else:
                     history_kind = f"http_{upstream_response.status_code}"
                     history_summary = f"HTTP {upstream_response.status_code}"
+            if lifecycle.restarting and not stream_completed:
+                history_kind = "process_restarted"
+                history_summary = "用户手动重启本地中转，请求已中断"
+                stream_failure = None
             try:
-                if usage_capture is not None or failure_capture is not None:
+                if history_kind != "process_restarted" and (usage_capture is not None or failure_capture is not None):
                     usage, embedded_failure = await asyncio.to_thread(
                         _finalize_stream_captures,
                         usage_capture,
@@ -6209,6 +6222,11 @@ async def _forward_request_with_lease(
                     else:
                         history_kind = f"http_{upstream_response.status_code}"
                         history_summary = f"HTTP {upstream_response.status_code}"
+                if lifecycle.restarting and not stream_completed:
+                    history_kind = "process_restarted"
+                    history_summary = "用户手动重启本地中转，请求已中断"
+                    stream_failure = None
+                    successful = False
             finally:
                 try:
                     close_output_stream = getattr(output_stream, "aclose", None)
@@ -6258,7 +6276,7 @@ async def _forward_request_with_lease(
                             await _debug_attempt_finish_async(
                                 debug_attempt,
                                 state=(
-                                    "cancelled"
+                                    "interrupted" if history_kind == "process_restarted" else "cancelled"
                                     if history_kind in {"client_disconnected", "session_superseded"}
                                     else "succeeded" if successful else "failed"
                                 ),
@@ -6269,12 +6287,12 @@ async def _forward_request_with_lease(
                                 lifecycle.request_debug,
                                 finished_at=time.time(),
                                 state=(
-                                    "cancelled"
+                                    "interrupted" if history_kind == "process_restarted" else "cancelled"
                                     if history_kind in {"client_disconnected", "session_superseded"}
                                     else "succeeded" if successful else "failed"
                                 ),
                                 outcome=(
-                                    "cancelled"
+                                    "interrupted" if history_kind == "process_restarted" else "cancelled"
                                     if history_kind in {"client_disconnected", "session_superseded"}
                                     else "succeeded" if successful else "failed"
                                 ),
@@ -7281,6 +7299,11 @@ class LocalProxyServer:
             allow_lan_access=allow_lan_access,
         )
 
+        from local_proxy.shutdown import RestartShutdown
+        self._shutdown = RestartShutdown(self.app)
+        if hasattr(self.app, "state"):
+            self.app.state.proxy_shutdown = self._shutdown
+
     @property
     def running(self) -> bool:
         return bool(self._thread and self._thread.is_alive() and self._server)
@@ -7289,14 +7312,15 @@ class LocalProxyServer:
         if self.running:
             return
         config = uvicorn.Config(
-            self.app,
+            self._shutdown,
             host=self.host,
             port=self.port,
             log_level="warning",
             access_log=False,
             proxy_headers=False,
         )
-        self._server = uvicorn.Server(config)
+        from local_proxy.shutdown import ManagedUvicornServer
+        self._server = ManagedUvicornServer(config, self._shutdown)
         self._thread = threading.Thread(
             target=self._server.run,
             name="codex-provider-hub",
@@ -7313,14 +7337,21 @@ class LocalProxyServer:
         self.stop()
         raise RuntimeError(f"无法在 {self.host}:{self.port} 启动本地中转")
 
-    def stop(self, timeout: float = 5.0) -> None:
+    def stop(self, timeout: float = 5.0) -> bool:
         if self._server is not None:
             self._server.should_exit = True
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
+            if self._thread.is_alive():
+                return False
         self._server = None
         self._thread = None
+        return True
 
-    def request_stop(self) -> None:
+    def request_stop(self, *, fast: bool = False) -> None:
+        if fast:
+            self._shutdown.begin()
         if self._server is not None:
+            if fast:
+                self._server.config.timeout_graceful_shutdown = 0.1
             self._server.should_exit = True
