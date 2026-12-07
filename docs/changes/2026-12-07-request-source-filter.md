@@ -63,6 +63,8 @@ status = "verified"
 - `verify_ruleset`：agent-delivery-main（21697881）验证通过。
 - `git diff --check`：通过；最终提交继续按pre-push门禁验证。
 
+- 实现提交44dc1697df6cf28cbc929d3c1ae5d4f4b5b5e74a的完整pre-push门禁通过，0项基线失败、0项新增失败。
+
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/113
