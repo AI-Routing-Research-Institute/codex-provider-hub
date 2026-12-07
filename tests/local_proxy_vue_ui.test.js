@@ -462,7 +462,7 @@ test("Vue templates preserve the original desktop console structure", () => {
   assert.match(styles, /\.workspace\s*\{[^}]*grid-template-columns:\s*minmax\(520px, 1fr\) 340px/s);
   assert.match(styles, /--provider-grid-columns:/);
   assert.match(styles, /--request-columns:/);
-  assert.match(styles, /\.request-filters\s*\{[^}]*grid-template-columns:\s*minmax\(220px, 1fr\) 176px 130px minmax\(170px, 220px\)/s);
+  assert.match(styles, /\.request-filters\s*\{[^}]*grid-template-columns:\s*minmax\(180px, 1fr\) 176px 120px minmax\(145px, 190px\) minmax\(190px, 240px\)/s);
   assert.match(styles, /scrollbar-gutter:\s*stable/);
   assert.match(styles, /@media\s*\(max-width:\s*860px\)[\s\S]*\.workspace\s*\{\s*grid-template-columns:\s*1fr;/s);
   assert.match(styles, /--control-radius:\s*12px/);

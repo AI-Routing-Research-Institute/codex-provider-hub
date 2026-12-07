@@ -618,6 +618,7 @@ def _register_control_routes(
                 end_at=end_at,
                 status_filter=request.query_params.get("status", "all"),
                 provider_id=provider_id,
+                source_id=request.query_params.get("source_id", "").strip() or None,
                 query=request.query_params.get("query", ""),
                 cursor=request.query_params.get("cursor"),
                 session_name_resolver=profile.session_name_resolver,
