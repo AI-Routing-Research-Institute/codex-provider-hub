@@ -44,4 +44,3 @@ def create_app_icon() -> Any:
     y = (canvas - (box[3] - box[1])) / 2 - box[1]
     draw.text((x, y), "CX", font=font, fill="white", stroke_fill="#146c73", stroke_width=stroke_width)
     return image
-

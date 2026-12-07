@@ -67,6 +67,8 @@ status = "verified"
 
 - 内部Windows便携包构建成功（`.build/startup-package-smoke`）；隔离HOME下`--version`、`--smoke-test`均退出0，实际托盘注册1.45秒、服务ready 2.68秒，API关闭后退出0。仅内部兼容性验证，未创建标签或发布。
 
+- 实现提交76981a5612ba7dda8b04ee39f10cc5904f09d4d3完整pre-push门禁通过，0项基线失败/0项新增失败；最终交付记录提交继续执行同一门禁。
+
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/114
