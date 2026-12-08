@@ -62,6 +62,8 @@ v1.16.0单文件重启继承PyInstaller私有环境，新实例可能复用旧_M
 - Mac实际包验收由补丁发布的干净runner执行，当前不能声称Mac实际冻结包已通过。
 - 启动日志增加冻结解压目录/owner PID；ModuleNotFoundError记录error_type与missing_module，便于另一台电脑区分冷启动缺失和旧目录交接问题，不记录凭据。
 
+- 实现提交1f99c11fd175511a91e9d1fa2c47992e3786cacf完整pre-push通过，0项基线失败/0项新增失败；最终文档提交继续准确HEAD验证。
+
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/117
