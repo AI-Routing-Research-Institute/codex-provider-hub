@@ -123,6 +123,8 @@ jobs:
             -Wait `
             -PassThru
           if ($smokeCheck.ExitCode -ne 0) { throw "Packaged smoke test failed" }
+          python scripts/smoke_packaged_restart.py --executable $exe
+          if ($LASTEXITCODE -ne 0) { throw "Packaged cold start/restart smoke test failed" }
 
       - name: Generate release notes from verified change records
         shell: pwsh

@@ -82,7 +82,7 @@ class StartupTrace:
         self.started = time.perf_counter()
         self._lock = threading.Lock()
 
-    def mark(self, phase: str):
+    def mark(self, phase: str, *, error: BaseException | None = None):
         try:
             with self._lock:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -91,6 +91,14 @@ class StartupTrace:
                 with self.path.open("a", encoding="utf-8") as stream:
                     payload = {"pid": os.getpid(), "phase": phase, "timestamp": round(time.time() * 1000),
                         "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 1)}
+                    if phase == "entry" and getattr(sys, "frozen", False):
+                        from local_proxy.runtime_process import restart_owner_pid
+                        payload["runtime_directory"] = str(getattr(sys, "_MEIPASS", ""))
+                        payload["runtime_owner_pid"] = restart_owner_pid()
+                    if error is not None:
+                        payload["error_type"] = type(error).__name__
+                        if isinstance(error, ImportError):
+                            payload["missing_module"] = error.name
                     if self.restart_started_at is not None:
                         payload["restart_started_at"] = self.restart_started_at
                         payload["restart_elapsed_ms"] = round((time.time() - self.restart_started_at) * 1000, 1)
@@ -187,7 +195,7 @@ def _run_early_tray(argv: list[str], root: Path, lock: InstanceLock, trace: Star
     def failed(message):
         result["code"] = 1
         context["failure_reported"] = True
-        trace.mark("failed")
+        trace.mark("failed", error=message if isinstance(message, BaseException) else None)
         if cancelled.is_set():
             return
         icon = context["icon"]
@@ -216,7 +224,7 @@ def _run_early_tray(argv: list[str], root: Path, lock: InstanceLock, trace: Star
             elif not context.get("ready"):
                 icon.stop()
         except BaseException as exc:
-            failed(str(exc))
+            failed(exc)
 
     worker = threading.Thread(target=initialize, name="local-proxy-startup")
 
@@ -239,7 +247,7 @@ def _run_early_tray(argv: list[str], root: Path, lock: InstanceLock, trace: Star
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    special = {"--version", "--smoke-test", "--write-icon", "--finalize-update", "-h", "--help"}
+    special = {"--version", "--smoke-test-restart", "--smoke-test-restart-child", "--smoke-test", "--write-icon", "--finalize-update", "-h", "--help"}
     if any(arg in special for arg in args) or not ("--tray" in args or getattr(sys, "frozen", False)):
         from local_proxy.application import main as application_main
         return application_main(args)
@@ -289,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
             args.extend(("--port", str(port)))
         return _run_early_tray(args, root, lock, trace)
     except Exception as exc:
-        trace.mark("failed")
+        trace.mark("failed", error=exc)
         _show_error(str(exc))
         return 1
     finally:

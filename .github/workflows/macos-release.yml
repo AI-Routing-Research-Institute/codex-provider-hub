@@ -116,6 +116,7 @@ jobs:
           xattr -dr com.apple.quarantine "dist/CodexLocalProxy-macos-arm64.app" 2>/dev/null || true
           "$app_bin" --version
           "$app_bin" --smoke-test --database .build/release-smoke.db
+          python scripts/smoke_packaged_restart.py --executable "$app_bin"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4

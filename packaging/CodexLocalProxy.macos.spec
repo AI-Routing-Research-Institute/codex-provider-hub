@@ -23,6 +23,7 @@ ICON_PATH = Path(os.environ["CODEX_LOCAL_PROXY_ICON"]).resolve()
 APP_VERSION = os.environ["CODEX_LOCAL_PROXY_VERSION"]
 
 hidden_imports = [
+    "_cffi_backend",
     "pystray._appkit",
     "paramiko",
     "paramiko.transport",

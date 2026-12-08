@@ -37,6 +37,7 @@ class MacOSReleaseTests(unittest.TestCase):
         self.assertEqual(result["claude_compatible_provider_count"], 1)
         self.assertTrue(result["tray_backend_available"])
         self.assertTrue(result["claude_transport_available"])
+        self.assertTrue(result["client_key_encryption_available"])
         self.assertEqual(result["icon_size"], [64, 64])
 
     def test_macos_spec_uses_appkit_backend_and_app_bundle(self) -> None:
@@ -50,6 +51,7 @@ class MacOSReleaseTests(unittest.TestCase):
         self.assertNotIn('ROOT / "local_proxy_static"', spec)
         self.assertNotIn('ROOT / "claude_proxy_static"', spec)
         self.assertIn('collect_submodules("tiktoken_ext")', spec)
+        self.assertIn('"_cffi_backend"', spec)
         self.assertIn('"pystray._appkit"', spec)
         self.assertIn("target_arch=\"arm64\"", spec)
         self.assertIn("name=\"CodexLocalProxy-macos-arm64\"", spec)
