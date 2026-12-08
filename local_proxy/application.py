@@ -244,6 +244,16 @@ def smoke_test(database: Path = DEFAULT_DATABASE) -> dict[str, Any]:
         from pystray import _win32
 
         tray_backend_available = pystray is not None and _win32 is not None
+    # Exercise the dynamic native backend and the persisted-key code path too.
+    # Import-only checks missed failures occurring when keys were first encrypted.
+    from local_proxy.client_sources import ClientSourceStore
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="codex-key-smoke-") as directory:
+        source_path = Path(directory) / "sources.json"
+        key = "fixture-packaged-client-key"
+        source = ClientSourceStore(source_path).put({"name": "Smoke", "key": key})
+        if ClientSourceStore(source_path).copy_key(source["id"]) != key:
+            raise RuntimeError("调用来源密钥加密往返失败")
     from curl_cffi import Curl
 
     curl = Curl()
@@ -279,6 +289,7 @@ def smoke_test(database: Path = DEFAULT_DATABASE) -> dict[str, Any]:
         ),
         "tray_backend_available": tray_backend_available,
         "claude_transport_available": claude_transport_available,
+        "client_key_encryption_available": True,
         "icon_size": list(icon.size),
     }
 
@@ -420,7 +431,9 @@ def run_local_proxy_server(
     started = False
     active_tray_holder = tray_holder if tray_holder is not None else {}
     restart_requested = False
+    replacement_launcher = active_tray_holder.get("launch_replacement", launch_replacement_process)
     stopped = True
+    from local_proxy.runtime_process import restart_owner_pid
     try:
         server.start()
         started = True
@@ -451,7 +464,7 @@ def run_local_proxy_server(
     if stopped is False:
         force_exit = active_tray_holder.get("force_exit")
         if restart_requested and active_tray_holder.get("fast_restart") and force_exit is not None:
-            launch_replacement_process(restart_started_at=active_tray_holder.get("restart_started_at"), wait_pid=os.getpid())
+            replacement_launcher(restart_started_at=active_tray_holder.get("restart_started_at"), wait_pid=restart_owner_pid())
             active_tray_holder.get("mark", lambda *args: None)("restart_forced_exit")
             force_exit()
             return 0
@@ -463,7 +476,7 @@ def run_local_proxy_server(
         launch_update_helper(Path(update_apply_path))
     elif restart_requested:
         if active_tray_holder.get("fast_restart"):
-            launch_replacement_process(restart_started_at=active_tray_holder.get("restart_started_at"), wait_pid=os.getpid())
+            replacement_launcher(restart_started_at=active_tray_holder.get("restart_started_at"), wait_pid=restart_owner_pid())
             active_tray_holder.get("mark", lambda *args: None)("replacement_launched")
             if active_tray_holder.get("external_loop"):
                 active_tray_holder["icon"].stop()
@@ -663,7 +676,7 @@ def _run_tray(
     return restart_requested.is_set()
 
 
-def launch_replacement_process(*, restart_started_at: float | None = None, wait_pid: int | None = None) -> None:
+def launch_replacement_process(*, restart_started_at: float | None = None, wait_pid: int | None = None, extra_args: tuple[str, ...] = ()) -> None:
     if getattr(sys, "frozen", False):
         command = [sys.executable, "--no-browser"]
         working_directory = Path(sys.executable).resolve().parent
@@ -671,11 +684,14 @@ def launch_replacement_process(*, restart_started_at: float | None = None, wait_
         command = _hidden_source_proxy_command()
         working_directory = Path(__file__).resolve().parents[1]
 
+    command.extend(extra_args)
     if restart_started_at is not None:
         command.extend(("--restart-started-at", str(restart_started_at)))
     if wait_pid is not None:
         command.extend(("--restart-parent-pid", str(wait_pid)))
+    from local_proxy.runtime_process import independent_process_environment
     options: dict[str, Any] = {
+        "env": independent_process_environment(),
         "cwd": str(working_directory),
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -776,7 +792,9 @@ class UpdateController:
 
 
 def _spawn_detached(command: list[str], working_directory: Path) -> None:
+    from local_proxy.runtime_process import independent_process_environment
     options: dict[str, Any] = {
+        "env": independent_process_environment(),
         "cwd": str(working_directory),
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -902,7 +920,14 @@ def main(argv: list[str] | None = None, *, startup_context: dict[str, Any] | Non
     parser.add_argument("--target", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--wait-pid", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--version", action="version", version=APP_VERSION)
+    parser.add_argument("--smoke-test-restart", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--smoke-test-restart-child", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.smoke_test_restart is not None or args.smoke_test_restart_child is not None:
+        from local_proxy.packaged_smoke import run_restart_smoke
+        return run_restart_smoke(args.database or DEFAULT_DATABASE,
+            args.smoke_test_restart or args.smoke_test_restart_child,
+            child=args.smoke_test_restart_child is not None, wait_pid=args.restart_parent_pid)
     if args.finalize_update:
         if args.target is None:
             print("--finalize-update 需要 --target", file=sys.stderr)

@@ -351,6 +351,7 @@ class CodexConfigTests(unittest.TestCase):
         options = popen.call_args.kwargs
         self.assertEqual(command, [executable, "--no-browser"])
         self.assertEqual(options["cwd"], str(Path(executable).parent))
+        self.assertEqual(options["env"]["PYINSTALLER_RESET_ENVIRONMENT"], "1")
         self.assertNotIn("--port", command)
         self.assertNotIn("--database", command)
 

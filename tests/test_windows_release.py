@@ -33,6 +33,7 @@ class WindowsReleaseTests(unittest.TestCase):
         self.assertEqual(result["claude_compatible_provider_count"], 1)
         self.assertTrue(result["tray_backend_available"])
         self.assertTrue(result["claude_transport_available"])
+        self.assertTrue(result["client_key_encryption_available"])
         self.assertEqual(result["icon_size"], [64, 64])
 
     def test_pyinstaller_spec_includes_runtime_assets_and_dynamic_modules(self) -> None:
@@ -46,6 +47,7 @@ class WindowsReleaseTests(unittest.TestCase):
         self.assertNotIn('ROOT / "local_proxy_static"', spec)
         self.assertNotIn('ROOT / "claude_proxy_static"', spec)
         self.assertIn('collect_submodules("tiktoken_ext")', spec)
+        self.assertIn('"_cffi_backend"', spec)
         self.assertIn('"pystray._win32"', spec)
         self.assertIn('name="CodexLocalProxy-win-x64"', spec)
         self.assertIn("console=False", spec)
