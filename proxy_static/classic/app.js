@@ -1422,6 +1422,7 @@ function requestResultLabel(item) {
   }
   if (item?.error_kind === "client_disconnected") return "客户端取消";
   if (item?.error_kind === "session_superseded") return "同会话新请求接管";
+  if (item?.failure_label) return item.failure_label;
   if (item?.error_summary) return item.error_summary;
   const statusCode = Number(item?.status_code || 0);
   return statusCode > 0 ? `HTTP ${statusCode} 失败` : "请求失败";
@@ -1783,7 +1784,7 @@ function renderRequests() {
         ? item.error_kind === "session_superseded"
           ? "已由同会话新请求接管"
           : "客户端在响应完成前结束连接"
-        : result.textContent;
+        : item.error_summary || result.textContent;
     row.append(status, startedAt, session, route, model, upstreamModel, responseModel, reasoning, duration, token, result);
     requestList.append(row);
   }

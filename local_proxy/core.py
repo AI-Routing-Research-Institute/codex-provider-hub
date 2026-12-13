@@ -13,7 +13,7 @@ import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from contextlib import asynccontextmanager, closing, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, closing, suppress
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit, urlunsplit
@@ -4767,6 +4767,13 @@ def _public_requests(
         item["provider_name"] = provider.name if provider else item["provider_id"]
         item["route_provider_id"] = router.session_provider_override(thread_id)
         item["state"] = "succeeded" if item["succeeded"] else "failed"
+        if (
+            item["state"] == "failed"
+            and item.get("error_kind") == "upstream_error"
+            and re.search(r"\baccess (?:forbidden|denied)\b", item.get("error_summary") or "", re.IGNORECASE)
+        ):
+            status = item.get("status_code")
+            item["failure_label"] = f"{status} · 上游拒绝访问" if status else "上游拒绝访问"
         items.append(item)
     return {
         "window": history["window"],
@@ -5122,7 +5129,7 @@ def _record_stream_completion(
     reasoning_effort: str | None,
     usage: TokenUsage | None,
     status_code: int,
-    successful: bool,
+    outcome: str,
     retry_count: int,
     error_kind: str | None,
     error_summary: str | None,
@@ -5130,6 +5137,7 @@ def _record_stream_completion(
     attempt: int,
     max_attempts: int,
 ) -> None:
+    successful = outcome == "succeeded"
     if stream_failure is not None:
         kind, summary = stream_failure
         _record_recovery_event(
@@ -5168,13 +5176,7 @@ def _record_stream_completion(
         reasoning_effort=reasoning_effort,
         status_code=status_code,
         successful=successful,
-        outcome=(
-            "succeeded"
-            if successful
-            else "interrupted" if error_kind == "process_restarted" else "cancelled"
-            if error_kind in {"client_disconnected", "session_superseded"}
-            else "failed"
-        ),
+        outcome=outcome,
         retry_count=retry_count,
         error_kind=error_kind,
         error_summary=error_summary,
@@ -5190,13 +5192,11 @@ async def _record_stream_completion_async(
 ) -> None:
     if usage_store is None and recovery_history_store is None:
         return
-    await _await_cancellation_safe(
-        asyncio.to_thread(
-            _record_stream_completion,
-            usage_store,
-            recovery_history_store,
-            **event,
-        )
+    await asyncio.to_thread(
+        _record_stream_completion,
+        usage_store,
+        recovery_history_store,
+        **event,
     )
 
 
@@ -6027,9 +6027,10 @@ async def _forward_request_with_lease(
             upstream_path,
         )
     failure_capture = None
-    if (
-        (recovery_history_store is not None or usage_store is not None)
-        and _is_event_stream(upstream_response)
+    if _is_event_stream(upstream_response) and (
+        recovery_history_store is not None
+        or usage_store is not None
+        or lifecycle.request_debug is not None
     ):
         failure_capture = (
             selected_protocol_adapter.failure_capture()
@@ -6101,10 +6102,6 @@ async def _forward_request_with_lease(
         stream_failure: tuple[str, str] | None = None
         stream_completed = False
         debug_receiving_marked = False
-        history_kind: str | None = None
-        history_summary: str | None = None
-        persistence_ready = False
-        successful = False
         try:
             async for chunk in output_stream:
                 if not debug_receiving_marked:
@@ -6116,8 +6113,13 @@ async def _forward_request_with_lease(
                 # Small SSE events are cheaper to parse directly than scheduling
                 # thousands of worker round trips; large blocks stay off-loop.
                 capture_args = (usage_capture, failure_capture, terminal_capture, chunk)
-                terminal_event = (_feed_stream_captures(*capture_args) if len(chunk) < 8192
-                                  else await asyncio.to_thread(_feed_stream_captures, *capture_args))
+                if len(chunk) < 8192:
+                    terminal_event = _feed_stream_captures(*capture_args)
+                else:
+                    # The worker must stop mutating captures before they are finalized.
+                    terminal_event = await _await_cancellation_safe(
+                        asyncio.to_thread(_feed_stream_captures, *capture_args)
+                    )
                 await update_response_model_state()
                 if debug_attempt is not None:
                     debug_attempt.forwarded(chunk)
@@ -6144,167 +6146,117 @@ async def _forward_request_with_lease(
             )
             raise
         finally:
-            usage: TokenUsage | None = None
-            persistence_ready = True
-            successful = (
-                stream_completed
-                and stream_failure is None
-                and 200 <= upstream_response.status_code < 300
-            )
-            if not successful and history_kind is None:
-                if not stream_completed:
-                    if lease.superseded:
-                        history_kind = "session_superseded"
-                        history_summary = "已由同会话新请求接管"
-                    else:
-                        history_kind = "client_disconnected"
-                        history_summary = "客户端取消"
-                else:
-                    history_kind = f"http_{upstream_response.status_code}"
-                    history_summary = f"HTTP {upstream_response.status_code}"
+            try:
+                async with AsyncExitStack() as cleanup:
+                    cleanup.push_async_callback(upstream_response.aclose)
+                    if stream is not output_stream and hasattr(stream, "aclose"):
+                        cleanup.push_async_callback(stream.aclose)
+                    if hasattr(output_stream, "aclose"):
+                        cleanup.push_async_callback(output_stream.aclose)
+            finally:
+                # A new request can interrupt a stalled close. Once a terminal
+                # event arrived, its outcome must still reach all stores.
+                await _await_cancellation_safe(finish_stream(stream_completed, stream_failure))
+
+    async def finish_stream(
+        stream_completed: bool,
+        stream_failure: tuple[str, str] | None,
+    ) -> None:
+        usage: TokenUsage | None = None
+        terminal_event = terminal_capture.terminal_event if terminal_capture else None
+        stream_completed = stream_completed or terminal_event is not None
+        try:
+            skip_estimation = lifecycle.restarting and not stream_completed
+            if not skip_estimation and (usage_capture is not None or failure_capture is not None):
+                usage, embedded_failure = await asyncio.to_thread(
+                    _finalize_stream_captures,
+                    usage_capture,
+                    failure_capture,
+                    upstream_response.status_code,
+                )
+                if embedded_failure is not None:
+                    stream_failure = embedded_failure
+                await update_response_model_state()
+        finally:
+            if stream_failure is None and terminal_event in {"error", "response.failed", "response.incomplete"}:
+                stream_failure = (
+                    "malformed_response",
+                    terminal_capture.error_summary or f"上游以 {terminal_event} 结束响应",
+                )
+            status_code = upstream_response.status_code
+            history_kind = history_summary = None
             if lifecycle.restarting and not stream_completed:
                 history_kind = "process_restarted"
                 history_summary = "用户手动重启本地中转，请求已中断"
                 stream_failure = None
-            try:
-                if history_kind != "process_restarted" and (usage_capture is not None or failure_capture is not None):
-                    usage, embedded_failure = await asyncio.to_thread(
-                        _finalize_stream_captures,
-                        usage_capture,
-                        failure_capture,
-                        upstream_response.status_code,
-                    )
-                    if embedded_failure is not None:
-                        stream_failure = embedded_failure
-                    await update_response_model_state()
-                terminal_event_kind = (
-                    terminal_capture.terminal_event
-                    if terminal_capture is not None
-                    else None
-                )
-                if (
-                    stream_failure is None
-                    and terminal_event_kind in {"error", "response.failed", "response.incomplete"}
-                ):
-                    stream_failure = (
-                        "malformed_response",
-                        terminal_capture.error_summary or f"上游以 {terminal_event_kind} 结束响应",
-                    )
-                successful = (
-                    (
-                        stream_completed
-                        or bool(
-                            getattr(
-                                usage_capture,
-                                "saw_successful_terminal_event",
-                                False,
-                            )
-                        )
-                    )
-                    and stream_failure is None
-                    and terminal_event_kind not in {
-                        "error",
-                        "response.failed",
-                        "response.incomplete",
-                    }
-                    and 200 <= upstream_response.status_code < 300
-                )
-                history_kind = stream_failure[0] if stream_failure else None
-                history_summary = stream_failure[1] if stream_failure else None
-                if not successful and history_kind is None:
-                    if not stream_completed:
-                        if lease.superseded:
-                            history_kind = "session_superseded"
-                            history_summary = "已由同会话新请求接管"
-                        else:
-                            history_kind = "client_disconnected"
-                            history_summary = "客户端取消"
-                    else:
-                        history_kind = f"http_{upstream_response.status_code}"
-                        history_summary = f"HTTP {upstream_response.status_code}"
-                if lifecycle.restarting and not stream_completed:
-                    history_kind = "process_restarted"
-                    history_summary = "用户手动重启本地中转，请求已中断"
-                    stream_failure = None
-                    successful = False
-            finally:
-                try:
-                    close_output_stream = getattr(output_stream, "aclose", None)
-                    if close_output_stream is not None:
-                        await close_output_stream()
-                finally:
-                    try:
-                        close_stream = getattr(stream, "aclose", None)
-                        if close_stream is not None and stream is not output_stream:
-                            await close_stream()
-                    finally:
-                        try:
-                            await upstream_response.aclose()
-                        finally:
-                            router.finish_request(
-                                snapshot,
-                                status_code=upstream_response.status_code,
-                                error=history_kind,
-                            )
-                            lifecycle.cleaned = True
-                            if persistence_ready:
-                                await _record_stream_completion_async(
-                                    usage_store,
-                                    recovery_history_store,
-                                    snapshot=snapshot,
-                                    thread_id=thread_id,
-                                    session_name_resolver=session_name_resolver,
-                                    model=(
-                                        usage_capture.model
-                                        if usage_capture is not None
-                                        else model
-                                    ),
-                                    upstream_model=upstream_model,
-                                    upstream_response_model=lifecycle.upstream_response_model,
-                                    upstream_model_mismatch=lifecycle.upstream_model_mismatch,
-                                    reasoning_effort=reasoning_effort,
-                                    usage=usage,
-                                    status_code=upstream_response.status_code,
-                                    successful=successful,
-                                    retry_count=max(0, attempt - 1),
-                                    error_kind=history_kind,
-                                    error_summary=history_summary,
-                                    stream_failure=stream_failure,
-                                    attempt=attempt,
-                                    max_attempts=retry_policy.max_attempts,
-                                )
-                            await _debug_attempt_finish_async(
-                                debug_attempt,
-                                state=(
-                                    "interrupted" if history_kind == "process_restarted" else "cancelled"
-                                    if history_kind in {"client_disconnected", "session_superseded"}
-                                    else "succeeded" if successful else "failed"
-                                ),
-                                error_kind=history_kind,
-                                error_summary=history_summary,
-                            )
-                            await _debug_finish_async(
-                                lifecycle.request_debug,
-                                finished_at=time.time(),
-                                state=(
-                                    "interrupted" if history_kind == "process_restarted" else "cancelled"
-                                    if history_kind in {"client_disconnected", "session_superseded"}
-                                    else "succeeded" if successful else "failed"
-                                ),
-                                outcome=(
-                                    "interrupted" if history_kind == "process_restarted" else "cancelled"
-                                    if history_kind in {"client_disconnected", "session_superseded"}
-                                    else "succeeded" if successful else "failed"
-                                ),
-                                status_code=upstream_response.status_code,
-                                provider_id=snapshot.provider.provider_id,
-                                model=model,
-                                upstream_model=upstream_model,
-                                reasoning_effort=reasoning_effort,
-                                phase="completed" if successful else "failed",
-                                error_kind=history_kind,
-                                error_summary=history_summary,
-                            )
+            elif stream_failure is not None:
+                history_kind, history_summary = stream_failure
+            elif not stream_completed and not getattr(usage_capture, "saw_successful_terminal_event", False):
+                if lease.superseded:
+                    history_kind = "session_superseded"
+                    history_summary = "已由同会话新请求接管"
+                else:
+                    history_kind = "client_disconnected"
+                    history_summary = "客户端取消"
+            elif not 200 <= status_code < 300:
+                history_kind = f"http_{status_code}"
+                history_summary = f"HTTP {status_code}"
+
+            successful = history_kind is None
+            if history_kind == "process_restarted":
+                state = "interrupted"
+            elif history_kind in {"client_disconnected", "session_superseded"}:
+                state = "cancelled"
+            else:
+                state = "succeeded" if successful else "failed"
+
+            router.finish_request(snapshot, status_code=status_code, error=history_kind)
+            lifecycle.cleaned = True
+            await _record_stream_completion_async(
+                usage_store,
+                recovery_history_store,
+                snapshot=snapshot,
+                thread_id=thread_id,
+                session_name_resolver=session_name_resolver,
+                model=(
+                    usage_capture.model
+                    if usage_capture is not None
+                    else model
+                ),
+                upstream_model=upstream_model,
+                upstream_response_model=lifecycle.upstream_response_model,
+                upstream_model_mismatch=lifecycle.upstream_model_mismatch,
+                reasoning_effort=reasoning_effort,
+                usage=usage,
+                status_code=status_code,
+                outcome=state,
+                retry_count=max(0, attempt - 1),
+                error_kind=history_kind,
+                error_summary=history_summary,
+                stream_failure=stream_failure,
+                attempt=attempt,
+                max_attempts=retry_policy.max_attempts,
+            )
+            await _debug_attempt_finish_async(
+                debug_attempt,
+                state=state,
+                error_kind=history_kind,
+                error_summary=history_summary,
+            )
+            await _debug_finish_async(
+                lifecycle.request_debug,
+                finished_at=time.time(),
+                state=state,
+                outcome=state,
+                status_code=status_code,
+                provider_id=snapshot.provider.provider_id,
+                model=model,
+                upstream_model=upstream_model,
+                reasoning_effort=reasoning_effort,
+                phase="completed" if successful else "failed",
+                error_kind=history_kind,
+                error_summary=history_summary,
+            )
 
     return DisconnectAwareStreamingResponse(
         response_body(),
@@ -7055,17 +7007,16 @@ def _embedded_retry_failure(
 
 def _sse_event_commits_response(root: dict[str, Any], event_name: str) -> bool:
     event_type = root.get("type") if isinstance(root.get("type"), str) else event_name
-    visible_output_events = {
-        "response.output_text.delta",
-        "response.refusal.delta",
-    }
-    terminal_events = {
+    if event_type in {"response.output_text.delta", "response.refusal.delta"}:
+        # Inspect the delta only. Forward the original bytes, including indentation.
+        delta = root.get("delta")
+        return not isinstance(delta, str) or bool(re.search(r"[^\s\u200b-\u200d\u2060\ufeff]", delta))
+    return event_type in {
         "error",
         "response.completed",
         "response.failed",
         "response.incomplete",
     }
-    return event_type in visible_output_events or event_type in terminal_events
 
 
 def _retry_kind_summary(kind: str) -> str:

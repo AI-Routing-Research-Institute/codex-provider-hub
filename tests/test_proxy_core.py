@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 
@@ -50,6 +51,7 @@ from local_proxy.core import (
 )
 from local_proxy.codex import load_proxy_providers
 from local_proxy.protocols.claude_messages import ClaudeMessagesProtocol
+from local_proxy.request_debug import RequestDebugStore
 
 
 async def _empty_wait() -> None:
@@ -1500,6 +1502,22 @@ class SSEPreflightTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(buffered)
         self.assertIsNone(retry_kind)
+
+    async def test_blank_deltas_wait_and_preserve_indentation_on_commit(self) -> None:
+        for kind in ("response.output_text.delta", "response.refusal.delta"):
+            with self.subTest(kind=kind):
+                blank = json.dumps({"type": kind, "delta": " \t\n\u200b\u200c\u200d\u2060\ufeff"})
+                prefix = f"data: {blank}\r\n\r\n".encode()
+                visible = f'data: {{"type":"{kind}","delta":"  text"}}\n\n'.encode()
+                self.assertEqual(_sse_preflight_decision(prefix)[0], "wait")
+                self.assertEqual(_sse_preflight_decision(prefix + b"data: [DONE]\n\n")[0], "commit")
+
+                async def stream() -> AsyncIterator[bytes]:
+                    yield prefix[-8:] + visible
+                    self.fail("preflight continued after visible text")
+
+                result = await _inspect_sse_before_output(prefix[:-8], stream())
+                self.assertEqual(result, (prefix + visible, None, None))
 
     async def test_end_of_stream_decision_receives_only_unfinished_event(self) -> None:
         calls: list[tuple[bytes, bool]] = []
@@ -4998,6 +5016,62 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status.last_retry_kind, "upstream_error")
         self.assertIn("Upstream request failed", status.recent_retry_errors[0].summary)
 
+    async def test_blank_upstream_error_follows_configured_attempt_limit(self) -> None:
+        failed = (
+            b'data: {"type":"response.output_text.delta","delta":" "}\n\n'
+            b'data: {"type":"response.output_text.done","text":" "}\n\n'
+            b'data: {"type":"response.output_item.done","item":{"status":"completed"}}\n\n'
+            b'data: {"type":"response.failed","response":{"status":"failed",'
+            b'"error":{"code":"upstream_error","message":"Upstream access forbidden"}}}\n\n'
+        )
+        recovered = (
+            b'data: {"type":"response.output_text.delta","delta":"recovered"}\n\n'
+            b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+        )
+        for limit, attempts, status in [(-1, 7, 200), (3, 3, 502), (1, 1, 502)]:
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as temp_dir:
+                calls = 0
+                delays = []
+
+                async def upstream(_: httpx.Request) -> httpx.Response:
+                    nonlocal calls
+                    calls += 1
+                    self.assertLessEqual(calls, 7)
+                    return httpx.Response(
+                        200, headers={"content-type": "text/event-stream"},
+                        content=failed if calls < 7 else recovered,
+                    )
+
+                async def no_wait(delay: float) -> None:
+                    delays.append(delay)
+
+                store = UsageStore(Path(temp_dir) / "usage.sqlite3")
+                router = ProviderRouter((provider("selected", current=True),))
+                async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
+                    app = create_proxy_app(
+                        router, client=upstream_client, usage_store=store, retry_sleep=no_wait,
+                        retry_policy=RetryPolicy(max_attempts=limit, strategy="fixed", delay_seconds=5),
+                    )
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+                    ) as client:
+                        response = await client.post("/v1/responses", json={"model": "test"})
+
+                self.assertEqual(calls, attempts)
+                self.assertEqual(delays, [5] * (attempts - 1))
+                self.assertEqual(response.status_code, status)
+                self.assertNotIn(b"response.failed", response.content)
+                history = _public_requests(router, store)["items"]
+                self.assertEqual(len(history), 1)
+                self.assertEqual(history[0]["retry_count"], attempts - 1)
+                if status == 200:
+                    self.assertEqual(response.content, recovered)
+                    self.assertTrue(history[0]["succeeded"])
+                else:
+                    self.assertEqual(history[0]["outcome"], "exhausted")
+                    self.assertEqual(history[0]["failure_label"], "502 · 上游拒绝访问")
+                    self.assertIn("access forbidden", history[0]["error_summary"])
+
     async def test_embedded_permanent_failure_is_not_retried(self) -> None:
         attempts = 0
 
@@ -5937,6 +6011,69 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history["total_count"], 1)
         self.assertTrue(history["items"][0]["succeeded"])
         self.assertEqual(history["items"][0]["total_tokens"], 12)
+
+    async def test_disconnect_during_failed_stream_finalization_preserves_failure(self) -> None:
+        from starlette.requests import Request
+
+        failed = (
+            b'data: {"type":"response.output_text.delta","delta":" "}\n\n'
+            b'data: {"type":"response.failed","response":{"status":"failed",'
+            b'"error":{"code":"upstream_error","message":"Upstream access forbidden"}}}\n\n'
+        )
+
+        async def upstream(_: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=failed)
+
+        async def receive():
+            return {"type": "http.request", "body": b'{"model":"test"}', "more_body": False}
+
+        started = threading.Event()
+        release = threading.Event()
+        original = UsageCapture.finalize
+
+        def blocked_finalize(capture, status_code):
+            started.set()
+            release.wait(timeout=3)
+            return original(capture, status_code)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = UsageStore(Path(temp_dir) / "usage.sqlite3")
+            debug = RequestDebugStore(Path(temp_dir) / "debug.sqlite3")
+            router = ProviderRouter((provider("selected", current=True),))
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
+                app = create_proxy_app(
+                    router, client=upstream_client, usage_store=store,
+                    request_debug_store=debug, retry_policy=RetryPolicy(enabled=False),
+                )
+                route = next(r for r in app.routes if getattr(r, "path", "") == "/v1/{upstream_path:path}")
+                scope = {
+                    "type": "http", "method": "POST", "path": "/v1/responses",
+                    "query_string": b"", "headers": [], "scheme": "http",
+                    "server": ("testserver", 80), "client": ("127.0.0.1", 1),
+                }
+                response = await route.endpoint("responses", Request(scope, receive))
+                iterator = response.body_iterator
+                self.assertEqual(await anext(iterator), failed)
+                with patch.object(UsageCapture, "finalize", blocked_finalize):
+                    closing_task = asyncio.create_task(iterator.aclose())
+                    try:
+                        self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                        closing_task.cancel()
+                    finally:
+                        release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await closing_task
+
+            history = _public_requests(router, store)["items"]
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["state"], "failed")
+            self.assertEqual(history[0]["failure_label"], "200 · 上游拒绝访问")
+            self.assertIn("Upstream access forbidden", history[0]["error_summary"])
+            detail = debug.get(debug.list(limit=1)[0]["debug_id"])
+            self.assertEqual(detail["state"], "failed")
+            self.assertEqual(len(detail["attempts"]), 1)
+            self.assertEqual(detail["attempts"][0]["error_kind"], "upstream_error")
+            self.assertEqual(router.status().active_request_details, ())
 
     async def test_failure_terminal_event_finishes_stalled_upstream_as_failure(self) -> None:
         stream_closed = asyncio.Event()
