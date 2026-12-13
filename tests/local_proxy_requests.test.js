@@ -102,6 +102,27 @@ test("modern and classic session cells share backend fields and ellipsis styles"
   }
 });
 
+test("both request lists show the stream failure and retain the detailed error", () => {
+  const modern = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "components", "RequestsView.vue"), "utf8");
+  const functions = modern.slice(modern.indexOf("function requestState("), modern.indexOf("function scheduleSearch("));
+  const modernApi = vm.runInNewContext(`${functions}\n({ requestState, resultLabel })`);
+  const failed = {
+    succeeded: false,
+    status_code: 200,
+    error_kind: "upstream_error",
+    error_summary: "Upstream access forbidden",
+    failure_label: "200 · 上游拒绝访问",
+  };
+  assert.equal(modernApi.requestState(failed), "failed");
+  assert.equal(modernApi.resultLabel(failed), failed.failure_label);
+  assert.equal(context.api.requestResultLabel(failed), failed.failure_label);
+  assert.match(modern, /class="request-result" :title="item\.error_summary/);
+  assert.match(source, /item\.error_summary \|\| result\.textContent/);
+  const retrying = { ...failed, state: "running", outcome: "retrying", retry_count: 5 };
+  assert.equal(modernApi.resultLabel(retrying), "第 6 次尝试");
+  assert.equal(context.api.requestResultLabel(retrying), "第 6 次尝试");
+});
+
 test("labels running, successful, and failed request results", () => {
   assert.equal(
     context.api.requestResultLabel({ state: "running", phase: "connecting" }),

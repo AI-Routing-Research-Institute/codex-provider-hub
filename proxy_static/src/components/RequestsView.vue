@@ -133,7 +133,13 @@ function isoTime(value) { try { return new Date(timestamp(value)).toISOString() 
 function formatTime(value) { return value ? new Date(timestamp(value)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—' }
 function reasoningLabel(value) { return ({ low: '低', medium: '中', high: '高', xhigh: '超高' })[value] || '—' }
 function durationLabel(item) { const value = requestState(item) === 'running' ? Date.now() - timestamp(item.started_at) : item.duration_ms; if (value == null) return '—'; return value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${Math.round(value)} ms` }
-function resultLabel(item) { if (requestState(item) === 'running') return runningResultLabel(item); if (item.succeeded) return item.status_code ? `HTTP ${item.status_code}` : '已完成'; const cancelledLabel = { client_disconnected: '客户端断开', session_superseded: '同会话新请求接管' }[item.error_kind]; if (cancelledLabel) return cancelledLabel; return item.error_summary || retryErrorLabel(item) || item.error_kind || (item.status_code ? `HTTP ${item.status_code}` : '失败') }
+function resultLabel(item) {
+  if (requestState(item) === 'running') return runningResultLabel(item)
+  if (item.succeeded) return item.status_code ? `HTTP ${item.status_code}` : '已完成'
+  const cancelledLabel = { client_disconnected: '客户端断开', session_superseded: '同会话新请求接管' }[item.error_kind]
+  if (cancelledLabel) return cancelledLabel
+  return item.failure_label || item.error_summary || retryErrorLabel(item) || item.error_kind || (item.status_code ? `HTTP ${item.status_code}` : '失败')
+}
 function scheduleSearch() { window.clearTimeout(searchTimer); searchTimer = window.setTimeout(loadRequests, 250) }
 function requestParams(includeCursor = false) {
   const params = new URLSearchParams({ window: windowName.value, status: statusFilter.value })
