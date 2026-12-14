@@ -102,6 +102,33 @@ test("modern and classic session cells share backend fields and ellipsis styles"
   }
 });
 
+test("both request lists distinguish persistent mode, raw disabled and later effort updates", () => {
+  const modern = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "components", "RequestsView.vue"), "utf8");
+  const functions = modern.slice(modern.indexOf("function reasoningLabel("), modern.indexOf("function durationLabel("));
+  const modernLabel = vm.runInNewContext(`${functions}\nreasoningLabel`);
+  const classicLabel = (item) => context.api.requestReasoningEffortLabel(
+    item.reasoning_effort_update || item.reasoning_effort, item.reasoning_mode,
+  );
+  for (const label of [classicLabel, modernLabel]) {
+    assert.equal(label({ reasoning_effort: "disabled" }), "disabled");
+    assert.equal(label({ reasoning_effort: "disabled", reasoning_mode: "persistent" }), "持续 ∞");
+    assert.equal(label({ reasoning_effort: "high", reasoning_effort_update: "disabled", reasoning_mode: "persistent" }), "持续 ∞");
+    assert.equal(label({ reasoning_effort: "disabled", reasoning_effort_update: "max" }), "最大");
+    assert.equal(label({ reasoning_effort: "MAX" }), "最大");
+    assert.equal(label({ reasoning_mode: "persistent" }), "持续 ∞");
+    assert.equal(label({}), "—");
+  }
+  for (const view of [source, modern]) {
+    assert.match(view, /item\.reasoning_tooltip/);
+    assert.match(view, /is-persistent/);
+  }
+  const modernStyles = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "styles.css"), "utf8");
+  for (const styles of [stylesSource, modernStyles]) {
+    assert.match(styles, /\.request-reasoning\.is-persistent \{ color:/);
+    assert.match(styles, /\[data-theme="dark"\] \.request-reasoning\.is-persistent/);
+  }
+});
+
 test("both request lists show the stream failure and retain the detailed error", () => {
   const modern = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "components", "RequestsView.vue"), "utf8");
   const functions = modern.slice(modern.indexOf("function requestState("), modern.indexOf("function scheduleSearch("));

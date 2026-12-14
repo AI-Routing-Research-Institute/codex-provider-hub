@@ -25,7 +25,11 @@
           <span class="request-model" :title="item.model || 'unknown'">{{ item.model || 'unknown' }}</span>
           <span class="request-upstream-model" :class="{ mapped: item.upstream_model }" :title="item.upstream_model ? `实际发送模型：${item.upstream_model}` : '未发生模型映射'">{{ item.upstream_model || '—' }}</span>
           <span class="request-response-model" :class="{ mismatch: item.upstream_model_mismatch === true }" :title="item.upstream_response_model ? `上游响应模型：${item.upstream_response_model}` : '上游未声明模型'"><span>{{ item.upstream_response_model || '—' }}</span><small v-if="item.upstream_model_mismatch === true">模型不一致</small></span>
-          <span class="request-reasoning">{{ reasoningLabel(item.reasoning_effort) }}</span>
+          <span
+            class="request-reasoning"
+            :class="{ 'is-persistent': item.reasoning_mode === 'persistent' }"
+            :title="item.reasoning_tooltip || item.reasoning_effort || '未指定推理强度'"
+          >{{ reasoningLabel(item) }}</span>
           <span class="request-duration">{{ durationLabel(item) }}</span>
           <span class="request-token">{{ item.usage_source == null && !item.total_tokens ? '—' : formatTokenCount(item.total_tokens) }}</span>
           <span class="request-result" :title="item.error_summary || ''">{{ resultLabel(item) }}</span>
@@ -131,7 +135,14 @@ function retryErrorLabel(item) { return ({ connection_timeout: '等待上游响�
 function timestamp(value) { const number = Number(value || 0); return number < 10_000_000_000 ? number * 1000 : number }
 function isoTime(value) { try { return new Date(timestamp(value)).toISOString() } catch { return '' } }
 function formatTime(value) { return value ? new Date(timestamp(value)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—' }
-function reasoningLabel(value) { return ({ low: '低', medium: '中', high: '高', xhigh: '超高' })[value] || '—' }
+function reasoningLabel(item) {
+  if (item.reasoning_mode === 'persistent') return '持续 ∞'
+  const raw = item.reasoning_effort_update || item.reasoning_effort
+  if (!raw) return '—'
+  const labels = { none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大' }
+  const key = raw.toLowerCase()
+  return Object.hasOwn(labels, key) ? labels[key] : raw.slice(0, 40)
+}
 function durationLabel(item) { const value = requestState(item) === 'running' ? Date.now() - timestamp(item.started_at) : item.duration_ms; if (value == null) return '—'; return value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${Math.round(value)} ms` }
 function resultLabel(item) {
   if (requestState(item) === 'running') return runningResultLabel(item)

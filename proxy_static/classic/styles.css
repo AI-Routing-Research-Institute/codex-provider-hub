@@ -930,6 +930,8 @@ button.provider-token-cell:disabled { border-color: transparent; background: tra
 .request-response-model.mismatch { color: var(--amber); font-weight: 700; }
 .request-response-model small { width: fit-content; padding: 1px 5px; border-radius: 999px; background: var(--amber-soft); color: var(--warning-text); font-size: 9px; font-weight: 700; line-height: 1.3; }
 .request-reasoning { overflow: hidden; color: var(--muted); font-size: 10px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.request-reasoning.is-persistent { color: #7538c3; }
+:root[data-theme="dark"] .request-reasoning.is-persistent { color: #c7a4ff; }
 .request-token { color: var(--teal); font-weight: 700; text-align: right; }
 .request-row.failed .request-token { color: var(--red); }
 .request-row.cancelled .request-token { color: var(--amber); }
