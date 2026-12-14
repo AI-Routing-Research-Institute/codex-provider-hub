@@ -12,7 +12,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from contextlib import AsyncExitStack, asynccontextmanager, closing, suppress
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -34,6 +34,7 @@ from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
 from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
+from local_proxy.request_reasoning import RequestReasoning, normalize_effort, reasoning_tooltip, request_reasoning
 from local_proxy.protocols.responses_history import limit_conversation_history
 from local_proxy.response_models import (
     MAX_UPSTREAM_RESPONSE_MODEL_CHARS,
@@ -748,10 +749,6 @@ class UsageStore:
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(request_history)")
             }
-            if "reasoning_effort" not in history_columns:
-                connection.execute(
-                    "ALTER TABLE request_history ADD COLUMN reasoning_effort TEXT"
-                )
             if "upstream_model" not in history_columns:
                 connection.execute(
                     "ALTER TABLE request_history ADD COLUMN upstream_model TEXT"
@@ -785,7 +782,7 @@ class UsageStore:
                     "ALTER TABLE inflight_requests ADD COLUMN upstream_model_mismatch INTEGER"
                 )
             for table, existing in (("request_history", history_columns), ("inflight_requests", inflight_columns)):
-                for column in ATTRIBUTION_COLUMNS:
+                for column in (*ATTRIBUTION_COLUMNS, "reasoning_effort", "reasoning_effort_update", "reasoning_mode"):
                     if column not in existing:
                         connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
             connection.execute(
@@ -886,7 +883,7 @@ class UsageStore:
             INSERT INTO request_history (
                 started_at, finished_at, last_activity_at, provider_id, thread_id, session_key,
                 session_name, model, upstream_model, upstream_response_model,
-                upstream_model_mismatch, reasoning_effort,
+                upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode,
                 status_code, succeeded,
                 outcome, duration_ms, retry_count, error_kind, error_summary,
                 usage_id, input_tokens, output_tokens, total_tokens,
@@ -898,7 +895,7 @@ class UsageStore:
                 started_at, ?, MIN(MAX(updated_at, started_at), ?), provider_id,
                 thread_id, session_key,
                 session_name, model, upstream_model, upstream_response_model,
-                upstream_model_mismatch, reasoning_effort, NULL, 0,
+                upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode, NULL, 0,
                 'interrupted',
                 CAST(MAX(0, (MIN(MAX(updated_at, started_at), ?) - started_at) * 1000) AS INTEGER),
                 retry_count, 'process_restarted',
@@ -948,7 +945,7 @@ class UsageStore:
             None if not upstream_model else str(upstream_model)[:240],
             _safe_upstream_response_model(upstream_response_model),
             _mismatch_db_value(upstream_model_mismatch),
-            _normalize_reasoning_effort(reasoning_effort),
+            normalize_effort(reasoning_effort),
             str(phase or "accepted")[:40],
             max(0, int(request_body_bytes)),
             max(0, int(retry_count)),
@@ -984,6 +981,8 @@ class UsageStore:
         upstream_response_model: str | None | object = _UNSET,
         upstream_model_mismatch: bool | None | object = _UNSET,
         reasoning_effort: str | None = None,
+        reasoning_effort_update: str | None = None,
+        reasoning_mode: str | None = None,
         phase: str | None = None,
         request_body_bytes: int | None = None,
         retry_count: int | None = None,
@@ -993,10 +992,9 @@ class UsageStore:
         optional_values = (
             ("provider_id", None if provider_id is None else str(provider_id)[:240]),
             ("model", None if model is None else str(model or "unknown")[:240]),
-            (
-                "reasoning_effort",
-                None if reasoning_effort is None else _normalize_reasoning_effort(reasoning_effort),
-            ),
+            ("reasoning_effort", normalize_effort(reasoning_effort)),
+            ("reasoning_effort_update", normalize_effort(reasoning_effort_update)),
+            ("reasoning_mode", reasoning_mode),
             ("phase", None if phase is None else str(phase or "requesting")[:40]),
             (
                 "request_body_bytes",
@@ -1093,6 +1091,8 @@ class UsageStore:
         usage_id: int | None = None,
         finished_at: float | None = None,
         reasoning_effort: str | None = None,
+        reasoning_effort_update: str | None = None,
+        reasoning_mode: str | None = None,
         last_activity_at: float | None = None,
         session_context: Mapping[str, Any] | None = None,
     ) -> None:
@@ -1114,7 +1114,6 @@ class UsageStore:
             upstream_response_model
         )
         safe_model_mismatch = _mismatch_db_value(upstream_model_mismatch)
-        safe_reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
         if session_context is None and request_id is not None:
             with self._inflight_lock, closing(self._connect_inflight()) as inflight:
                 row = inflight.execute(
@@ -1139,7 +1138,9 @@ class UsageStore:
             safe_upstream_model,
             safe_upstream_response_model,
             safe_model_mismatch,
-            safe_reasoning_effort,
+            normalize_effort(reasoning_effort),
+            normalize_effort(reasoning_effort_update),
+            reasoning_mode,
             None if status_code is None else int(status_code),
             int(bool(successful)),
             str(outcome)[:64],
@@ -1164,14 +1165,14 @@ class UsageStore:
                     started_at, finished_at, last_activity_at, provider_id,
                     thread_id, session_key,
                     session_name, model, upstream_model, upstream_response_model,
-                    upstream_model_mismatch, reasoning_effort,
+                    upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode,
                     status_code, succeeded, outcome,
                     duration_ms, retry_count, error_kind, error_summary, usage_id,
                     input_tokens, output_tokens, total_tokens, cached_tokens,
                     reasoning_tokens, usage_source, estimate_method,
                     parent_thread_id, root_thread_id, root_session_name, session_kind,
                     request_kind, agent_name, agent_nickname, session_context_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -1359,7 +1360,7 @@ class UsageStore:
                        started_at, finished_at, last_activity_at, provider_id, thread_id,
                        session_key, session_name, model, upstream_model,
                        upstream_response_model, upstream_model_mismatch,
-                       reasoning_effort,
+                       reasoning_effort, reasoning_effort_update, reasoning_mode,
                        status_code, succeeded,
                        outcome, duration_ms, retry_count, error_kind, error_summary,
                        input_tokens, output_tokens, total_tokens, cached_tokens,
@@ -1375,6 +1376,7 @@ class UsageStore:
                        '未知会话' AS session_name, model,
                        NULL AS upstream_model, NULL AS upstream_response_model,
                        NULL AS upstream_model_mismatch, NULL AS reasoning_effort,
+                       NULL AS reasoning_effort_update, NULL AS reasoning_mode,
                        status_code, succeeded,
                        CASE WHEN succeeded = 1 THEN 'succeeded' ELSE 'failed' END AS outcome,
                        NULL AS duration_ms, 0 AS retry_count, NULL AS error_kind,
@@ -1450,6 +1452,8 @@ class UsageStore:
                         else bool(row["upstream_model_mismatch"])
                     ),
                     "reasoning_effort": row["reasoning_effort"],
+                    "reasoning_effort_update": row["reasoning_effort_update"],
+                    "reasoning_mode": row["reasoning_mode"],
                     "status_code": None if row["status_code"] is None else int(row["status_code"]),
                     "succeeded": bool(row["succeeded"]),
                     "outcome": str(row["outcome"]),
@@ -2573,24 +2577,14 @@ def _mismatch_db_value(value: Any) -> int | None:
     return int(bool(value))
 
 
-def _normalize_reasoning_effort(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    normalized = value.strip()
-    return normalized[:40] if normalized else None
-
-
-def _request_metadata(payload: bytes) -> tuple[str, str | None]:
+def _request_metadata(
+    payload: bytes, responses_headers: Mapping[str, str] | None = None,
+) -> tuple[str, RequestReasoning]:
     root = _decode_json(payload)
     if not isinstance(root, dict):
-        return "unknown", None
+        return "unknown", RequestReasoning()
     model = root["model"].strip() if isinstance(root.get("model"), str) else "unknown"
-    reasoning = root.get("reasoning")
-    if isinstance(reasoning, dict):
-        nested_effort = _normalize_reasoning_effort(reasoning.get("effort"))
-        if nested_effort is not None:
-            return model, nested_effort
-    return model, _normalize_reasoning_effort(root.get("reasoning_effort"))
+    return model, request_reasoning(root, responses_headers)
 
 
 def _request_model(payload: bytes) -> str:
@@ -2598,7 +2592,7 @@ def _request_model(payload: bytes) -> str:
 
 
 def _request_reasoning_effort(payload: bytes) -> str | None:
-    return _request_metadata(payload)[1]
+    return _request_metadata(payload)[1].effort
 
 
 def _usage_from_payload(root: dict[str, Any]) -> TokenUsage | None:
@@ -2807,7 +2801,7 @@ class ActiveRequest:
     upstream_model: str | None = None
     upstream_response_model: str | None = None
     upstream_model_mismatch: bool | None = None
-    reasoning_effort: str | None = None
+    reasoning: RequestReasoning = RequestReasoning()
     request_body_bytes: int = 0
     phase: str = "requesting"
     last_activity_wall_at: float | None = None
@@ -2826,7 +2820,7 @@ class ForwardRequestLifecycle:
     upstream_model: str | None = None
     upstream_response_model: str | None = None
     upstream_model_mismatch: bool | None = None
-    reasoning_effort: str | None = None
+    reasoning: RequestReasoning = RequestReasoning()
     retry_count: int = 0
     upstream_response: httpx.Response | None = None
     stream: AsyncIterator[bytes] | None = None
@@ -2880,7 +2874,7 @@ class ForwardRequestLifecycle:
                     upstream_model=self.upstream_model,
                     upstream_response_model=self.upstream_response_model,
                     upstream_model_mismatch=self.upstream_model_mismatch,
-                    reasoning_effort=self.reasoning_effort,
+                    reasoning=self.reasoning,
                     status_code=status_code,
                     successful=False,
                     outcome="interrupted" if kind == "process_restarted" else "cancelled",
@@ -2914,7 +2908,7 @@ class ForwardRequestLifecycle:
                 ),
                 model=self.model,
                 upstream_model=self.upstream_model,
-                reasoning_effort=self.reasoning_effort,
+                reasoning_effort=self.reasoning.effort,
                 phase="failed",
                 error_kind=kind,
                 error_summary=summary,
@@ -3251,30 +3245,26 @@ class ProviderRouter:
         self,
         snapshot: RouteSnapshot,
         model: str,
-        reasoning_effort: str | None = None,
+        reasoning_effort: str | RequestReasoning | None = None,
         request_body_bytes: int | None = None,
     ) -> None:
+        reasoning = (
+            reasoning_effort if isinstance(reasoning_effort, RequestReasoning)
+            else RequestReasoning(normalize_effort(reasoning_effort))
+        )
         with self._lock:
             detail = self._active_request_details.get(snapshot.request_id)
             if detail is None:
                 return
-            self._active_request_details[snapshot.request_id] = ActiveRequest(
-                request_id=detail.request_id,
-                provider_id=detail.provider_id,
-                thread_id=detail.thread_id,
-                started_wall_at=detail.started_wall_at,
+            self._active_request_details[snapshot.request_id] = replace(
+                detail,
                 model=str(model or "unknown")[:240],
-                upstream_model=detail.upstream_model,
-                upstream_response_model=detail.upstream_response_model,
-                upstream_model_mismatch=detail.upstream_model_mismatch,
-                reasoning_effort=_normalize_reasoning_effort(reasoning_effort),
+                reasoning=reasoning,
                 request_body_bytes=(
                     detail.request_body_bytes
                     if request_body_bytes is None
                     else max(0, int(request_body_bytes))
                 ),
-                phase=detail.phase,
-                last_activity_wall_at=detail.last_activity_wall_at,
             )
 
     def update_request_upstream_model(
@@ -3291,19 +3281,8 @@ class ProviderRouter:
                 if isinstance(upstream_model, str) and upstream_model
                 else None
             )
-            self._active_request_details[snapshot.request_id] = ActiveRequest(
-                request_id=detail.request_id,
-                provider_id=detail.provider_id,
-                thread_id=detail.thread_id,
-                started_wall_at=detail.started_wall_at,
-                model=detail.model,
-                upstream_model=normalized,
-                upstream_response_model=detail.upstream_response_model,
-                upstream_model_mismatch=detail.upstream_model_mismatch,
-                reasoning_effort=detail.reasoning_effort,
-                request_body_bytes=detail.request_body_bytes,
-                phase=detail.phase,
-                last_activity_wall_at=detail.last_activity_wall_at,
+            self._active_request_details[snapshot.request_id] = replace(
+                detail, upstream_model=normalized,
             )
 
     def update_request_upstream_response_model(
@@ -3321,21 +3300,10 @@ class ProviderRouter:
                 if isinstance(response_model, str) and response_model.strip()
                 else None
             )
-            self._active_request_details[snapshot.request_id] = ActiveRequest(
-                request_id=detail.request_id,
-                provider_id=detail.provider_id,
-                thread_id=detail.thread_id,
-                started_wall_at=detail.started_wall_at,
-                model=detail.model,
-                upstream_model=detail.upstream_model,
+            self._active_request_details[snapshot.request_id] = replace(
+                detail,
                 upstream_response_model=normalized,
-                upstream_model_mismatch=(
-                    None if mismatch is None else bool(mismatch)
-                ),
-                reasoning_effort=detail.reasoning_effort,
-                request_body_bytes=detail.request_body_bytes,
-                phase=detail.phase,
-                last_activity_wall_at=detail.last_activity_wall_at,
+                upstream_model_mismatch=None if mismatch is None else bool(mismatch),
             )
 
     def update_request_phase(
@@ -3349,21 +3317,10 @@ class ProviderRouter:
             detail = self._active_request_details.get(snapshot.request_id)
             if detail is None:
                 return
-            self._active_request_details[snapshot.request_id] = ActiveRequest(
-                request_id=detail.request_id,
-                provider_id=detail.provider_id,
-                thread_id=detail.thread_id,
-                started_wall_at=detail.started_wall_at,
-                model=detail.model,
-                upstream_model=detail.upstream_model,
-                upstream_response_model=detail.upstream_response_model,
-                upstream_model_mismatch=detail.upstream_model_mismatch,
-                reasoning_effort=detail.reasoning_effort,
-                request_body_bytes=detail.request_body_bytes,
+            self._active_request_details[snapshot.request_id] = replace(
+                detail,
                 phase=str(phase or "requesting")[:40],
-                last_activity_wall_at=(
-                    time.time() if activity else detail.last_activity_wall_at
-                ),
+                last_activity_wall_at=time.time() if activity else detail.last_activity_wall_at,
             )
 
     def session_provider_override(self, thread_id: str | None) -> str | None:
@@ -3436,19 +3393,8 @@ class ProviderRouter:
             self._active[provider.provider_id] = self._active.get(provider.provider_id, 0) + 1
             detail = self._active_request_details.get(snapshot.request_id)
             if detail is not None:
-                self._active_request_details[snapshot.request_id] = ActiveRequest(
-                    request_id=detail.request_id,
-                    provider_id=provider.provider_id,
-                    thread_id=detail.thread_id,
-                    started_wall_at=detail.started_wall_at,
-                    model=detail.model,
-                    upstream_model=detail.upstream_model,
-                    upstream_response_model=detail.upstream_response_model,
-                    upstream_model_mismatch=detail.upstream_model_mismatch,
-                    reasoning_effort=detail.reasoning_effort,
-                    request_body_bytes=detail.request_body_bytes,
-                    phase=detail.phase,
-                    last_activity_wall_at=detail.last_activity_wall_at,
+                self._active_request_details[snapshot.request_id] = replace(
+                    detail, provider_id=provider.provider_id,
                 )
 
             progress = self._retrying.get(snapshot.request_id)
@@ -3519,20 +3465,7 @@ class ProviderRouter:
             )
             detail = self._active_request_details.get(snapshot.request_id)
             if detail is not None:
-                self._active_request_details[snapshot.request_id] = ActiveRequest(
-                    request_id=detail.request_id,
-                    provider_id=detail.provider_id,
-                    thread_id=detail.thread_id,
-                    started_wall_at=detail.started_wall_at,
-                    model=detail.model,
-                    upstream_model=detail.upstream_model,
-                    upstream_response_model=detail.upstream_response_model,
-                    upstream_model_mismatch=detail.upstream_model_mismatch,
-                    reasoning_effort=detail.reasoning_effort,
-                    request_body_bytes=detail.request_body_bytes,
-                    phase="retrying",
-                    last_activity_wall_at=detail.last_activity_wall_at,
-                )
+                self._active_request_details[snapshot.request_id] = replace(detail, phase="retrying")
             self._recent_retry_errors.appendleft(
                 RetryErrorRecord(
                     request_id=snapshot.request_id,
@@ -4697,7 +4630,9 @@ def _public_requests(
                     "upstream_model": detail.upstream_model,
                     "upstream_response_model": detail.upstream_response_model,
                     "upstream_model_mismatch": detail.upstream_model_mismatch,
-                    "reasoning_effort": detail.reasoning_effort,
+                    "reasoning_effort": detail.reasoning.effort,
+                    "reasoning_effort_update": detail.reasoning.update,
+                    "reasoning_mode": detail.reasoning.mode,
                     "phase": detail.phase,
                     "last_activity_at": (
                         round(detail.last_activity_wall_at * 1000)
@@ -4775,6 +4710,8 @@ def _public_requests(
             status = item.get("status_code")
             item["failure_label"] = f"{status} · 上游拒绝访问" if status else "上游拒绝访问"
         items.append(item)
+    for item in (*active, *items):
+        item["reasoning_tooltip"] = reasoning_tooltip(item)
     return {
         "window": history["window"],
         "active": active,
@@ -4971,7 +4908,7 @@ def _record_request_event(
     error_summary: str | None = None,
     usage: TokenUsage | None = None,
     usage_id: int | None = None,
-    reasoning_effort: str | None = None,
+    reasoning: RequestReasoning = RequestReasoning(),
 ) -> None:
     if store is None:
         return
@@ -4995,7 +4932,9 @@ def _record_request_event(
             upstream_model=upstream_model,
             upstream_response_model=upstream_response_model,
             upstream_model_mismatch=upstream_model_mismatch,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=reasoning.effort,
+            reasoning_effort_update=reasoning.update,
+            reasoning_mode=reasoning.mode,
             status_code=status_code,
             successful=successful,
             outcome=outcome,
@@ -5126,7 +5065,7 @@ def _record_stream_completion(
     upstream_model: str | None,
     upstream_response_model: str | None,
     upstream_model_mismatch: bool | None,
-    reasoning_effort: str | None,
+    reasoning: RequestReasoning,
     usage: TokenUsage | None,
     status_code: int,
     outcome: str,
@@ -5173,7 +5112,7 @@ def _record_stream_completion(
         upstream_model=upstream_model,
         upstream_response_model=upstream_response_model,
         upstream_model_mismatch=upstream_model_mismatch,
-        reasoning_effort=reasoning_effort,
+        reasoning=reasoning,
         status_code=status_code,
         successful=successful,
         outcome=outcome,
@@ -5443,7 +5382,12 @@ async def _forward_request_with_lease(
             status_code=413,
             content={"error": {"message": "请求体超过本地中转允许的大小"}},
         )
-    model, reasoning_effort = await asyncio.to_thread(_request_metadata, request_body)
+    responses_path = upstream_path.strip("/").casefold()
+    responses_request = responses_path == "responses"
+    model, reasoning = await asyncio.to_thread(
+        _request_metadata, request_body, request.headers if responses_request else None,
+    )
+    reasoning_effort = reasoning.effort
     if lifecycle.request_debug is not None:
         with suppress(Exception):
             await asyncio.to_thread(lifecycle.request_debug.body, request_body)
@@ -5454,11 +5398,11 @@ async def _forward_request_with_lease(
                 phase="connecting",
             )
     lifecycle.model = model
-    lifecycle.reasoning_effort = reasoning_effort
+    lifecycle.reasoning = reasoning
     router.update_request_model(
         snapshot,
         model,
-        reasoning_effort,
+        reasoning,
         request_body_bytes=len(request_body),
     )
     await _update_inflight_request_async(
@@ -5466,6 +5410,8 @@ async def _forward_request_with_lease(
         snapshot.request_id,
         model=model,
         reasoning_effort=reasoning_effort,
+        reasoning_effort_update=reasoning.update,
+        reasoning_mode=reasoning.mode,
         phase="connecting",
         request_body_bytes=len(request_body),
     )
@@ -5479,8 +5425,6 @@ async def _forward_request_with_lease(
     attempt = 1
     item_id_repairs = 0
     repaired_item_indexes_by_provider: dict[str, set[int]] = {}
-    responses_path = upstream_path.strip("/").casefold()
-    responses_request = responses_path == "responses"
     upstream_request_body = request_body
     if (responses_path in {"responses", "responses/compact"}
             and request.method == "POST" and conversation_turn_limit_enabled):
@@ -5550,10 +5494,7 @@ async def _forward_request_with_lease(
             )
             if mapped_body is not None and mapped_body != upstream_request_body:
                 request_body_for_attempt = mapped_body
-                attempt_model, _ = await asyncio.to_thread(
-                    _request_metadata,
-                    mapped_body,
-                )
+                attempt_model = await asyncio.to_thread(_request_model, mapped_body)
                 mapping_applied = True
         if mapping_applied:
             upstream_model = attempt_model if attempt_model != model else None
@@ -5561,7 +5502,7 @@ async def _forward_request_with_lease(
             router.update_request_upstream_model(snapshot, upstream_model)
             if recorded_model != model:
                 recorded_model = model
-                router.update_request_model(snapshot, model, reasoning_effort)
+                router.update_request_model(snapshot, model, reasoning)
                 await _update_inflight_request_async(
                     usage_store,
                     snapshot.request_id,
@@ -5582,7 +5523,7 @@ async def _forward_request_with_lease(
                 router.update_request_model(
                     snapshot,
                     attempt_model,
-                    reasoning_effort,
+                    reasoning,
                 )
                 await _update_inflight_request_async(
                     usage_store,
@@ -5990,7 +5931,7 @@ async def _forward_request_with_lease(
             upstream_model=upstream_model,
             upstream_response_model=lifecycle.upstream_response_model,
             upstream_model_mismatch=lifecycle.upstream_model_mismatch,
-            reasoning_effort=reasoning_effort,
+            reasoning=reasoning,
             status_code=502,
             successful=False,
             outcome="exhausted",
@@ -6226,7 +6167,7 @@ async def _forward_request_with_lease(
                 upstream_model=upstream_model,
                 upstream_response_model=lifecycle.upstream_response_model,
                 upstream_model_mismatch=lifecycle.upstream_model_mismatch,
-                reasoning_effort=reasoning_effort,
+                reasoning=reasoning,
                 usage=usage,
                 status_code=status_code,
                 outcome=state,

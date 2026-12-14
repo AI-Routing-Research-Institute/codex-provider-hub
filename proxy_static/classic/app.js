@@ -1379,6 +1379,8 @@ function requestRecordKey(item) {
     item?.model,
     item?.upstream_model,
     item?.reasoning_effort,
+    item?.reasoning_effort_update,
+    item?.reasoning_mode,
     item?.duration_ms,
     item?.outcome,
   ].join("|");
@@ -1393,7 +1395,8 @@ function formatRequestDuration(milliseconds) {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
-function requestReasoningEffortLabel(value) {
+function requestReasoningEffortLabel(value, mode) {
+  if (mode === "persistent") return "持续 ∞";
   const raw = typeof value === "string" ? value.trim() : "";
   if (!raw) return "—";
   const labels = {
@@ -1403,8 +1406,10 @@ function requestReasoningEffortLabel(value) {
     medium: "中",
     high: "高",
     xhigh: "极高",
+    max: "最大",
   };
-  return labels[raw.toLowerCase()] || raw.slice(0, 40);
+  const key = raw.toLowerCase();
+  return Object.hasOwn(labels, key) ? labels[key] : raw.slice(0, 40);
 }
 
 function requestResultLabel(item) {
@@ -1757,10 +1762,10 @@ function renderRequests() {
 
     const reasoning = document.createElement("span");
     reasoning.className = "request-reasoning";
-    reasoning.textContent = requestReasoningEffortLabel(item.reasoning_effort);
-    reasoning.title = item.reasoning_effort
-      ? `推理强度：${reasoning.textContent}`
-      : "未指定推理强度";
+    reasoning.classList.toggle("is-persistent", item.reasoning_mode === "persistent");
+    const effort = item.reasoning_effort_update || item.reasoning_effort;
+    reasoning.textContent = requestReasoningEffortLabel(effort, item.reasoning_mode);
+    reasoning.title = item.reasoning_tooltip || effort || "未指定推理强度";
 
     const duration = document.createElement("span");
     duration.className = "request-duration";

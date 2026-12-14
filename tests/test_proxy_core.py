@@ -52,6 +52,7 @@ from local_proxy.core import (
 from local_proxy.codex import load_proxy_providers
 from local_proxy.protocols.claude_messages import ClaudeMessagesProtocol
 from local_proxy.request_debug import RequestDebugStore
+from local_proxy.request_reasoning import RequestReasoning, request_reasoning
 
 
 async def _empty_wait() -> None:
@@ -494,6 +495,9 @@ class UsageTests(unittest.TestCase):
         self.assertIn("upstream_model", history_columns)
         self.assertIn("last_activity_at", history_columns)
         self.assertIn("upstream_model", inflight_columns)
+        for columns in (history_columns, inflight_columns):
+            self.assertIn("reasoning_effort_update", columns)
+            self.assertIn("reasoning_mode", columns)
 
     def test_inflight_request_is_updated_and_removed_on_completion(self) -> None:
         started_at = time.time() - 2
@@ -574,6 +578,9 @@ class UsageTests(unittest.TestCase):
             request_body_bytes=456,
             retry_count=1,
         )
+        self.store.update_inflight_request(
+            23, reasoning_effort="high", reasoning_effort_update="disabled", reasoning_mode="persistent",
+        )
 
         recovered = UsageStore(self.store.path, run_id="next-run")
         history = recovered.request_history(window="24h", status="failed")
@@ -582,6 +589,9 @@ class UsageTests(unittest.TestCase):
         item = history["items"][0]
         self.assertEqual(item["outcome"], "interrupted")
         self.assertEqual(item["error_kind"], "process_restarted")
+        self.assertEqual(item["reasoning_effort"], "high")
+        self.assertEqual(item["reasoning_effort_update"], "disabled")
+        self.assertEqual(item["reasoning_mode"], "persistent")
         self.assertEqual(item["upstream_model"], "gpt-upstream")
         self.assertIn("waiting_first_chunk", item["error_summary"])
         self.assertIn("456", item["error_summary"])
@@ -1932,7 +1942,85 @@ class InputItemIdCompatibilityTests(unittest.TestCase):
         )
 
 
+class RequestReasoningTests(unittest.TestCase):
+    def test_disabled_needs_codex_responses_evidence(self) -> None:
+        payload = {
+            "model": "gpt-6.3-astra",
+            "reasoning": {"effort": "disabled"},
+            "input": [{"role": "user", "content": "<persistent_mode>Codex Desktop</persistent_mode>"}],
+        }
+        plain = RequestReasoning("disabled")
+        persistent = RequestReasoning("disabled", mode="persistent")
+        self.assertEqual(request_reasoning(payload, None), plain)
+        self.assertEqual(request_reasoning(payload, {}), plain)
+        self.assertEqual(request_reasoning(payload, {"x-codex-turn-metadata": "invalid"}), plain)
+        metadata = {"x-codex-turn-metadata": '{"thread_id":"example"}'}
+        self.assertEqual(request_reasoning(payload, {**metadata, "originator": "other"}), plain)
+        self.assertEqual(request_reasoning(payload, metadata), persistent)
+        self.assertEqual(request_reasoning({**payload, "client_metadata": metadata}, {}), persistent)
+        self.assertEqual(request_reasoning(payload, {"originator": "codex_cli_rs"}), persistent)
+        self.assertEqual(request_reasoning(payload, {"user-agent": "Codex Desktop/1.0"}), persistent)
+        self.assertEqual(request_reasoning({"reasoning_effort": "disabled"}, metadata), plain)
+
+    def test_latest_valid_setting_wins_even_when_switching_back(self) -> None:
+        payload = {
+            "reasoning": {"effort": "high"},
+            "input": [
+                {"type": "configuration_update", "reasoning": {"effort": "disabled"}},
+                {"type": "configuration_update", "reasoning": {"effort": "max"}},
+                {"type": "configuration_update", "reasoning": {"effort": " "}},
+                {"type": "configuration_update", "reasoning": {"effort": 5}},
+                {"type": "configuration_update", "text": {"verbosity": "low"}},
+                {"type": "message", "reasoning": {"effort": "disabled"}},
+                None,
+            ],
+        }
+        self.assertEqual(request_reasoning(payload, {"originator": "Codex Desktop"}), RequestReasoning("high", "max"))
+        self.assertEqual(request_reasoning(payload, None), RequestReasoning("high"))
+        payload["input"].append({"type": "configuration_update", "reasoning": {"effort": "disabled"}})
+        self.assertEqual(request_reasoning(payload, {}), RequestReasoning("high", "disabled"))
+
+    def test_explicit_persistent_deadline_without_effort(self) -> None:
+        payload = {"reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}}
+        self.assertEqual(request_reasoning(payload, {}), RequestReasoning(mode="persistent"))
+        payload["input"] = [{"type": "configuration_update", "reasoning": {"effort": "high"}}]
+        self.assertEqual(request_reasoning(payload, {}), RequestReasoning(update="high"))
+
+
 class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reasoning_update_survives_forwarding_and_history_reopen(self) -> None:
+        body = (
+            b'{"model":"gpt-test", "reasoning":{"effort":"high"},'
+            b'"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}'
+        )
+        router = ProviderRouter((provider("first", current=True),))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = UsageStore(Path(temp_dir) / "usage.sqlite3")
+
+            async def upstream(request: httpx.Request) -> httpx.Response:
+                self.assertEqual(await request.aread(), body)
+                active = _public_requests(router, store)["active"][0]
+                self.assertEqual(active["reasoning_mode"], "persistent")
+                self.assertEqual(active["reasoning_effort_update"], "disabled")
+                return httpx.Response(200, json={"model": "gpt-test", "output": []})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+                app = create_proxy_app(router, client=client, usage_store=store, retry_policy=RetryPolicy(enabled=False))
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as local:
+                    result = await local.post(
+                        "/v1/responses", content=body,
+                        headers={"content-type": "application/json", "originator": "Codex Desktop"},
+                    )
+                    self.assertEqual(result.status_code, 200)
+                    item = (await local.get("/control/api/requests")).json()["items"][0]
+            reopened = _public_requests(router, UsageStore(store.path))["items"][0]
+            for record in (item, reopened):
+                self.assertEqual(record["reasoning_effort"], "high")
+                self.assertEqual(record["reasoning_effort_update"], "disabled")
+                self.assertEqual(record["reasoning_mode"], "persistent")
+                self.assertIn("high", record["reasoning_tooltip"])
+                self.assertIn("configuration_update：disabled", record["reasoning_tooltip"])
+
     async def test_retry_selects_client_for_the_current_provider_transport(self) -> None:
         attempts: list[tuple[str, str]] = []
         standard = ProxyProvider(
