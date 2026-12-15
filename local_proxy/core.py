@@ -69,7 +69,7 @@ INPUT_ITEM_ID_COMPATIBILITY_MAX_ENTRIES = 4096
 MAX_INPUT_ITEM_ID_REPAIRS_PER_REQUEST = 8
 HTML_ERROR_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 HISTORY_FILTERS = {
-    "all", "succeeded", "failed", "first_success", "recovered", "retried", "cancelled", "slow",
+    "all", "succeeded", "failed", "first_success", "recovered", "retried", "cancelled", "stopped", "slow",
 }
 RECOVERY_HISTORY_HOURS = 24
 RECOVERY_HISTORY_API_LIMIT = 500
@@ -361,17 +361,30 @@ class DisconnectAwareStreamingResponse(StreamingResponse):
         self,
         *args: Any,
         session_request_lease: "SessionRequestLease | None" = None,
+        lifecycle: "ForwardRequestLifecycle | None" = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._session_request_lease = session_request_lease
+        self._lifecycle = lifecycle
+
+    async def _send_stream(self, scope, receive, send) -> None:
+        lifecycle = self._lifecycle
+        if lifecycle is not None:
+            if lifecycle.stop_requested:
+                await _manual_stop_response()(scope, receive, send)
+                return
+            lifecycle.stop_target = asyncio.current_task()
+        # Cancellation after the response headers must interrupt the stream.
+        # Never append a successful end marker to a partially forwarded body.
+        await self.stream_response(send)
 
     async def __call__(self, scope: dict[str, Any], receive, send) -> None:
         if scope["type"] == "websocket":
             await super().__call__(scope, receive, send)
             return
 
-        stream_task = asyncio.create_task(self.stream_response(send))
+        stream_task = asyncio.create_task(self._send_stream(scope, receive, send))
         disconnect_task = asyncio.create_task(self.listen_for_disconnect(receive))
         tasks = {stream_task, disconnect_task}
         try:
@@ -385,7 +398,12 @@ class DisconnectAwareStreamingResponse(StreamingResponse):
                 await asyncio.gather(*pending, return_exceptions=True)
 
             if stream_task in done:
-                await stream_task
+                try:
+                    await stream_task
+                except asyncio.CancelledError:
+                    if self._lifecycle is not None and self._lifecycle.stop_requested:
+                        raise asyncio.CancelledError("用户已在本地中转手动结束响应流") from None
+                    raise
             else:
                 await disconnect_task
         finally:
@@ -395,6 +413,9 @@ class DisconnectAwareStreamingResponse(StreamingResponse):
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
                 await self._close_body_iterator()
+                if self._lifecycle is not None and self._lifecycle.stop_requested:
+                    # An iterator cancelled before its first yield may never run its finally.
+                    await _await_cancellation_safe(self._lifecycle.record_cancelled())
             finally:
                 if self._session_request_lease is not None:
                     await self._session_request_lease.release()
@@ -1366,7 +1387,9 @@ class UsageStore:
         if normalized_status == "succeeded":
             clauses.append("succeeded = 1")
         elif normalized_status == "failed":
-            clauses.append("succeeded = 0 AND COALESCE(error_kind, '') NOT IN ('client_disconnected','session_superseded')")
+            clauses.append("succeeded = 0 AND COALESCE(error_kind, '') NOT IN ('client_disconnected','session_superseded','manual_stop')")
+        elif normalized_status == "stopped":
+            clauses.append("error_kind = 'manual_stop'")
         elif normalized_status == "cancelled":
             clauses.append("error_kind IN ('client_disconnected','session_superseded')")
         elif normalized_status == "first_success":
@@ -2972,6 +2995,7 @@ class ActiveRequest:
     last_activity_wall_at: float | None = None
     attempt_started_at: float | None = None
     retry_at: float | None = None
+    stopping: bool = False
 
 
 @dataclass
@@ -2994,6 +3018,20 @@ class ForwardRequestLifecycle:
     cleaned: bool = False
     cleanup_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     shutdown: Any = None
+    stop_target: asyncio.Task[Any] | None = None
+    stop_requested: bool = False
+    settling: bool = False
+
+    def request_stop(self) -> bool:
+        # Called on the same ASGI loop. During the handover to the response
+        # iterator the flag alone is enough: no parent ASGI task is cancelled.
+        if self.cleaned or self.settling:
+            return False
+        if not self.stop_requested:
+            self.stop_requested = True
+            if self.stop_target is not None and not self.stop_target.done():
+                self.stop_target.cancel()
+        return True
 
     @property
     def restarting(self) -> bool:
@@ -3019,6 +3057,8 @@ class ForwardRequestLifecycle:
         async with self.cleanup_lock:
             if self.cleaned:
                 return
+            if self.stop_requested:
+                kind, summary = "manual_stop", "用户主动结束"
             response = self.upstream_response
             snapshot = self.snapshot
             status_code = None if response is None else response.status_code
@@ -3294,6 +3334,7 @@ class ProviderRouter:
         self._current_provider_id: str | None = None
         self._active: dict[str, int] = {}
         self._active_request_details: dict[int, ActiveRequest] = {}
+        self._request_controls: dict[str, ForwardRequestLifecycle] = {}
         self._active_session_contexts: dict[int, dict[str, str]] = {}
         self._total_requests = 0
         self._last_provider_id: str | None = None
@@ -3374,7 +3415,20 @@ class ProviderRouter:
             self._current_provider_id = provider_id
             return provider
 
-    def begin_request(self, *, thread_id: str | None = None) -> RouteSnapshot:
+    def stop_request(self, key: str) -> bool:
+        with self._lock:
+            lifecycle = self._request_controls.get(key)
+            if lifecycle is None or lifecycle.snapshot is None or not lifecycle.request_stop():
+                return False
+            request_id = lifecycle.snapshot.request_id
+            self._active_request_details[request_id] = replace(
+                self._active_request_details[request_id], stopping=True,
+            )
+            return True
+
+    def begin_request(
+        self, *, thread_id: str | None = None, lifecycle: ForwardRequestLifecycle | None = None,
+    ) -> RouteSnapshot:
         with self._lock:
             override_id = self._session_provider_overrides.get(thread_id or "")
             provider = (
@@ -3399,6 +3453,10 @@ class ProviderRouter:
                 started_wall_at=time.time(),
                 session_provider_id=override_id,
             )
+            if lifecycle is not None:
+                lifecycle.snapshot = snapshot
+                lifecycle.stop_target = asyncio.current_task()
+                self._request_controls[_timeline_key(snapshot.started_wall_at, snapshot.request_id)] = lifecycle
             self._active_request_details[snapshot.request_id] = ActiveRequest(
                 request_id=snapshot.request_id,
                 provider_id=provider.provider_id,
@@ -3584,6 +3642,7 @@ class ProviderRouter:
         error: str | None = None,
     ) -> None:
         with self._lock:
+            self._request_controls.pop(_timeline_key(snapshot.started_wall_at, snapshot.request_id), None)
             detail = self._active_request_details.pop(snapshot.request_id, None)
             self._active_session_contexts.pop(snapshot.request_id, None)
             if detail is None:
@@ -4152,6 +4211,10 @@ def create_proxy_app(
             return JSONResponse(status_code=503, content={"detail": "无法读取时段节律"})
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 
+    @app.post("/control/api/requests/{key}/stop", include_in_schema=False)
+    async def control_stop_request(key: str, request: Request):
+        return stop_request_response(request, router, key)
+
     @app.get("/control/api/requests/{key}/attempts", include_in_schema=False)
     async def control_request_attempts(key: str, before: int | None = None):
         return await request_attempts_response(usage_store, router, key, before)
@@ -4714,6 +4777,23 @@ def _public_control_status(
     }
 
 
+def stop_request_response(request: Request, router: ProviderRouter, key: str) -> JSONResponse:
+    if not _valid_control_request(request):
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+    stopping = router.stop_request(key)
+    return JSONResponse(
+        content={"stopping": stopping}, status_code=202 if stopping else 200,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _manual_stop_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=503, headers={"Connection": "close"},
+        content={"error": {"type": "request_stopped", "message": "用户已在本地中转结束本次请求"}},
+    )
+
+
 async def request_attempts_response(
     usage_store: UsageStore | None, router: ProviderRouter, key: str, before: int | None,
 ) -> JSONResponse:
@@ -4736,6 +4816,7 @@ def _live_timing(detail: ActiveRequest, retry: RetryProgress | None) -> dict[str
         "state": "running",
         "timeline_key": _timeline_key(detail.started_wall_at, detail.request_id),
         "phase": detail.phase,
+        "stopping": detail.stopping,
         "last_activity_at": _milliseconds(detail.last_activity_wall_at),
         "attempt_started_at": _milliseconds(detail.attempt_started_at),
         "retry_at": _milliseconds(detail.retry_at),
@@ -5379,7 +5460,9 @@ async def _forward_request(
     )
     lease.set_superseded_cleanup(lifecycle.record_superseded)
     try:
-        response = await _forward_request_with_lease(
+        # Keep cancellation of a single attempt separate from the ASGI task so
+        # the client can receive a 503 while no response has been sent yet.
+        forward = _forward_request_with_lease(
             router,
             client,
             request,
@@ -5402,6 +5485,7 @@ async def _forward_request(
             stream_idle_timeout_seconds=stream_idle_timeout_seconds,
             upstream_response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
         )
+        response = await asyncio.create_task(forward)
     except PreResponseClientDisconnected:
         await _await_cancellation_safe(lifecycle.record_cancelled())
         await lease.release()
@@ -5412,6 +5496,8 @@ async def _forward_request(
         else:
             await _await_cancellation_safe(lifecycle.record_cancelled())
         await lease.release()
+        if lifecycle.stop_requested and not lease.superseded and not lifecycle.restarting:
+            return _manual_stop_response()
         raise
     except BaseException:
         await _await_cancellation_safe(
@@ -5423,6 +5509,7 @@ async def _forward_request(
         await lease.release()
         raise
     finally:
+        lifecycle.stop_target = None
         await disconnect_monitor.stop()
     if not isinstance(response, DisconnectAwareStreamingResponse):
         await lease.release()
@@ -5454,7 +5541,7 @@ async def _forward_request_with_lease(
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
 ):
     try:
-        snapshot = router.begin_request(thread_id=thread_id)
+        snapshot = router.begin_request(thread_id=thread_id, lifecycle=lifecycle)
     except ProviderCircuitOpenError as exc:
         return JSONResponse(
             status_code=503,
@@ -5466,7 +5553,6 @@ async def _forward_request_with_lease(
             status_code=503,
             content={"error": {"message": "本地中转尚未配置可用供应商"}},
         )
-    lifecycle.snapshot = snapshot
     context = {**request_context(request.headers), **getattr(request.state, "client_source", {})}
     router.set_request_session_context(snapshot, context)
     provider = snapshot.provider
@@ -5639,6 +5725,8 @@ async def _forward_request_with_lease(
     reroute_before_attempt = True
     recorded_model = model
     while True:
+        if lifecycle.stop_requested:
+            raise asyncio.CancelledError
         debug_attempt: RequestDebugAttempt | None = None
         lifecycle.retry_count = max(0, attempt - 1)
         response_body_decoded = False
@@ -5806,6 +5894,8 @@ async def _forward_request_with_lease(
                     response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
                     stream_idle_timeout_seconds=stream_idle_timeout_seconds,
                 )
+            if lifecycle.stop_requested:
+                raise asyncio.CancelledError
             disconnect_monitor.start()
             upstream_response = await disconnect_monitor.run(
                 _send_upstream_response(
@@ -6017,6 +6107,8 @@ async def _forward_request_with_lease(
         request_disconnected = (
             await request.is_disconnected() if retry_kind is not None else False
         )
+        if lifecycle.stop_requested:
+            raise asyncio.CancelledError
         can_retry = (
             retry_kind is not None
             and (
@@ -6281,6 +6373,7 @@ async def _forward_request_with_lease(
                 router.update_request_phase(snapshot, "receiving", activity=True)
                 if terminal_event is not None:
                     stream_completed = True
+                    lifecycle.settling = True
                 yield chunk
                 if terminal_event is not None:
                     return
@@ -6298,6 +6391,7 @@ async def _forward_request_with_lease(
             )
             raise
         finally:
+            lifecycle.settling = True
             try:
                 async with AsyncExitStack() as cleanup:
                     cleanup.push_async_callback(upstream_response.aclose)
@@ -6318,7 +6412,7 @@ async def _forward_request_with_lease(
         terminal_event = terminal_capture.terminal_event if terminal_capture else None
         stream_completed = stream_completed or terminal_event is not None
         try:
-            skip_estimation = lifecycle.restarting and not stream_completed
+            skip_estimation = (lifecycle.restarting or lifecycle.stop_requested) and not stream_completed
             if not skip_estimation and (usage_capture is not None or failure_capture is not None):
                 usage, embedded_failure = await asyncio.to_thread(
                     _finalize_stream_captures,
@@ -6337,7 +6431,10 @@ async def _forward_request_with_lease(
                 )
             status_code = upstream_response.status_code
             history_kind = history_summary = None
-            if lifecycle.restarting and not stream_completed:
+            if lifecycle.stop_requested and not stream_completed:
+                history_kind, history_summary = "manual_stop", "用户主动结束"
+                stream_failure = None
+            elif lifecycle.restarting and not stream_completed:
                 history_kind = "process_restarted"
                 history_summary = "用户手动重启本地中转，请求已中断"
                 stream_failure = None
@@ -6357,7 +6454,7 @@ async def _forward_request_with_lease(
             successful = history_kind is None
             if history_kind == "process_restarted":
                 state = "interrupted"
-            elif history_kind in {"client_disconnected", "session_superseded"}:
+            elif history_kind in {"client_disconnected", "session_superseded", "manual_stop"}:
                 state = "cancelled"
             else:
                 state = "succeeded" if successful else "failed"
@@ -6415,6 +6512,7 @@ async def _forward_request_with_lease(
         status_code=upstream_response.status_code,
         headers=response_headers,
         session_request_lease=lease,
+        lifecycle=lifecycle,
     )
 
 

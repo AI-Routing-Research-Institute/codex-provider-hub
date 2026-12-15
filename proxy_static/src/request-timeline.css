@@ -15,9 +15,15 @@
 .request-row.failed .request-result > span { color: var(--red); background: var(--danger-soft); }
 .request-row.cancelled .request-result > span, .request-result small { color: var(--amber); }
 .request-row.running .request-duration { font-weight: 650; }
+.request-column-stop { text-align: center; }
+.request-result > .request-stage { display: flex; gap: 7px; align-items: center; background: transparent; padding: 2px 0; }
+.request-stage b { color: var(--text); font-weight: 600; }
+.request-row.waiting .request-stage b { color: var(--amber); }
+.request-stage em { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-style: normal; font-size: 11px; padding: 2px 5px; border-radius: 4px; background: var(--surface-soft); }
+.request-row.stopped .request-state, .request-row.stopped .request-token { color: var(--muted); }
 .request-table-shell { container-type: inline-size; }
-@container (max-width: 1220px) {
-  .request-table-shell .request-table-header, .request-table-shell .request-row { min-width: 970px; column-gap: 8px; grid-template-columns: 102px 88px minmax(120px, 1.2fr) minmax(110px, 1fr) minmax(100px, 1fr) 70px 85px 68px 115px; }
+@container (max-width: 1330px) {
+  .request-table-shell .request-table-header, .request-table-shell .request-row { min-width: 970px; column-gap: 8px; grid-template-columns: 80px 88px minmax(104px, 1.2fr) minmax(94px, 1fr) minmax(90px, 1fr) 60px 82px 68px 152px 58px; }
   .request-table-header > :nth-child(6), .request-table-header > :nth-child(7) { display: none; }
   .request-row .request-upstream-model, .request-row .request-response-model { display: none; }
   .request-row .request-model { display: grid; }
@@ -56,4 +62,14 @@ dialog.rt-panel { position:fixed; inset:0 0 0 auto; width:min(464px, 100vw); hei
 .rt-panel .rt-line { justify-content:flex-start; gap:12px; }
 .rt-line strong { margin-left:auto; color:var(--amber); }
 .rt-panel .good strong, .rt-panel strong.good { color:var(--teal); }
+.rt-panel header .request-stop { margin-left: auto; }
+.request-row .request-stop, .rt-panel header .request-stop {
+  justify-self: center; width: 54px; height: 28px; padding: 0; border-radius: 6px; cursor: pointer;
+  font-size: 12px; font-weight: 600; color: var(--red); background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
+}
+.request-stop:enabled:hover, .rt-panel .request-stop:enabled:hover { background: color-mix(in srgb, var(--red) 18%, var(--surface)); border-color: var(--red); }
+.request-row .request-stop:disabled, .rt-panel header .request-stop:disabled {
+  color: var(--muted); opacity: .57; cursor: default; border-color: transparent; background: var(--surface-soft);
+}
 .rt-panel .rt-more { width:100%; padding:9px; border:1px solid var(--line); }

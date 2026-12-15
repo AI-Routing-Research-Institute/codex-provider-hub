@@ -1,6 +1,6 @@
 const pathMatch = window.location.pathname.match(/^\/control\/(codex|claude)(?:\/|$)/)
 
-export const controlBase = pathMatch ? `/control/${pathMatch[1]}` : '/control/codex'
+export const controlBase = pathMatch ? `/control/${pathMatch[1]}` : /^\/control\/?$/.test(window.location.pathname) ? '/control' : '/control/codex'
 export const CONTROL_REQUEST_TIMEOUT_MS = 8_000
 
 export function controlUrl(path) {

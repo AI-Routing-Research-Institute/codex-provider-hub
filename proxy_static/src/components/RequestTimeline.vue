@@ -3,6 +3,8 @@
     <div class="rt-content">
       <header>
         <div><h2 id="rt-title">请求详情</h2><p>{{ item.session_display_name || item.session_name }} · {{ item.model }}</p></div>
+        <button class="request-stop" :disabled="!live || isStopping(current)" @click="endRequest"
+          :title="live ? '仅结束本次请求，是否重试由客户端决定' : '请求已结束'">{{ isStopping(current) ? '结束中' : '结束' }}</button>
         <button aria-label="关闭请求详情" autofocus @click="panel.close()">×</button>
       </header>
       <div class="rt-body">
@@ -17,6 +19,7 @@
           <span v-if="current.phase === 'receiving'">最近收包 {{ clock(current.last_activity_at) }}</span>
           <span v-if="data?.planned_delay_ms">计划等待合计 {{ elapsed(data.planned_delay_ms) }}</span>
         </div>
+        <p v-if="stopError" role="alert">{{ stopError }}</p>
         <p v-if="error" role="alert">{{ error }} <button @click="load()">重新读取</button></p>
         <p v-if="!data && !error">正在读取尝试记录…</p>
         <template v-if="data">
@@ -35,7 +38,7 @@
                 <time>{{ clock(current.finished_at || current.attempt_started_at) }}</time>
                 <strong>{{ result }}</strong>
               </div>
-              <p>{{ current.provider_name }} · {{ view.waiting ? view.countdown : '单次耗时 ' + view.current }}</p>
+              <p>{{ current.provider_name }} · {{ view.waiting ? view.countdown : cancelledDuringWait ? '未发起下一次尝试' : '单次耗时 ' + view.current }}</p>
               <p v-if="!live && current.error_summary">{{ current.error_summary }}
                 <button @click="copy(current.error_summary, 'last')">{{ copyLabel('last') }}</button>
               </p>
@@ -64,9 +67,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { controlFetch } from '../api.js'
+import { isStopping, stopRequest } from '../request-stop.js'
 import { clock, elapsed, errorName, groupEvents, timing } from '../request-timing.js'
 const props = defineProps({ item: { type: Object, required: true } })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'stopped'])
+const stopError = ref('')
 const panel = ref(null)
 const now = ref(Date.now())
 const data = ref(null)
@@ -78,11 +83,11 @@ const live = computed(() => current.value.state === 'running')
 const view = computed(() => timing(current.value, now.value))
 const groups = computed(() => groupEvents(data.value?.events || []))
 const failureCount = computed(() => Object.values(data.value?.counts || {}).reduce((a, b) => a + b, 0))
-const terminalEvent = computed(() => !live.value && !current.value.succeeded && data.value?.events.length &&
+const terminalEvent = computed(() => !live.value && current.value.outcome !== 'cancelled' && !current.value.succeeded && data.value?.events.length &&
   data.value.events[0].outcome !== 'retrying')
 const cancelledDuringWait = computed(() => !live.value && !current.value.attempt_started_at &&
   current.value.outcome === 'cancelled' && data.value?.events[0]?.attempt === current.value.retry_count + 1)
-const result = computed(() => live.value ? view.value.phase : current.value.succeeded
+const result = computed(() => live.value ? view.value.phase : current.value.error_kind === 'manual_stop' ? '手动结束' : current.value.succeeded
   ? 'HTTP ' + current.value.status_code : ({ cancelled: '已取消', interrupted: '已中断' })[current.value.outcome] || '失败')
 let timer
 let copyTimer
@@ -99,6 +104,14 @@ async function copy(text, id) {
     clearTimeout(copyTimer)
     copyTimer = setTimeout(() => { copied.value = null }, 1600)
   } catch { error.value = '复制失败，请选中文字复制。' }
+}
+async function endRequest() {
+  stopError.value = ''
+  try {
+    await stopRequest(current.value)
+    emit('stopped')
+    await load()
+  } catch (e) { stopError.value = '结束请求失败，' + e.message }
 }
 async function load(older = false) {
   if (busy.value) return

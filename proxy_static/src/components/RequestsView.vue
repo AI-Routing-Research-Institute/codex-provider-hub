@@ -12,10 +12,10 @@
       <UiSelect v-model="sourceFilter" aria-label="调用来源 Key" :title="sourceError" :options="sourceOptions" @change="loadRequests" />
     </div>
     <div class="request-table-shell">
-      <div class="request-table-header" aria-hidden="true"><span class="request-column-status">状态</span><span class="request-column-time">开始 / 结束</span><span>会话</span><span>供应商</span><span>模型</span><span>映射模型</span><span>上游响应模型</span><span class="request-column-reasoning">推理强度</span><span class="request-column-duration">本次 / 累计</span><span class="request-column-token">Token</span><span class="request-column-result">结果与尝试</span></div>
+      <div class="request-table-header" aria-hidden="true"><span class="request-column-status">状态</span><span class="request-column-time">开始 / 结束</span><span>会话</span><span>供应商</span><span>模型</span><span>映射模型</span><span>上游响应模型</span><span class="request-column-reasoning">推理强度</span><span class="request-column-duration">本次 / 累计</span><span class="request-column-token">Token</span><span class="request-column-result">阶段与结果</span><span class="request-column-stop">操作</span></div>
       <div class="request-list">
-        <div v-for="(item, index) in combinedItems" :key="requestKey(item, index)" class="request-row" v-memo="[item, index, providerName(item.provider_id)]" :class="[requestState(item), { retried: item.retry_count, waiting: item.phase === 'retrying' }]">
-          <span class="request-state"><span class="request-state-dot" aria-hidden="true" /><span>{{ item.view.waiting ? item.view.countdown : item.state === 'running' ? item.view.phase : stateLabel(item) }}</span></span>
+        <div v-for="(item, index) in combinedItems" :key="requestKey(item, index)" class="request-row" v-memo="[item, index, providerName(item.provider_id), isStopping(item)]" :class="[requestState(item), { retried: item.retry_count, waiting: item.phase === 'retrying' }]">
+          <span class="request-state"><span class="request-state-dot" aria-hidden="true" /><span>{{ item.state === 'running' ? item.view.status : stateLabel(item) }}</span></span>
           <time class="request-time" :datetime="isoTime(item.started_at)" :title="formatTime(item.started_at)">{{ startTime(item.started_at) }}<small v-if="item.finished_at && item.duration_ms != null" :title="formatTime(item.finished_at)">{{ clock(item.finished_at) }}</small></time>
           <span class="request-session-cell" :title="item.session_tooltip || [item.session_display_name || item.session_name || '未知会话', item.session_label].filter(Boolean).join(' · ')">
             <strong class="request-session">{{ item.session_display_name || item.session_name || '未知会话' }}</strong>
@@ -36,10 +36,13 @@
           <span class="request-token">{{ item.usage_source == null && !item.total_tokens ? '—' : formatTokenCount(item.total_tokens) }}</span>
           <button type="button" class="request-result" :title="item.error_summary || (item.timeline_key ? '查看请求详情' : '')"
             :disabled="!item.timeline_key" aria-haspopup="dialog" @click="selectedRequest = item">
-            <span>{{ item.state === 'running' ? item.view.waiting ? errorName(item.error_kind) : item.view.hint : resultLabel(item) }}</span>
-            <small v-if="item.state !== 'running' || item.view.waiting">{{ item.view.hint }}</small>
-            <small v-else-if="item.error_kind">上次 {{ errorName(item.error_kind) }}</small>
+            <span v-if="item.state === 'running'" class="request-stage"><b>{{ item.view.stage }}</b><em>{{ item.view.attempt }}</em></span>
+            <span v-else>{{ resultLabel(item) }}</span>
+            <small>{{ item.state === 'running' ? item.view.previous : item.view.hint }}</small>
           </button>
+          <button type="button" class="request-stop" :disabled="item.state !== 'running' || !item.timeline_key || isStopping(item)"
+            :title="item.state === 'running' ? '仅结束本次请求，是否重试由客户端决定' : '请求已结束'"
+            @click="endRequest(item)">{{ isStopping(item) ? '结束中' : '结束' }}</button>
         </div>
       </div>
       <div v-if="!combinedItems.length" class="requests-empty">{{ loading ? '正在读取请求记录…' : (error || '当前筛选范围内没有请求记录') }}</div>
@@ -47,7 +50,7 @@
     </div>
 
 
-    <RequestTimeline v-if="selectedRequest && active" :item="selectedRequest" @close="selectedRequest = null" />
+    <RequestTimeline v-if="selectedRequest && active" :item="selectedRequest" @stopped="loadRequests" @close="selectedRequest = null" />
     <div v-if="routePopover" ref="routePopoverElement" class="session-route-popover" :style="routePopoverStyle">
       <div class="session-route-heading"><strong>设置会话路由</strong><button class="usage-history-close" type="button" aria-label="关闭会话路由设置" @click="routePopover = false"><UiIcon name="close" /></button></div>
       <label class="session-route-field"><span>会话</span><UiSelect v-model="selectedSession" aria-label="会话" :options="sessionOptions" /></label>
@@ -64,7 +67,8 @@ import TimeRangeSelect from './TimeRangeSelect.vue'
 import UiSelect from './ui/UiSelect.vue'
 import UiIcon from './ui/UiIcon.vue'
 import RequestTimeline from './RequestTimeline.vue'
-import { timing, clock, errorName, modelRoute } from '../request-timing.js'
+import { isStopping, stopRequest } from '../request-stop.js'
+import { timing, clock, modelRoute } from '../request-timing.js'
 import { formatTokenCount } from '../token-format.js'
 const props = defineProps({ active: { type: Boolean, default: true }, config: { type: Object, required: true }, navigationProviderId: { type: String, default: '' } })
 const emit = defineEmits(['count'])
@@ -101,7 +105,7 @@ const statusOptions = [
   { value: 'succeeded', label: '成功' }, { value: 'first_success', label: '一次成功' },
   { value: 'recovered', label: '重试后成功' }, { value: 'retried', label: '发生过重试' },
   { value: 'retrying', label: '正在重试' }, { value: 'slow', label: '累计超过 60 秒' },
-  { value: 'failed', label: '最终失败' }, { value: 'cancelled', label: '已取消' },
+  { value: 'failed', label: '最终失败' }, { value: 'cancelled', label: '已取消' }, { value: 'stopped', label: '手动结束' },
 ]
 const selectedRequest = ref(null)
 const now = ref(Date.now())
@@ -151,8 +155,8 @@ const sessionOptions = computed(() => {
 })
 function providerName(id) { return providerNames.value.get(id) || id || '—' }
 function requestKey(item, index) { return item.timeline_key || `${item.request_id || item.started_at || 0}-${item.provider_id || 'unknown'}-${index}` }
-function requestState(item) { return item.state === 'running' ? 'running' : ['client_disconnected', 'session_superseded'].includes(item.error_kind) ? 'cancelled' : item.succeeded === true ? 'succeeded' : 'failed' }
-function stateLabel(item) { return ({ running: '运行中', succeeded: '成功', cancelled: '取消', failed: '失败' })[requestState(item)] }
+function requestState(item) { return item.state === 'running' ? 'running' : item.error_kind === 'manual_stop' ? 'stopped' : ['client_disconnected', 'session_superseded'].includes(item.error_kind) ? 'cancelled' : item.succeeded === true ? 'succeeded' : 'failed' }
+function stateLabel(item) { return ({ running: '运行中', succeeded: '成功', cancelled: '取消', stopped: '手动结束', failed: '失败' })[requestState(item)] }
 function runningResultLabel(item) { if (item.outcome === 'retrying' || item.phase === 'retrying') return `第 ${Number(item.retry_count || 0) + 1} 次尝试`; return ({ connecting: '连接上游', waiting_first_chunk: '等待首包', receiving: '接收中' })[item.phase] || (item.outcome === 'receiving' ? '接收中' : '处理中') }
 function retryErrorLabel(item) { return ({ connection_timeout: '等待上游响应超时', stream_idle_timeout: '上游长时间无数据' })[item.error_kind] || '' }
 function timestamp(value) { const number = Number(value || 0); return number < 10_000_000_000 ? number * 1000 : number }
@@ -173,9 +177,15 @@ function durationLabel(item) { return item.view.label }
 function resultLabel(item) {
   if (requestState(item) === 'running') return runningResultLabel(item)
   if (item.succeeded) return item.status_code ? `HTTP ${item.status_code}` : '已完成'
-  const cancelledLabel = { client_disconnected: '客户端断开', session_superseded: '同会话新请求接管' }[item.error_kind]
+  const cancelledLabel = { manual_stop: '用户主动结束', client_disconnected: '客户端断开', session_superseded: '同会话新请求接管' }[item.error_kind]
   if (cancelledLabel) return cancelledLabel
   return item.failure_label || item.error_summary || retryErrorLabel(item) || item.error_kind || (item.status_code ? `HTTP ${item.status_code}` : '失败')
+}
+async function endRequest(item) {
+  try {
+    await stopRequest(item)
+    await loadRequests()
+  } catch (requestError) { error.value = '结束请求失败，' + requestError.message }
 }
 function scheduleSearch() { window.clearTimeout(searchTimer); searchTimer = window.setTimeout(loadRequests, 250) }
 function requestParams(includeCursor = false) {

@@ -90,6 +90,7 @@ test("derives service-specific API bases and supports the Vite root", () => {
   assert.equal(loadApi("/control/codex/").controlBase, "/control/codex");
   assert.equal(loadApi("/control/claude/").controlBase, "/control/claude");
   assert.equal(loadApi("/").controlBase, "/control/codex");
+  assert.equal(loadApi("/control/").controlUrl("/api/requests/key/stop"), "/control/api/requests/key/stop");
   assert.equal(loadApi("/control/claude/").controlUrl("api/status"), "/control/claude/api/status");
   assert.equal(
     loadApi("/control/codex/").controlUrl("/control/codex/api/codex-config"),

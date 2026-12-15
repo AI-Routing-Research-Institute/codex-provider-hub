@@ -52,3 +52,18 @@ test("narrow view hides repeated model names but keeps genuine route changes", a
   assert.equal(modelRoute({ model: "x", upstream_model: "x", upstream_response_model: "x" }), "");
   assert.equal(modelRoute({ model: "x", upstream_model: "y", upstream_response_model: "z" }), "→ y → z");
 });
+
+test("live rows place phase and attempt together without replacing the previous error", async () => {
+  const { timing, errorName } = await helpers;
+  const item = { state: "running", started_at: 0, retry_count: 3, phase: "connecting", error_kind: "http_503" };
+  const view = timing(item, 1000);
+  assert.equal(view.status, "运行中");
+  assert.equal(view.stage, "等待响应");
+  assert.equal(view.attempt, "第 4 次");
+  assert.equal(view.previous, "上次 HTTP 503");
+  const wait = timing({ ...item, phase: "retrying", retry_at: 4000 }, 1000);
+  assert.equal(wait.status, "重试中");
+  assert.equal(wait.stage, "3s 后重试");
+  assert.equal(wait.attempt, "已失败 3 次");
+  assert.equal(errorName("manual_stop"), "用户主动结束");
+});

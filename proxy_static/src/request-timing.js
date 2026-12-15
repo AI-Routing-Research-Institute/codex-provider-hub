@@ -16,7 +16,7 @@ export function errorName(kind) {
     connection_timeout: '等待响应超时', connection: '连接异常', stream_idle_timeout: '上游长时间无数据',
     stream_interrupted: '响应中断', upstream_error: '上游报错', request_item_id_repair: '请求修复',
     model_capacity: '模型繁忙', empty_response: '空响应', client_disconnected: '客户端取消',
-    session_superseded: '同会话接管', process_restarted: '中转重启',
+    manual_stop: '用户主动结束', session_superseded: '同会话接管', process_restarted: '中转重启',
   })[kind] || kind || '请求失败'
 }
 
@@ -40,6 +40,10 @@ export function timing(item, now) {
     : retries ? '重试 ' + retries + ' 次' : ''
   return {
     phase, countdown, label, total, current, hint, waiting,
+    status: waiting ? '重试中' : '运行中',
+    stage: waiting ? countdown : phase,
+    attempt: waiting ? hint : '第 ' + (retries + 1) + ' 次',
+    previous: item.error_kind ? '上次 ' + errorName(item.error_kind) : '',
     secondary: !waiting && retries ? '累计 ' + total : '',
   }
 }

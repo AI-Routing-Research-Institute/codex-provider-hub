@@ -161,3 +161,121 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.store.request_history(status="recovered", query="503")["items"])
         data = self.store.request_timeline(cancelled["timeline_key"], self.router)
         self.assertEqual(data["counts"], {"http_503": 1})
+
+    async def check_stop(self, phase):
+        paused, closed = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        class Stalled(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                if phase == "preflighting_sse":
+                    yield b'data: {"type":"response.created"}\n\n'
+                elif phase == "receiving":
+                    yield b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n'
+                paused.set()
+                await asyncio.Event().wait()
+
+            async def aclose(self):
+                closed.set()
+
+        async def handle(request):
+            calls.append(request)
+            if phase == "retrying":
+                return httpx.Response(503, content=b"temporarily unavailable")
+            if phase == "connecting":
+                paused.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    closed.set()
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stalled())
+
+        async def retry_sleep(seconds):
+            paused.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        client = self.client(handle, retry_sleep)
+        task = asyncio.create_task(client.post("/v1/responses", json={"model": "test", "stream": True}))
+        headers = {"X-Local-Proxy-Control": "1"}
+        try:
+            await asyncio.wait_for(paused.wait(), 3)
+            item, = (await client.get("/control/api/requests")).json()["active"]
+            self.assertEqual(item["phase"], phase)
+            key = item["timeline_key"]
+            url = f"/control/api/requests/{key}/stop"
+            result = await client.post(url, headers=headers)
+            self.assertTrue(result.json()["stopping"])
+            self.assertEqual(result.status_code, 202)
+            if phase == "receiving":
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 3)
+            else:
+                response = await asyncio.wait_for(task, 3)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json()["error"]["type"], "request_stopped")
+            self.assertTrue(closed.is_set())
+            self.assertFalse((await client.post(url, headers=headers)).json()["stopping"])
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(self.router.status().active_request_details)
+            self.assertFalse(self.store.request_history(status="failed")["items"])
+            self.assertFalse(self.store.request_history(status="cancelled")["items"])
+            item, = self.store.request_history(status="stopped")["items"]
+            self.assertFalse(item["succeeded"])
+            self.assertEqual(item["error_kind"], "manual_stop")
+            self.assertEqual(item["timeline_key"], key)
+            detail = self.store.request_timeline(key, self.router)
+            self.assertEqual(detail["current"]["outcome"], "cancelled")
+            self.assertEqual(detail["counts"], {"http_503": 1} if phase == "retrying" else {})
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_stop_waiting_for_response(self):
+        await self.check_stop("connecting")
+
+    async def test_stop_waiting_for_first_chunk(self):
+        await self.check_stop("waiting_first_chunk")
+
+    async def test_stop_inspecting_first_sse(self):
+        await self.check_stop("preflighting_sse")
+
+    async def test_stop_partial_stream(self):
+        await self.check_stop("receiving")
+
+    async def test_stop_backoff_leaves_history_and_no_further_retries(self):
+        await self.check_stop("retrying")
+
+    async def test_stop_only_selected_request_even_on_duplicate_click(self):
+        arrived, release = asyncio.Event(), asyncio.Event()
+        count = 0
+
+        async def handle(request):
+            nonlocal count
+            count += 1
+            if count == 2:
+                arrived.set()
+            await release.wait()
+            return httpx.Response(200, content=b"ok")
+
+        client = self.client(handle, asyncio.sleep, attempts=1)
+        tasks = [asyncio.create_task(client.post("/v1/responses", json={"model": str(i)})) for i in range(2)]
+        try:
+            await asyncio.wait_for(arrived.wait(), 3)
+            active = (await client.get("/control/api/requests")).json()["active"]
+            target = next(item for item in active if item["model"] == "0")
+            url = "/control/api/requests/" + target["timeline_key"] + "/stop"
+            headers = {"X-Local-Proxy-Control": "1"}
+            await asyncio.gather(*(client.post(url, headers=headers) for _ in range(2)))
+            self.assertEqual((await asyncio.wait_for(tasks[0], 3)).status_code, 503)
+            self.assertFalse(tasks[1].done())
+            release.set()
+            self.assertEqual((await asyncio.wait_for(tasks[1], 3)).status_code, 200)
+            self.assertEqual(self.store.request_history()["total_count"], 2)
+            self.assertEqual(self.store.request_history(status="stopped")["total_count"], 1)
+            self.assertEqual(self.store.request_history(status="succeeded")["total_count"], 1)
+        finally:
+            release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)

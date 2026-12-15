@@ -5,8 +5,9 @@ import ShareCardDialog from './components/ShareCardDialog.vue'
 import './classic-features.css'
 import RequestTimeline from './components/RequestTimeline.vue'
 import { clock, timing, errorName, modelRoute } from './request-timing.js'
+import { isStopping, stopRequest } from './request-stop.js'
 
-window.requestTiming = { clock, timing, errorName, modelRoute }
+window.requestTiming = { clock, timing, errorName, modelRoute, isStopping, stopRequest }
 
 export function classicUsageState(root = document) {
   const tab = root.querySelector('[data-view="usage"]')
@@ -62,7 +63,9 @@ export function mountClassicFeatures(root = document, events = window) {
         shareOpen.value ? h(ShareCardDialog, { onClose: closeShare }) : null,
         sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView)]) : null,
         selectedRequest.value ? h(RequestTimeline, {
-          item: selectedRequest.value, onClose: () => { selectedRequest.value = null }
+          item: selectedRequest.value,
+          onStopped: () => events.dispatchEvent(new CustomEvent('local-proxy:request-stopped')),
+          onClose: () => { selectedRequest.value = null }
         }) : null
       ]
     }

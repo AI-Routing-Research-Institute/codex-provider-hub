@@ -10,6 +10,7 @@ const LOCAL_PROXY_PLACEHOLDER_KEYS = {
 };
 const CONTROL_BASE = (() => {
   const pathname = window.location?.pathname || "/control/codex/";
+  if (/^\/control\/?$/.test(pathname)) return '/control';
   const match = pathname.match(/^\/control\/(codex|claude)(?:\/|$)/);
   return match ? `/control/${match[1]}` : "/control/codex";
 })();
@@ -1426,6 +1427,7 @@ function requestResultLabel(item) {
   if (item?.succeeded === true) {
     return String(Number(item.status_code || 200));
   }
+  if (item?.error_kind === "manual_stop") return "用户主动结束";
   if (item?.error_kind === "client_disconnected") return "客户端取消";
   if (item?.error_kind === "session_superseded") return "同会话新请求接管";
   if (item?.failure_label) return item.failure_label;
@@ -1690,12 +1692,39 @@ function createRequestProviderCell(item) {
   return cell;
 }
 
+function updateStopButton(button, item) {
+  const stopping = window.requestTiming?.isStopping(item);
+  button.disabled = item.state !== "running" || !item.timeline_key || !window.requestTiming || stopping;
+  button.textContent = stopping ? "结束中" : "结束";
+}
+
+function createStopButton(item) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "request-stop";
+  button.title = item.state === "running" ? "仅结束本次请求，是否重试由客户端决定" : "请求已结束";
+  updateStopButton(button, item);
+  if (item.state === "running") button.addEventListener("click", async () => {
+    try {
+      const pending = window.requestTiming.stopRequest(item);
+      updateStopButton(button, item);
+      await pending;
+      await readRequests({ refresh: true, quiet: true });
+    } catch (error) {
+      updateStopButton(button, item);
+      showToast("结束请求失败", error.message, "error");
+    }
+  });
+  return button;
+}
+
 function updateRequestClock(row, now) {
   const item = row.requestItem;
   if (!item || !window.requestTiming) return;
   const view = window.requestTiming.timing(item, now);
   const duration = row.querySelector(".request-duration");
-  if (view.waiting) row.querySelector(".request-state").lastChild.textContent = view.countdown;
+  if (view.waiting) row.querySelector(".request-stage b").textContent = view.countdown;
+  updateStopButton(row.querySelector(".request-stop"), item);
   duration.firstChild.textContent = view.label;
   duration.lastChild.textContent = view.secondary;
 }
@@ -1718,6 +1747,7 @@ function renderRequests() {
     }
     const state = item.state === "running"
       ? "running"
+      : item.error_kind === "manual_stop" ? "stopped"
       : ["client_disconnected", "session_superseded"].includes(item.error_kind) ? "cancelled"
       : item.succeeded === true ? "succeeded" : "failed";
     const row = document.createElement("div");
@@ -1736,8 +1766,8 @@ function renderRequests() {
     dot.setAttribute("aria-hidden", "true");
     const statusText = document.createElement("span");
     statusText.textContent = state === "running"
-      ? view?.waiting ? view.countdown : view?.phase || "运行中"
-      : state === "succeeded" ? "成功" : state === "cancelled" ? "取消" : "失败";
+      ? view?.status || "运行中"
+      : state === "succeeded" ? "成功" : state === "stopped" ? "手动结束" : state === "cancelled" ? "取消" : "失败";
     status.append(dot, statusText);
 
     const startedAt = document.createElement("time");
@@ -1823,12 +1853,18 @@ function renderRequests() {
     const main = document.createElement("span");
     const hint = document.createElement("small");
     const running = state === "running";
-    main.textContent = running && view
-      ? view.waiting ? window.requestTiming.errorName(item.error_kind) : view.hint
-      : requestResultLabel(item);
-    hint.textContent = running && !view?.waiting
-      ? item.error_kind && view ? "上次 " + window.requestTiming.errorName(item.error_kind) : ""
-      : view?.hint || "";
+    if (running && view) {
+      main.className = "request-stage";
+      const phase = document.createElement("b");
+      phase.textContent = view.stage;
+      const attempt = document.createElement("em");
+      attempt.textContent = view.attempt;
+      main.append(phase, attempt);
+      hint.textContent = view.previous;
+    } else {
+      main.textContent = requestResultLabel(item);
+      hint.textContent = view?.hint || "";
+    }
     result.append(main, hint);
     result.disabled = !item.timeline_key;
     if (item.timeline_key) {
@@ -1842,7 +1878,7 @@ function renderRequests() {
           ? "已由同会话新请求接管"
           : "客户端在响应完成前结束连接"
         : item.error_summary || result.textContent;
-    row.append(status, startedAt, session, route, model, upstreamModel, responseModel, reasoning, duration, token, result);
+    row.append(status, startedAt, session, route, model, upstreamModel, responseModel, reasoning, duration, token, result, createStopButton(item));
     if (item.timeline_key) result.title += " · 点击查看请求详情";
     if (oldRow) oldRow.replaceWith(row);
     if (row !== requestList.children[position]) requestList.insertBefore(row, requestList.children[position] || null);
@@ -4305,6 +4341,7 @@ requestWindow.addEventListener("change", () => {
   persistTimeRange("requests");
   refreshForTimeRange("requests");
 });
+window.addEventListener("local-proxy:request-stopped", () => void readRequests({ refresh: true, quiet: true }));
 for (const control of [requestStatus, requestProvider, requestSource]) {
   control.addEventListener("change", () => void readRequests({ reset: true }));
 }

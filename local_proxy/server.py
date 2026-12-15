@@ -52,6 +52,7 @@ from local_proxy.core import (
     _public_control_status,
     _public_requests,
     request_attempts_response,
+    stop_request_response,
     _public_sessions,
     _query_time_range,
     _resolve_upstream_timeouts,
@@ -594,6 +595,9 @@ def _register_control_routes(
         except (OSError, sqlite3.Error):
             return JSONResponse(status_code=503, content={"detail": "无法读取时段节律"})
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+    async def control_stop_request(key: str, request: Request):
+        return stop_request_response(request, profile.router, key)
 
     async def control_request_attempts(key: str, before: int | None = None):
         return await request_attempts_response(profile.usage_store, profile.router, key, before)
@@ -1290,6 +1294,7 @@ def _register_control_routes(
     app.add_api_route(f"{prefix}/api/usage-history", control_usage_history, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/usage-timeline", control_usage_timeline, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/usage-weekday-hour", control_usage_weekday_hour, methods=["GET"], include_in_schema=False)
+    app.add_api_route(f"{prefix}/api/requests/{{key}}/stop", control_stop_request, methods=["POST"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/requests/{{key}}/attempts", control_request_attempts, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/requests", control_requests, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/request-debug", control_request_debug, methods=["GET"], include_in_schema=False)

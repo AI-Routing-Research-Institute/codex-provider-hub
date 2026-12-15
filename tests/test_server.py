@@ -598,6 +598,37 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
         response = await asyncio.wait_for(request_task, timeout=1)
         self.assertEqual(response.status_code, 200)
 
+    async def test_stop_request_is_local_and_scoped_to_the_selected_service(self) -> None:
+        started = asyncio.Event()
+
+        async def upstream(request):
+            started.set()
+            await asyncio.Event().wait()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.codex_profile.usage_store = UsageStore(Path(tmp) / "usage.sqlite3")
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as relay:
+                self.codex_profile.client_selector = lambda provider: relay
+                task = asyncio.create_task(self.client.post("/v1/responses", json={"model": "test"}))
+                try:
+                    await asyncio.wait_for(started.wait(), 3)
+                    rows = await self.client.get("/control/codex/api/requests")
+                    key = rows.json()["active"][0]["timeline_key"]
+                    url = f"/control/codex/api/requests/{key}/stop"
+                    self.assertEqual((await self.client.post(url)).status_code, 403)
+                    headers = {"X-Local-Proxy-Control": "1"}
+                    other = await self.client.post(url.replace("/codex/", "/claude/"), headers=headers)
+                    self.assertFalse(other.json()["stopping"])
+                    self.assertFalse(task.done())
+                    stopped = await self.client.post(url, headers=headers)
+                    self.assertEqual(stopped.status_code, 202)
+                    self.assertEqual((await asyncio.wait_for(task, 3)).status_code, 503)
+                    rows = await self.client.get("/control/codex/api/requests?status=stopped")
+                    self.assertEqual(rows.json()["items"][0]["error_kind"], "manual_stop")
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
     async def test_request_timeline_uses_the_selected_service_history(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             store = UsageStore(Path(temp_dir) / "codex.sqlite3")
