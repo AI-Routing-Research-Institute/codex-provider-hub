@@ -598,6 +598,58 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
         response = await asyncio.wait_for(request_task, timeout=1)
         self.assertEqual(response.status_code, 200)
 
+    async def test_stop_request_is_local_and_scoped_to_the_selected_service(self) -> None:
+        started = asyncio.Event()
+
+        async def upstream(request):
+            started.set()
+            await asyncio.Event().wait()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.codex_profile.usage_store = UsageStore(Path(tmp) / "usage.sqlite3")
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as relay:
+                self.codex_profile.client_selector = lambda provider: relay
+                task = asyncio.create_task(self.client.post("/v1/responses", json={"model": "test"}))
+                try:
+                    await asyncio.wait_for(started.wait(), 3)
+                    rows = await self.client.get("/control/codex/api/requests")
+                    key = rows.json()["active"][0]["timeline_key"]
+                    url = f"/control/codex/api/requests/{key}/stop"
+                    self.assertEqual((await self.client.post(url)).status_code, 403)
+                    headers = {"X-Local-Proxy-Control": "1"}
+                    other = await self.client.post(url.replace("/codex/", "/claude/"), headers=headers)
+                    self.assertFalse(other.json()["stopping"])
+                    self.assertFalse(task.done())
+                    stopped = await self.client.post(url, headers=headers)
+                    self.assertEqual(stopped.status_code, 202)
+                    self.assertEqual((await asyncio.wait_for(task, 3)).status_code, 503)
+                    rows = await self.client.get("/control/codex/api/requests?status=stopped")
+                    self.assertEqual(rows.json()["items"][0]["error_kind"], "manual_stop")
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+    async def test_request_timeline_uses_the_selected_service_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = UsageStore(Path(temp_dir) / "codex.sqlite3")
+            self.codex_profile.usage_store = store
+            now = time.time()
+            store.record_request(
+                started_at=now - 2, attempt_started_at=now - 1, finished_at=now,
+                provider_id="codex-a", request_id=7, thread_id=None, session_name="test",
+                model="test", status_code=200, successful=True, outcome="succeeded", retry_count=0,
+            )
+            base = "/control/codex/api/requests"
+            rows = await self.client.get(base, params={"status": "first_success"})
+            key = rows.json()["items"][0]["timeline_key"]
+            detail = await self.client.get(f"{base}/{key}/attempts")
+            self.assertEqual(detail.status_code, 200)
+            self.assertEqual(detail.headers["cache-control"], "no-store")
+            self.assertEqual(detail.json()["current"]["attempt_started_at"], round((now - 1) * 1000))
+            self.assertEqual(detail.json()["events"], [])
+            self.assertEqual((await self.client.get(f"{base}/{key}/attempts?before=0")).status_code, 422)
+            self.assertEqual((await self.client.get(f"{base}/invalid/attempts")).status_code, 404)
+
     async def test_request_history_resolves_session_names_in_one_batch(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             store = UsageStore(Path(temp_dir) / "codex.sqlite3")

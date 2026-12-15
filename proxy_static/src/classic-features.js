@@ -3,6 +3,11 @@ import SourcesView from './components/SourcesView.vue'
 import UsageTrendView from './components/UsageTrendView.vue'
 import ShareCardDialog from './components/ShareCardDialog.vue'
 import './classic-features.css'
+import RequestTimeline from './components/RequestTimeline.vue'
+import { clock, timing, errorName, modelRoute } from './request-timing.js'
+import { isStopping, stopRequest } from './request-stop.js'
+
+window.requestTiming = { clock, timing, errorName, modelRoute, isStopping, stopRequest }
 
 export function classicUsageState(root = document) {
   const tab = root.querySelector('[data-view="usage"]')
@@ -19,6 +24,8 @@ export function mountClassicFeatures(root = document, events = window) {
       const active = ref(false)
       const sourcesActive = ref(false)
       const shareOpen = ref(false)
+      const selectedRequest = ref(null)
+      function showRequest(event) { selectedRequest.value = event.detail }
       let returnFocus = null
       function closeShare() {
         shareOpen.value = false
@@ -38,6 +45,7 @@ export function mountClassicFeatures(root = document, events = window) {
       }
       onMounted(() => {
         syncView()
+        events.addEventListener('local-proxy:request-details', showRequest)
         events.addEventListener('local-proxy:classic-view-change', syncView)
         shareButton.addEventListener('click', openShare)
         shareButton.disabled = false
@@ -46,13 +54,19 @@ export function mountClassicFeatures(root = document, events = window) {
       })
       onBeforeUnmount(() => {
         events.removeEventListener('local-proxy:classic-view-change', syncView)
+        events.removeEventListener('local-proxy:request-details', showRequest)
         shareButton.removeEventListener('click', openShare)
         shareButton.disabled = true
       })
       return () => [
         active.value ? h(Teleport, { to: '#classic-usage-view' }, [h(UsageTrendView)]) : null,
         shareOpen.value ? h(ShareCardDialog, { onClose: closeShare }) : null,
-        sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView)]) : null
+        sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView)]) : null,
+        selectedRequest.value ? h(RequestTimeline, {
+          item: selectedRequest.value,
+          onStopped: () => events.dispatchEvent(new CustomEvent('local-proxy:request-stopped')),
+          onClose: () => { selectedRequest.value = null }
+        }) : null
       ]
     }
   })

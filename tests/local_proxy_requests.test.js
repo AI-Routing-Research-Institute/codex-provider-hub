@@ -44,12 +44,13 @@ test("labels request reasoning effort", () => {
   assert.equal(context.api.requestReasoningEffortLabel("custom"), "custom");
 });
 
-test("uses eleven aligned request columns including response model audit", () => {
+test("uses twelve aligned request columns including response model audit and stop action", () => {
   assert.match(htmlSource, />模型<\/span><span>映射模型<\/span><span>上游响应模型<\/span>/);
   assert.match(htmlSource, /request-column-reasoning">推理强度/);
   assert.match(source, /upstreamModel\.textContent = item\.upstream_model \|\| "—"/);
   assert.match(source, /responseModel\.className = `request-response-model\$\{item\.upstream_model_mismatch === true/);
-  assert.match(source, /row\.append\(status, startedAt, session, route, model, upstreamModel, responseModel, reasoning, duration, token, result\)/);
+  assert.match(source, /row\.append\(status, startedAt, session, route, model, upstreamModel, responseModel, reasoning, duration, token, result, createStopButton\(item\)\)/);
+  assert.match(htmlSource, /request-column-stop">操作/);
   assert.match(stylesSource, /--request-columns:[^;]+;/);
   assert.match(stylesSource, /\.request-upstream-model\.mapped \{ color: var\(--teal\); font-weight: 700; \}/);
   assert.match(stylesSource, /\.request-response-model\.mismatch \{ color: var\(--amber\); font-weight: 700; \}/);

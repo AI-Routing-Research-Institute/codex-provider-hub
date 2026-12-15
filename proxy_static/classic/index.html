@@ -179,14 +179,14 @@
             <label><span class="visually-hidden">时间范围</span><select id="request-window"><option value="1h">近 1 小时</option><option value="6h">近 6 小时</option><option value="24h" selected>近 24 小时</option><option value="7d">近 7 天</option><option value="custom">自定义时间…</option></select></label>
             <button class="time-range-edit" type="button" data-time-range-edit="requests" title="设置自定义请求时间" aria-label="设置自定义请求时间" aria-controls="time-range-popover">▦</button>
           </div>
-          <label><span class="visually-hidden">请求状态</span><select id="request-status"><option value="all">全部状态</option><option value="running">运行中</option><option value="succeeded">成功</option><option value="failed">失败</option></select></label>
+          <label><span class="visually-hidden">请求状态</span><select id="request-status"><option value="all">全部状态</option><option value="running">运行中</option><option value="succeeded">成功</option><option value="first_success">一次成功</option><option value="recovered">重试后成功</option><option value="retried">发生过重试</option><option value="retrying">正在重试</option><option value="slow">累计超过 60 秒</option><option value="failed">最终失败</option><option value="cancelled">已取消</option><option value="stopped">手动结束</option></select></label>
           <label><span class="visually-hidden">供应商</span><select id="request-provider"><option value="">全部供应商</option></select></label>
           <label><span class="visually-hidden">调用来源 Key</span><select id="request-source" title="按调用来源 Key 筛选"><option value="">全部调用来源</option><option value="__none__">未标记来源</option></select></label>
           <label class="request-search"><span class="search-icon" aria-hidden="true">⌕</span><input id="request-query" type="search" placeholder="搜索会话、模型或错误" autocomplete="off"></label>
         </div>
         <div class="request-table-shell">
-          <div class="request-table-header" aria-hidden="true"><span class="request-column-status">状态</span><span class="request-column-time">开始时间</span><span>会话</span><span>供应商</span><span>模型</span><span>映射模型</span><span>上游响应模型</span><span class="request-column-reasoning">推理强度</span><span class="request-column-duration">耗时</span><span class="request-column-token">Token</span><span class="request-column-result">结果</span></div>
-          <div id="request-list" class="request-list" aria-live="polite"></div>
+          <div class="request-table-header" aria-hidden="true"><span class="request-column-status">状态</span><span class="request-column-time">开始 / 结束</span><span>会话</span><span>供应商</span><span>模型</span><span>映射模型</span><span>上游响应模型</span><span class="request-column-reasoning">推理强度</span><span class="request-column-duration">本次 / 累计</span><span class="request-column-token">Token</span><span class="request-column-result">阶段与结果</span><span class="request-column-stop">操作</span></div>
+          <div id="request-list" class="request-list"></div>
           <div id="requests-empty" class="requests-empty" hidden>当前筛选范围内没有请求记录</div>
         </div>
       </section>
