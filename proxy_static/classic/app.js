@@ -1371,6 +1371,7 @@ async function readRuntimeSettings({ quiet = false } = {}) {
 }
 
 function requestRecordKey(item) {
+  if (item.timeline_key) return item.timeline_key;
   return [
     item?.started_at,
     item?.finished_at,
@@ -1683,24 +1684,50 @@ function createRequestProviderCell(item) {
   cell.className = "request-provider-cell";
   const actual = document.createElement("span");
   actual.className = "request-provider-actual";
-  actual.textContent = requestActualProviderLabel(item);
-  actual.title = actual.textContent;
+  actual.textContent = item.provider_name || item.provider_id || "未知供应商";
+  actual.title = requestActualProviderLabel(item);
   cell.append(actual);
   return cell;
+}
+
+function updateRequestClock(row, now) {
+  const item = row.requestItem;
+  if (!item || !window.requestTiming) return;
+  const view = window.requestTiming.timing(item, now);
+  const duration = row.querySelector(".request-duration");
+  if (view.waiting) row.querySelector(".request-state").lastChild.textContent = view.countdown;
+  duration.firstChild.textContent = view.label;
+  duration.lastChild.textContent = view.secondary;
 }
 
 function renderRequests() {
   if (!requestList) return;
   const previousScrollTop = requestTableShell?.scrollTop || 0;
   const combined = [...requestActiveItems, ...requestHistoryItems];
-  requestList.replaceChildren();
+  const previous = new Map(Array.from(requestList.children, row => [row.dataset.key, row]));
+  let position = 0;
   for (const item of combined) {
+    const key = requestRecordKey(item);
+    const oldRow = previous.get(key);
+    const signature = JSON.stringify([!!window.requestTiming, item]);
+    previous.delete(key);
+    if (oldRow && oldRow.requestSignature === signature) {
+      if (requestList.children[position] !== oldRow) requestList.insertBefore(oldRow, requestList.children[position] || null);
+      position++;
+      continue;
+    }
     const state = item.state === "running"
       ? "running"
       : ["client_disconnected", "session_superseded"].includes(item.error_kind) ? "cancelled"
       : item.succeeded === true ? "succeeded" : "failed";
     const row = document.createElement("div");
     row.className = `request-row ${state}`;
+    row.dataset.key = key;
+    row.requestItem = item;
+    row.requestSignature = signature;
+    const view = window.requestTiming?.timing(item, Date.now());
+    if (view?.waiting) row.classList.add("waiting");
+    if (item.retry_count > 0) row.classList.add("retried");
 
     const status = document.createElement("span");
     status.className = "request-state";
@@ -1709,7 +1736,7 @@ function renderRequests() {
     dot.setAttribute("aria-hidden", "true");
     const statusText = document.createElement("span");
     statusText.textContent = state === "running"
-      ? "运行中"
+      ? view?.waiting ? view.countdown : view?.phase || "运行中"
       : state === "succeeded" ? "成功" : state === "cancelled" ? "取消" : "失败";
     status.append(dot, statusText);
 
@@ -1717,6 +1744,12 @@ function renderRequests() {
     startedAt.className = "request-time";
     startedAt.dateTime = new Date(Number(item.started_at)).toISOString();
     startedAt.textContent = formatRetryTime(item.started_at);
+    if (item.finished_at && item.duration_ms != null) {
+      const end = document.createElement("small");
+      end.textContent = window.requestTiming?.clock(item.finished_at) || formatRetryTime(item.finished_at);
+      startedAt.append(end);
+      startedAt.title = formatRetryTime(item.started_at) + " → " + formatRetryTime(item.finished_at);
+    }
 
     const session = document.createElement("span");
     session.className = "request-session-cell";
@@ -1737,7 +1770,9 @@ function renderRequests() {
     const model = document.createElement("span");
     model.className = "request-model";
     model.textContent = item.model || "unknown";
-    model.title = model.textContent;
+    model.dataset.route = window.requestTiming?.modelRoute(item) || "";
+    model.classList.toggle("mismatch", item.upstream_model_mismatch === true);
+    model.title = [model.textContent, item.upstream_model, item.upstream_response_model].filter(Boolean).join(" → ");
 
     const upstreamModel = document.createElement("span");
     upstreamModel.className = `request-upstream-model${item.upstream_model ? " mapped" : ""}`;
@@ -1769,9 +1804,11 @@ function renderRequests() {
 
     const duration = document.createElement("span");
     duration.className = "request-duration";
-    duration.textContent = state === "running"
-      ? formatRequestDuration(Date.now() - Number(item.started_at))
-      : item.duration_ms == null ? "—" : formatRequestDuration(item.duration_ms);
+    const total = document.createElement("small");
+    total.textContent = view?.secondary || "";
+    const fallback = state === "running" ? Date.now() - Number(item.started_at) : item.duration_ms;
+    duration.append(document.createTextNode(view?.label ?? (fallback == null ? "—" : formatRequestDuration(fallback))), total);
+    if (view?.label === "—" && view.secondary) duration.title = "历史记录未保存本次耗时";
 
     const token = document.createElement("span");
     token.className = "request-token";
@@ -1780,19 +1817,38 @@ function renderRequests() {
       : formatTokenCount(item.total_tokens);
     token.title = item.usage_source === "estimated" ? "估算 Token" : "Token";
 
-    const result = document.createElement("span");
+    const result = document.createElement("button");
+    result.type = "button";
     result.className = "request-result";
-    result.textContent = requestResultLabel(item);
+    const main = document.createElement("span");
+    const hint = document.createElement("small");
+    const running = state === "running";
+    main.textContent = running && view
+      ? view.waiting ? window.requestTiming.errorName(item.error_kind) : view.hint
+      : requestResultLabel(item);
+    hint.textContent = running && !view?.waiting
+      ? item.error_kind && view ? "上次 " + window.requestTiming.errorName(item.error_kind) : ""
+      : view?.hint || "";
+    result.append(main, hint);
+    result.disabled = !item.timeline_key;
+    if (item.timeline_key) {
+      result.setAttribute("aria-haspopup", "dialog");
+      result.addEventListener("click", () => window.dispatchEvent(new CustomEvent("local-proxy:request-details", { detail: item })));
+    }
     result.title = state === "succeeded"
-      ? `HTTP ${Number(item.status_code || 200)}`
+      ? [`HTTP ${Number(item.status_code || 200)}`, view?.hint].filter(Boolean).join(" · ")
       : state === "cancelled"
         ? item.error_kind === "session_superseded"
           ? "已由同会话新请求接管"
           : "客户端在响应完成前结束连接"
         : item.error_summary || result.textContent;
     row.append(status, startedAt, session, route, model, upstreamModel, responseModel, reasoning, duration, token, result);
-    requestList.append(row);
+    if (item.timeline_key) result.title += " · 点击查看请求详情";
+    if (oldRow) oldRow.replaceWith(row);
+    if (row !== requestList.children[position]) requestList.insertBefore(row, requestList.children[position] || null);
+    position++;
   }
+  for (const row of previous.values()) row.remove();
   if (requestTableShell) requestTableShell.scrollTop = previousScrollTop;
   requestsEmpty.hidden = combined.length > 0;
   requestsEmpty.textContent = requestError
@@ -1837,14 +1893,14 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
     if (!response.ok) throw new Error(await responseDetail(response, `HTTP ${response.status}`));
     const payload = await response.json();
     if (sequence !== requestSequence) return;
-    requestActiveItems = Array.isArray(payload.active) ? payload.active : [];
+    if (!loadMore) requestActiveItems = Array.isArray(payload.active) ? payload.active : [];
     const incoming = Array.isArray(payload.items) ? payload.items : [];
     if (loadMore) {
       const seen = new Set(requestHistoryItems.map(requestRecordKey));
       requestHistoryItems.push(...incoming.filter((item) => !seen.has(requestRecordKey(item))));
       requestNextCursor = payload.next_cursor || null;
       requestLoadedMore = true;
-    } else if (refresh && requestHistoryItems.length > 0) {
+    } else if (refresh && requestLoadedMore && payload.next_cursor) {
       const merged = [...incoming, ...requestHistoryItems];
       const seen = new Set();
       requestHistoryItems = merged.filter((item) => {
@@ -1853,8 +1909,9 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
         seen.add(key);
         return true;
       }).sort((left, right) => Number(right.finished_at) - Number(left.finished_at));
-      if (!requestLoadedMore) requestNextCursor = payload.next_cursor || null;
+      requestHistoryItems.length = Math.min(requestHistoryItems.length, Math.max(0, payload.total_count - requestActiveItems.length));
     } else {
+      requestLoadedMore = false;
       requestHistoryItems = incoming;
       requestNextCursor = payload.next_cursor || null;
     }
@@ -4428,6 +4485,11 @@ async function initialize() {
   readStatus({ force: true });
   readRuntimeSettings({ quiet: true });
   loadUpdateStatus();
+  window.setInterval(() => {
+    if (document.hidden || !requestActiveItems.length || document.querySelector("#requests-view").hidden) return;
+    const now = Date.now();
+    requestList.querySelectorAll(".request-row.running").forEach(row => updateRequestClock(row, now));
+  }, 1000);
   pollTimer = window.setInterval(() => readStatus({ quiet: true }), 1000);
   healthPollTimer = window.setInterval(
     () => readHealthStatus({ quiet: true }),

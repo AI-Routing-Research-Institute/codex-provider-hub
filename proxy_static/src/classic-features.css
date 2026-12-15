@@ -1,3 +1,4 @@
+@import "./request-timeline.css";
 @import "./client-sources.css";
 /* Keep the classic shell intact: shared Vue views receive only local styles. */
 .classic-feature-surface {

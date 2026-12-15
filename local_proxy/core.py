@@ -68,6 +68,9 @@ INPUT_ITEM_ID_COMPATIBILITY_TTL_SECONDS = 24 * 3600
 INPUT_ITEM_ID_COMPATIBILITY_MAX_ENTRIES = 4096
 MAX_INPUT_ITEM_ID_REPAIRS_PER_REQUEST = 8
 HTML_ERROR_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+HISTORY_FILTERS = {
+    "all", "succeeded", "failed", "first_success", "recovered", "retried", "cancelled", "slow",
+}
 RECOVERY_HISTORY_HOURS = 24
 RECOVERY_HISTORY_API_LIMIT = 500
 RECOVERY_HISTORY_CLEANUP_INTERVAL_SECONDS = 3600
@@ -618,6 +621,58 @@ class TokenUsage:
     estimate_method: str | None = None
 
 
+def _ensure_recovery_schema(connection: sqlite3.Connection) -> None:
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS recovery_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            recorded_at REAL NOT NULL,
+            request_started_at REAL,
+            request_id INTEGER NOT NULL,
+            provider_id TEXT NOT NULL,
+            attempt INTEGER NOT NULL,
+            max_attempts INTEGER NOT NULL,
+            delay_seconds REAL,
+            kind TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            outcome TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS recovery_events_recorded_at
+            ON recovery_events(recorded_at);
+        CREATE INDEX IF NOT EXISTS recovery_events_provider_time
+            ON recovery_events(provider_id, recorded_at);
+        """
+    )
+    columns = {
+        str(row[1])
+        for row in connection.execute("PRAGMA table_info(recovery_events)")
+    }
+    if "request_started_at" not in columns:
+        connection.execute(
+            "ALTER TABLE recovery_events ADD COLUMN request_started_at REAL"
+        )
+    if "attempt_started_at" not in columns:
+        connection.execute("ALTER TABLE recovery_events ADD COLUMN attempt_started_at REAL")
+    if "response_status" not in columns:
+        connection.execute("ALTER TABLE recovery_events ADD COLUMN response_status INTEGER")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS recovery_request_events "
+        "ON recovery_events(request_started_at, request_id, id)"
+    )
+
+
+def _milliseconds(timestamp: float | None) -> int | None:
+    return None if timestamp is None else round(timestamp * 1000)
+
+
+def _timeline_key(started: float, request_id: int | None, row_id: int = 0) -> str:
+    # Keep the exact SQLite REAL for correlation. Millisecond timestamps collide.
+    if request_id is None:
+        return f"history-{row_id}"
+    return f"{float(started).hex()}@{request_id}"
+
+
 class UsageStore:
     """Persist aggregate-safe request usage without request or response content."""
 
@@ -745,6 +800,7 @@ class UsageStore:
             }
             if "succeeded" not in columns:
                 connection.execute("ALTER TABLE request_usage ADD COLUMN succeeded INTEGER")
+            _ensure_recovery_schema(connection)
             history_columns = {
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(request_history)")
@@ -765,6 +821,14 @@ class UsageStore:
                 connection.execute(
                     "ALTER TABLE request_history ADD COLUMN last_activity_at REAL"
                 )
+            if "origin_request_id" not in history_columns:
+                connection.execute("ALTER TABLE request_history ADD COLUMN origin_request_id INTEGER")
+            if "attempt_started_at" not in history_columns:
+                connection.execute("ALTER TABLE request_history ADD COLUMN attempt_started_at REAL")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS request_history_origin "
+                "ON request_history(started_at, origin_request_id)"
+            )
             inflight_columns = {
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(inflight_requests)")
@@ -881,7 +945,7 @@ class UsageStore:
         connection.execute(
             """
             INSERT INTO request_history (
-                started_at, finished_at, last_activity_at, provider_id, thread_id, session_key,
+                origin_request_id, started_at, finished_at, last_activity_at, provider_id, thread_id, session_key,
                 session_name, model, upstream_model, upstream_response_model,
                 upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode,
                 status_code, succeeded,
@@ -892,7 +956,7 @@ class UsageStore:
                 request_kind, agent_name, agent_nickname, session_context_json
             )
             SELECT
-                started_at, ?, MIN(MAX(updated_at, started_at), ?), provider_id,
+                request_id, started_at, ?, MIN(MAX(updated_at, started_at), ?), provider_id,
                 thread_id, session_key,
                 session_name, model, upstream_model, upstream_response_model,
                 upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode, NULL, 0,
@@ -1073,6 +1137,7 @@ class UsageStore:
         self,
         *,
         request_id: int | None = None,
+        attempt_started_at: float | None = None,
         started_at: float,
         provider_id: str,
         thread_id: str | None,
@@ -1127,6 +1192,8 @@ class UsageStore:
         )
         token_usage = usage or TokenUsage(0, 0, 0, source="none")
         values = (
+            request_id,
+            attempt_started_at,
             started,
             completed_at,
             activity,
@@ -1162,7 +1229,7 @@ class UsageStore:
             connection.execute(
                 """
                 INSERT INTO request_history (
-                    started_at, finished_at, last_activity_at, provider_id,
+                    origin_request_id, attempt_started_at, started_at, finished_at, last_activity_at, provider_id,
                     thread_id, session_key,
                     session_name, model, upstream_model, upstream_response_model,
                     upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode,
@@ -1172,7 +1239,7 @@ class UsageStore:
                     reasoning_tokens, usage_source, estimate_method,
                     parent_thread_id, root_thread_id, root_session_name, session_kind,
                     request_kind, agent_name, agent_nickname, session_context_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -1272,7 +1339,7 @@ class UsageStore:
         if normalized_window not in REQUEST_HISTORY_WINDOWS:
             raise ValueError("请求记录时间范围无效")
         normalized_status = status.strip().lower()
-        if normalized_status not in {"all", "succeeded", "failed"}:
+        if normalized_status not in HISTORY_FILTERS:
             raise ValueError("请求记录状态无效")
         timestamp = time.time() if now is None else float(now)
         self._refresh_session_attributions()
@@ -1299,7 +1366,17 @@ class UsageStore:
         if normalized_status == "succeeded":
             clauses.append("succeeded = 1")
         elif normalized_status == "failed":
-            clauses.append("succeeded = 0")
+            clauses.append("succeeded = 0 AND COALESCE(error_kind, '') NOT IN ('client_disconnected','session_superseded')")
+        elif normalized_status == "cancelled":
+            clauses.append("error_kind IN ('client_disconnected','session_superseded')")
+        elif normalized_status == "first_success":
+            clauses.append("succeeded = 1 AND retry_count = 0 AND cursor_id % 2 = 0")
+        elif normalized_status == "recovered":
+            clauses.append("succeeded = 1 AND retry_count > 0")
+        elif normalized_status == "retried":
+            clauses.append("retry_count > 0")
+        elif normalized_status == "slow":
+            clauses.append("duration_ms > 60000")
         if provider_id:
             clauses.append("provider_id = ?")
             params.append(str(provider_id))
@@ -1331,6 +1408,19 @@ class UsageStore:
             escaped = normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             pattern = f"%{escaped}%"
             params.extend((pattern,) * 13)
+            clauses[-1] = (
+                f"({clauses[-1]} OR error_kind LIKE ? ESCAPE '\\' OR CAST(status_code AS TEXT) = ? "
+                "OR (cursor_id % 2 = 0 AND EXISTS ("
+                "SELECT 1 FROM recovery_events e WHERE e.request_started_at = items.started_at "
+                "AND (e.request_id = items.origin_request_id OR (items.origin_request_id IS NULL "
+                "AND (SELECT COUNT(*) FROM request_history h WHERE h.started_at = items.started_at) = 1 "
+                "AND NOT EXISTS (SELECT 1 FROM recovery_events x WHERE x.request_started_at = items.started_at "
+                "AND x.request_id != e.request_id))) AND e.recorded_at >= ? "
+                "AND (e.summary LIKE ? ESCAPE '\\' OR e.kind LIKE ? ESCAPE '\\' "
+                "OR CAST(e.response_status AS TEXT) = ?))))"
+            )
+            params.extend((pattern, normalized_query, timestamp - REQUEST_HISTORY_HOURS * 3600,
+                           pattern, pattern, normalized_query))
             if self.session_search_resolver is not None:
                 try:
                     matched = tuple(thread for thread in self.session_search_resolver(normalized_query)
@@ -1357,6 +1447,7 @@ class UsageStore:
         common_table = """
             WITH items AS (
                 SELECT finished_at AS sort_at, id * 2 AS cursor_id,
+                       origin_request_id, attempt_started_at,
                        started_at, finished_at, last_activity_at, provider_id, thread_id,
                        session_key, session_name, model, upstream_model,
                        upstream_response_model, upstream_model_mismatch,
@@ -1370,6 +1461,7 @@ class UsageStore:
                 FROM request_history
                 UNION ALL
                 SELECT recorded_at AS sort_at, id * 2 + 1 AS cursor_id,
+                       NULL AS origin_request_id, NULL AS attempt_started_at,
                        recorded_at AS started_at, recorded_at AS finished_at,
                        NULL AS last_activity_at,
                        provider_id, NULL AS thread_id, NULL AS session_key,
@@ -1431,6 +1523,12 @@ class UsageStore:
             "total_count": total_count,
             "items": [
                 {
+                    "timeline_key": (
+                        None if row["cursor_id"] % 2 else _timeline_key(
+                            row["started_at"], row["origin_request_id"], row["cursor_id"] // 2
+                        )
+                    ),
+                    "attempt_started_at": _milliseconds(row["attempt_started_at"]),
                     "started_at": round(float(row["started_at"]) * 1000),
                     "finished_at": round(float(row["finished_at"]) * 1000),
                     "last_activity_at": (
@@ -1480,6 +1578,95 @@ class UsageStore:
                 if last_row is None
                 else f"{float(last_row['sort_at']).hex()}@{int(last_row['cursor_id'])}"
             ),
+        }
+
+    def matches_retry(self, detail: ActiveRequest, query: str) -> bool:
+        with closing(self._connect()) as db:
+            return db.execute(
+                "SELECT 1 FROM recovery_events WHERE request_started_at=? AND request_id=? "
+                "AND recorded_at>=? AND (instr(lower(kind || ' ' || summary), ?) OR response_status=?) LIMIT 1",
+                (detail.started_wall_at, detail.request_id, time.time() - REQUEST_HISTORY_HOURS * 3600,
+                 query, query),
+            ).fetchone() is not None
+
+    def request_timeline(
+        self, key: str, router: ProviderRouter, before: int | None = None,
+    ) -> dict[str, Any] | None:
+        cutoff = time.time() - REQUEST_HISTORY_HOURS * 3600
+        status = router.status()
+        active = next((r for r in status.active_request_details
+                       if _timeline_key(r.started_wall_at, r.request_id) == key), None)
+        providers = {p.provider_id: p.name for p in router.providers()}
+        with closing(self._connect()) as db:
+            db.row_factory = sqlite3.Row
+            if active:
+                started, request_id = active.started_wall_at, active.request_id
+                current = _live_timing(active, status.retrying_by_request.get(request_id))
+                current.update(provider_id=active.provider_id, started_at=_milliseconds(started))
+            else:
+                if re.fullmatch(r"history-[0-9]{1,18}", key):
+                    where, values = "id=? AND origin_request_id IS NULL", (int(key[8:]),)
+                elif re.fullmatch(r"0x[01]\.[0-9a-f]{1,13}p[+-][0-9]{1,3}@[0-9]{1,18}", key):
+                    clock, number = key.split("@")
+                    where = "started_at=? AND origin_request_id=?"
+                    values = (float.fromhex(clock), int(number))
+                else:
+                    return None
+                row = db.execute(
+                    "SELECT started_at, finished_at, provider_id, origin_request_id, attempt_started_at, "
+                    "status_code, succeeded, outcome, duration_ms, retry_count, error_kind, error_summary "
+                    f"FROM request_history WHERE {where} AND finished_at>=?", (*values, cutoff)
+                ).fetchone()
+                if not row:
+                    return None
+                started, request_id = row["started_at"], row["origin_request_id"]
+                current = dict(row)
+                current.pop("origin_request_id")
+                current["succeeded"] = bool(row["succeeded"])
+                current["state"] = "succeeded" if row["succeeded"] else "failed"
+                for name in ("started_at", "finished_at", "attempt_started_at"):
+                    current[name] = _milliseconds(row[name])
+                if request_id is None:
+                    # Legacy history has no request sequence. Never guess on a collision.
+                    unique = db.execute(
+                        "SELECT COUNT(*)=1 FROM request_history WHERE started_at=?", (started,)
+                    ).fetchone()[0]
+                    ids = db.execute(
+                        "SELECT DISTINCT request_id FROM recovery_events WHERE request_started_at=? LIMIT 2",
+                        (started,),
+                    ).fetchall()
+                    if unique and len(ids) == 1:
+                        request_id = ids[0][0]
+            current["provider_name"] = providers.get(current["provider_id"], current["provider_id"])
+            criteria = "request_started_at=? AND request_id=? AND recorded_at>=?"
+            params = (started, request_id, cutoff)
+            totals = db.execute(
+                "SELECT kind, COUNT(*) AS n, "
+                "SUM(CASE WHEN kind != 'request_item_id_repair' THEN delay_seconds END) AS delay "
+                "FROM recovery_events "
+                f"WHERE {criteria} GROUP BY kind ORDER BY n DESC", params,
+            ).fetchall()
+            page_size = 50 if before else 5
+            rows = db.execute(
+                "SELECT id, recorded_at, attempt_started_at, provider_id, attempt, kind, summary, "
+                f"delay_seconds, response_status, outcome FROM recovery_events WHERE {criteria} "
+                + ("AND id<? " if before else "") + "ORDER BY id DESC LIMIT ?",
+                (*params, *((before,) if before else ()), page_size + 1),
+            ).fetchall()
+        events = []
+        for row in rows[:page_size]:
+            event = dict(row)
+            event["summary"] = _sanitize_retry_summary(row["summary"])
+            event["provider_name"] = providers.get(row["provider_id"], row["provider_id"])
+            event["recorded_at"] = _milliseconds(row["recorded_at"])
+            event["attempt_started_at"] = _milliseconds(row["attempt_started_at"])
+            events.append(event)
+        return {
+            "current": current,
+            "events": events,
+            "counts": {row["kind"]: row["n"] for row in totals},
+            "planned_delay_ms": round(sum(row["delay"] or 0 for row in totals) * 1000),
+            "before": events[-1]["id"] if len(rows) > page_size else None,
         }
 
     def _request_history_cleanup_due(self, now: float) -> bool:
@@ -1948,36 +2135,7 @@ class RecoveryHistoryStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock, closing(self._connect()) as connection, connection:
             connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS recovery_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    recorded_at REAL NOT NULL,
-                    request_started_at REAL,
-                    request_id INTEGER NOT NULL,
-                    provider_id TEXT NOT NULL,
-                    attempt INTEGER NOT NULL,
-                    max_attempts INTEGER NOT NULL,
-                    delay_seconds REAL,
-                    kind TEXT NOT NULL,
-                    summary TEXT NOT NULL,
-                    stage TEXT NOT NULL,
-                    outcome TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS recovery_events_recorded_at
-                    ON recovery_events(recorded_at);
-                CREATE INDEX IF NOT EXISTS recovery_events_provider_time
-                    ON recovery_events(provider_id, recorded_at);
-                """
-            )
-            columns = {
-                str(row[1])
-                for row in connection.execute("PRAGMA table_info(recovery_events)")
-            }
-            if "request_started_at" not in columns:
-                connection.execute(
-                    "ALTER TABLE recovery_events ADD COLUMN request_started_at REAL"
-                )
+            _ensure_recovery_schema(connection)
             self._delete_expired(connection, time.time())
 
     def record(
@@ -1994,6 +2152,8 @@ class RecoveryHistoryStore:
         outcome: str,
         recorded_at: float | None = None,
         request_started_at: float | None = None,
+        attempt_started_at: float | None = None,
+        response_status: int | None = None,
     ) -> None:
         timestamp = time.time() if recorded_at is None else float(recorded_at)
         values = (
@@ -2008,14 +2168,17 @@ class RecoveryHistoryStore:
             _sanitize_retry_summary(summary),
             str(stage),
             str(outcome),
+            attempt_started_at,
+            response_status,
         )
         with self._lock, closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 INSERT INTO recovery_events (
                     recorded_at, request_started_at, request_id, provider_id,
-                    attempt, max_attempts, delay_seconds, kind, summary, stage, outcome
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    attempt, max_attempts, delay_seconds, kind, summary, stage, outcome,
+                    attempt_started_at, response_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -2241,10 +2404,11 @@ class RecoveryHistoryStore:
             self._delete_expired(connection, now)
 
     def _delete_expired(self, connection: sqlite3.Connection, now: float) -> None:
-        cutoff = now - RECOVERY_HISTORY_HOURS * 3600
+        # Uncorrelated legacy errors only belong to the 24-hour recovery panel.
         connection.execute(
-            "DELETE FROM recovery_events WHERE recorded_at < ?",
-            (cutoff,),
+            "DELETE FROM recovery_events WHERE recorded_at < ? "
+            "OR (request_started_at IS NULL AND recorded_at < ?)",
+            (now - REQUEST_HISTORY_HOURS * 3600, now - RECOVERY_HISTORY_HOURS * 3600),
         )
         self._last_cleanup_at = now
 
@@ -2789,6 +2953,7 @@ class RouteSnapshot:
     started_at: float
     started_wall_at: float
     session_provider_id: str | None = None
+    attempt_started_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -2805,6 +2970,8 @@ class ActiveRequest:
     request_body_bytes: int = 0
     phase: str = "requesting"
     last_activity_wall_at: float | None = None
+    attempt_started_at: float | None = None
+    retry_at: float | None = None
 
 
 @dataclass
@@ -3321,6 +3488,8 @@ class ProviderRouter:
                 detail,
                 phase=str(phase or "requesting")[:40],
                 last_activity_wall_at=time.time() if activity else detail.last_activity_wall_at,
+                attempt_started_at=snapshot.attempt_started_at,
+                retry_at=None,
             )
 
     def session_provider_override(self, thread_id: str | None) -> str | None:
@@ -3374,13 +3543,7 @@ class ProviderRouter:
 
             if provider.provider_id == snapshot.provider.provider_id:
                 return (
-                    RouteSnapshot(
-                        request_id=snapshot.request_id,
-                        provider=provider,
-                        started_at=snapshot.started_at,
-                        started_wall_at=snapshot.started_wall_at,
-                        session_provider_id=override_id,
-                    ),
+                    replace(snapshot, provider=provider, session_provider_id=override_id),
                     False,
                 )
 
@@ -3409,13 +3572,7 @@ class ProviderRouter:
                 )
 
             return (
-                RouteSnapshot(
-                    request_id=snapshot.request_id,
-                    provider=provider,
-                    started_at=snapshot.started_at,
-                    started_wall_at=snapshot.started_wall_at,
-                    session_provider_id=override_id,
-                ),
+                replace(snapshot, provider=provider, session_provider_id=override_id),
                 True,
             )
 
@@ -3465,7 +3622,10 @@ class ProviderRouter:
             )
             detail = self._active_request_details.get(snapshot.request_id)
             if detail is not None:
-                self._active_request_details[snapshot.request_id] = replace(detail, phase="retrying")
+                self._active_request_details[snapshot.request_id] = replace(
+                    detail, phase="retrying", attempt_started_at=None,
+                    retry_at=time.time() + delay_seconds,
+                )
             self._recent_retry_errors.appendleft(
                 RetryErrorRecord(
                     request_id=snapshot.request_id,
@@ -3802,6 +3962,9 @@ def create_proxy_app(
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    if usage_store is not None and recovery_history_store is None:
+        recovery_history_store = RecoveryHistoryStore(usage_store.path)
+
     def public_status(
         window: str = "today",
         start_at: float | None = None,
@@ -3988,6 +4151,10 @@ def create_proxy_app(
         except (OSError, sqlite3.Error):
             return JSONResponse(status_code=503, content={"detail": "无法读取时段节律"})
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+    @app.get("/control/api/requests/{key}/attempts", include_in_schema=False)
+    async def control_request_attempts(key: str, before: int | None = None):
+        return await request_attempts_response(usage_store, router, key, before)
 
     @app.get("/control/api/requests", include_in_schema=False)
     async def control_requests(request: Request):
@@ -4547,6 +4714,38 @@ def _public_control_status(
     }
 
 
+async def request_attempts_response(
+    usage_store: UsageStore | None, router: ProviderRouter, key: str, before: int | None,
+) -> JSONResponse:
+    if usage_store is None:
+        return JSONResponse(status_code=503, content={"detail": "请求记录功能不可用"})
+    if before is not None and not 0 < before < 2**63:
+        return JSONResponse(status_code=422, content={"detail": "无效的时间线游标"})
+    try:
+        payload = await asyncio.to_thread(usage_store.request_timeline, key, router, before)
+    except (OSError, sqlite3.Error):
+        return JSONResponse(status_code=503, content={"detail": "无法读取请求详情"})
+    if payload is None:
+        return JSONResponse(status_code=404, content={"detail": "请求记录暂不可用或已过期"})
+    return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+
+def _live_timing(detail: ActiveRequest, retry: RetryProgress | None) -> dict[str, Any]:
+    waiting = detail.phase == "retrying"
+    return {
+        "state": "running",
+        "timeline_key": _timeline_key(detail.started_wall_at, detail.request_id),
+        "phase": detail.phase,
+        "last_activity_at": _milliseconds(detail.last_activity_wall_at),
+        "attempt_started_at": _milliseconds(detail.attempt_started_at),
+        "retry_at": _milliseconds(detail.retry_at),
+        "outcome": "retrying" if waiting else "receiving",
+        "retry_count": max(0, retry.attempt - 1) if retry else 0,
+        "error_kind": retry.kind if retry else None,
+        "error_summary": retry.summary if retry else None,
+    }
+
+
 def _public_requests(
     router: ProviderRouter,
     usage_store: UsageStore,
@@ -4562,7 +4761,7 @@ def _public_requests(
     session_name_resolver: Callable[[Iterable[str]], Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
     normalized_status = status_filter.strip().lower()
-    if normalized_status not in {"all", "running", "succeeded", "failed"}:
+    if normalized_status not in HISTORY_FILTERS | {"running", "retrying"}:
         raise ValueError("请求记录状态无效")
     providers = {provider.provider_id: provider for provider in router.providers()}
     router_status = router.status()
@@ -4578,7 +4777,7 @@ def _public_requests(
             resolved_names = {}
     normalized_query = query.strip().casefold()[:100]
     active: list[dict[str, Any]] = []
-    if normalized_status in {"all", "running"} and cursor is None:
+    if normalized_status in {"all", "running", "retrying", "retried", "slow"} and cursor is None:
         for detail in active_details:
             if provider_id and detail.provider_id != provider_id:
                 continue
@@ -4611,13 +4810,21 @@ def _public_requests(
                     provider.name if provider else "",
                 )
             ).casefold()
-            if normalized_query and normalized_query not in searchable:
-                continue
             retry = router_status.retrying_by_request.get(detail.request_id)
+            if normalized_status in {"retrying", "retried"} and retry is None:
+                continue
+            if normalized_status == "slow" and time.time() - detail.started_wall_at <= 60:
+                continue
+            if normalized_query and normalized_query not in searchable:
+                if not retry or (
+                    normalized_query not in f"{retry.kind} {retry.summary}".casefold()
+                    and not usage_store.matches_retry(detail, normalized_query)
+                ):
+                    continue
             route_provider_id = router.session_provider_override(detail.thread_id)
             active.append(
                 {
-                    "state": "running",
+                    **_live_timing(detail, retry),
                     "started_at": round(detail.started_wall_at * 1000),
                     "finished_at": None,
                     "provider_id": detail.provider_id,
@@ -4633,19 +4840,9 @@ def _public_requests(
                     "reasoning_effort": detail.reasoning.effort,
                     "reasoning_effort_update": detail.reasoning.update,
                     "reasoning_mode": detail.reasoning.mode,
-                    "phase": detail.phase,
-                    "last_activity_at": (
-                        round(detail.last_activity_wall_at * 1000)
-                        if detail.last_activity_wall_at is not None
-                        else None
-                    ),
                     "status_code": None,
                     "succeeded": None,
-                    "outcome": "retrying" if retry is not None else "receiving",
                     "duration_ms": None,
-                    "retry_count": max(0, (retry.attempt - 1) if retry else 0),
-                    "error_kind": retry.kind if retry else None,
-                    "error_summary": retry.summary if retry else None,
                     "input_tokens": 0,
                     "output_tokens": 0,
                     "total_tokens": 0,
@@ -4657,7 +4854,7 @@ def _public_requests(
             )
         active.sort(key=lambda item: item["started_at"], reverse=True)
 
-    if normalized_status == "running":
+    if normalized_status in {"running", "retrying"}:
         history = {
             "window": window,
             "total_count": 0,
@@ -4710,6 +4907,9 @@ def _public_requests(
             status = item.get("status_code")
             item["failure_label"] = f"{status} · 上游拒绝访问" if status else "上游拒绝访问"
         items.append(item)
+    # A request can finish between the router snapshot and the history read.
+    completed_keys = {item["timeline_key"] for item in items}
+    active = [item for item in active if item["timeline_key"] not in completed_keys]
     for item in (*active, *items):
         item["reasoning_tooltip"] = reasoning_tooltip(item)
     return {
@@ -4825,6 +5025,7 @@ def _record_recovery_event(
     summary: str | None,
     stage: str,
     outcome: str,
+    response_status: int | None = None,
 ) -> None:
     if store is None:
         return
@@ -4832,6 +5033,8 @@ def _record_recovery_event(
         store.record(
             request_id=snapshot.request_id,
             request_started_at=snapshot.started_wall_at,
+            attempt_started_at=snapshot.attempt_started_at,
+            response_status=response_status,
             provider_id=provider_id,
             attempt=attempt,
             max_attempts=max_attempts,
@@ -4924,6 +5127,7 @@ def _record_request_event(
     try:
         store.record_request(
             request_id=snapshot.request_id,
+            attempt_started_at=snapshot.attempt_started_at,
             started_at=snapshot.started_wall_at,
             provider_id=snapshot.provider.provider_id,
             thread_id=thread_id,
@@ -5089,6 +5293,7 @@ def _record_stream_completion(
             kind=kind,
             summary=summary,
             stage="after_output",
+            response_status=status_code,
             outcome="passed_through",
         )
     usage_id: int | None = None
@@ -5447,6 +5652,8 @@ async def _forward_request_with_lease(
             if protocol_adapter_resolver is not None
             else protocol_adapter
         )
+        snapshot = replace(snapshot, attempt_started_at=time.time())
+        lifecycle.snapshot = snapshot
         router.update_request_phase(snapshot, "connecting")
         await _update_inflight_request_async(
             usage_store,
@@ -5820,6 +6027,7 @@ async def _forward_request_with_lease(
         )
         if retry_kind is not None and retry_summary is None and upstream_response is not None:
             retry_summary = await _response_retry_summary(upstream_response)
+        response_status = upstream_response.status_code if upstream_response is not None else None
         if retry_summary is not None:
             final_summary = retry_summary
         if upstream_response is not None:
@@ -5851,6 +6059,7 @@ async def _forward_request_with_lease(
                     kind=retry_kind,
                     summary=retry_summary,
                     stage="before_output",
+                    response_status=response_status,
                     outcome=(
                         "client_disconnected"
                         if request_disconnected
@@ -5862,9 +6071,10 @@ async def _forward_request_with_lease(
         rerouted = False
         if retry_kind != "request_item_id_repair":
             snapshot, rerouted = router.route_retry_to_current(snapshot)
-            lifecycle.snapshot = snapshot
             if rerouted:
                 retry_delay = 0.0
+            # A cancellation during backoff has no new in-flight attempt.
+            lifecycle.snapshot = replace(snapshot, attempt_started_at=None)
             router.record_retry(
                 snapshot,
                 attempt=attempt + 1,
@@ -5895,6 +6105,7 @@ async def _forward_request_with_lease(
             kind=retry_kind,
             summary=retry_summary,
             stage="before_output",
+            response_status=response_status,
             outcome="retrying",
         )
         if retry_kind == "request_item_id_repair":
