@@ -18,7 +18,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=32">
+  <link rel="stylesheet" href="./static/styles.css?v=33">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -46,7 +46,7 @@
           </div>
           <div class="service-state">
             <div class="service-copy"><strong>中转运行中</strong><span>仅监听本机</span></div>
-            <span class="live-switch" aria-label="中转运行中"><span></span></span>
+            <span class="service-running-indicator" role="status" aria-label="中转运行中"><span class="dot"></span></span>
           </div>
         </div>
       </header>
@@ -67,17 +67,12 @@
         <button class="view-tab" type="button" data-view="monitor" aria-selected="false">监控管理</button>
       </nav>
 
-      <div id="providers-view" class="workspace view-panel">
+      <div id="providers-view" class="workspace view-panel provider-workspace">
         <section class="provider-pane" aria-labelledby="providers-title">
           <div class="toolbar">
             <div class="toolbar-copy">
-              <h2 id="providers-title">选择转发供应商</h2>
+              <h2 id="providers-title">供应商</h2>
               <p id="provider-count">正在读取 CC Switch...</p>
-              <div id="health-source" class="health-source" aria-live="polite">
-                <span id="health-source-dot" class="health-source-dot unknown" aria-hidden="true"></span>
-                <span id="health-source-text">正在读取服务器检测配置</span>
-                <button id="health-refresh-button" class="health-refresh-button" type="button" title="刷新服务器检测数据" aria-label="刷新服务器检测数据">↻</button>
-              </div>
             </div>
             <div class="toolbar-actions">
               <div class="time-window-control usage-window-wrap">
@@ -100,6 +95,10 @@
                 <span class="search-icon" aria-hidden="true">⌕</span>
                 <input id="search" type="search" placeholder="搜索名称或地址" autocomplete="off">
               </label>
+              <button id="provider-failover-toggle" class="provider-failover-toggle" type="button" role="switch" aria-checked="false">
+                <span class="provider-failover-copy"><strong>备用节点切换</strong><small id="provider-failover-description">正在读取设置…</small></span>
+                <span class="provider-failover-track" aria-hidden="true"><span></span></span>
+              </button>
               <button id="manage-providers" class="secondary-button" type="button" aria-pressed="false">管理</button>
               <button id="refresh-button" class="icon-button" type="button" title="重新读取 CC Switch" aria-label="重新读取 CC Switch">↻</button>
             </div>
@@ -125,9 +124,9 @@
             <div class="usage-estimate-wrap"><span id="usage-range-label" class="time-range-label" hidden></span><span id="usage-estimated-note" hidden>含估算请求</span><button id="usage-share-button" class="secondary-button usage-share-button" type="button" title="生成今日 00:00 至现在的 Token 战报，不跟随当前统计范围" aria-haspopup="dialog" disabled>今日战报</button></div>
           </div>
           <div class="provider-list-shell">
-            <div class="manage-hint" id="manage-hint" hidden>拖动左侧手柄调整顺序；搜索时暂停拖动。隐藏的供应商仅在管理模式显示。</div>
-            <div class="list-header" aria-hidden="true"><span>状态</span><span>名称和地址</span><span>请求次数</span><span>服务器检测</span><span>Token 用量</span><span id="provider-meta-header">认证</span></div>
-            <div id="provider-list" class="provider-list" aria-live="polite"></div>
+            <div class="manage-hint" id="manage-hint" hidden>拖动左侧手柄调整顺序；备用节点按此顺序尝试。隐藏的供应商仅在管理模式显示。</div>
+            <div class="provider-grid-heading"><strong id="provider-meta-header">供应商目录</strong><span id="provider-grid-hint">点击卡片或名称切换当前供应商</span></div>
+            <div id="provider-list" class="provider-list provider-cards" aria-live="polite"></div>
             <div id="empty-state" class="empty-state" hidden>没有匹配的供应商</div>
           </div>
         </section>
@@ -201,11 +200,23 @@
         </div>
         <form id="retry-form" class="settings-form">
           <label class="setting-row setting-toggle">
-            <span><strong>自动重试</strong><small>拦截输出开始前的临时错误</small></span>
+            <span><strong>自动重试</strong><small>重试上游临时错误；开启备用切换后，所有上游 HTTP 错误均可尝试其他节点</small></span>
             <input id="retry-enabled" type="checkbox" checked>
           </label>
+          <label class="setting-row setting-toggle">
+            <span><strong>失败后切换备用节点</strong><small>按供应商管理中的备用标记和顺序切换；需同时开启自动重试</small></span>
+            <input id="failover-enabled" type="checkbox">
+          </label>
           <label class="setting-row">
-            <span><strong>最大尝试次数</strong><small>包含首次请求</small></span>
+            <span><strong>单节点最大尝试次数</strong><small>包含首次请求，达到后尝试下一个备用节点</small></span>
+            <select id="failover-attempts-per-provider">
+              <option value="1">1 次</option><option value="2">2 次</option>
+              <option value="3">3 次</option><option value="4">4 次</option>
+              <option value="5">5 次</option><option value="10">10 次</option>
+            </select>
+          </label>
+          <label class="setting-row">
+            <span><strong>最大尝试次数</strong><small>所有节点合计，包含首次请求；达到上限即停止，可能不会遍历全部备用节点</small></span>
             <select id="max-attempts">
               <option value="1">1 次</option><option value="2">2 次</option>
               <option value="3">3 次</option><option value="4">4 次</option>
@@ -416,6 +427,7 @@
     <ol id="recovery-error-list"></ol>
   </div>
 
+  <div id="provider-actions-menu" class="provider-actions-popover" role="menu" aria-label="供应商操作" hidden></div>
   <div id="provider-health-popover" class="provider-health-popover" role="dialog" aria-modal="false" aria-label="服务器检测详情"></div>
   <div id="active-sessions-popover" class="active-sessions-popover" role="tooltip" aria-label="当前运行的会话"></div>
   <div id="session-route-popover" class="session-route-popover" role="dialog" aria-modal="false" aria-label="设置会话路由" hidden>
@@ -503,7 +515,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=38" defer></script>
+  <script src="./static/app.js?v=39" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

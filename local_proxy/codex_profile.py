@@ -202,6 +202,7 @@ def build_codex_profile(
         providers,
         current_provider_id=settings.get("selected_provider_id"),
         session_provider_overrides=settings.get("session_provider_overrides", {}),
+        backup_provider_ids=settings.get("backup_provider_ids", ()),
     )
     session_name_index = CodexSessionNameIndex()
     usage_store = UsageStore(
@@ -350,8 +351,10 @@ def build_codex_profile(
         on_provider_selected=lambda provider_id: persist(selected_provider_id=provider_id),
         on_session_provider_override_changed=persist_session_provider_override,
         hidden_provider_ids=settings.get("hidden_provider_ids", ()),
+        backup_provider_ids=settings.get("backup_provider_ids", ()),
         provider_order=settings.get("provider_order", ()),
         on_hidden_provider_ids_changed=lambda ids: persist(hidden_provider_ids=list(ids)),
+        on_backup_provider_ids_changed=lambda ids: persist(backup_provider_ids=list(ids)),
         on_provider_order_changed=lambda ids: persist(provider_order=list(ids)),
         config_fragment=lambda: codex_config_fragment(port),
         provider_launch_command=codex_cli_launch_command,

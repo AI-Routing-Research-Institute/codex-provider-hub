@@ -1,0 +1,430 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+from local_proxy.core import (
+    InputItemIdCompatibilityStore,
+    ProviderCircuitOpenError,
+    ProviderRouter,
+    ProxyProvider,
+    RetryPolicy,
+    _inspect_json_error_before_output,
+    create_proxy_app,
+    retry_policy_from_mapping,
+)
+from local_proxy.server import ProxyProfile, create_unified_proxy_app
+from local_proxy.shared_settings import load_protocol_settings, save_protocol_settings
+
+
+def provider(name, *, current=False, credentials=True, **kwargs):
+    return ProxyProvider(
+        provider_id=name, name=name.upper(), base_url=f"https://{name}.example.test/v1",
+        is_cc_switch_current=current, api_key=f"fixture-{name}" if credentials else None,
+        **kwargs,
+    )
+
+
+def router(selected="d", backups=("a", "b", "c")):
+    return ProviderRouter(
+        tuple(provider(name, current=name == selected) for name in ("d", "a", "b", "c")),
+        backup_provider_ids=backups,
+    )
+
+
+def advance(routes, snapshot, attempts=2):
+    return routes.route_retry_to_backup(
+        snapshot, attempts_on_provider=attempts, max_attempts_per_provider=2,
+    )
+
+
+class FailoverRouterTests(unittest.TestCase):
+    def test_arbitrary_start_enters_backup_pool_without_reselecting_start(self):
+        routes = router()
+        snapshot = routes.begin_request(failover_enabled=True)
+        actual = [snapshot.provider.provider_id]
+        for _ in range(7):
+            snapshot, changed = advance(routes, snapshot)
+            self.assertTrue(changed)
+            actual.append(snapshot.provider.provider_id)
+        self.assertEqual(actual, ["d", "a", "b", "c", "a", "b", "c", "a"])
+        self.assertEqual(routes.current_provider().provider_id, "d")
+        self.assertEqual(sum(routes.status().active_by_provider.values()), 1)
+        routes.finish_request(snapshot, status_code=200)
+        self.assertFalse(routes.status().active_by_provider)
+
+    def test_selected_backup_rotates_from_its_position(self):
+        routes = router(selected="b")
+        snapshot = routes.begin_request(failover_enabled=True)
+        actual = [snapshot.provider.provider_id]
+        for _ in range(3):
+            snapshot, _ = advance(routes, snapshot)
+            actual.append(snapshot.provider.provider_id)
+        self.assertEqual(actual, ["b", "c", "a", "b"])
+
+    def test_one_backup_and_per_node_threshold(self):
+        routes = router(backups=("a",))
+        snapshot = routes.begin_request(failover_enabled=True)
+        self.assertEqual(advance(routes, snapshot, attempts=1), (snapshot, False))
+        snapshot, changed = advance(routes, snapshot)
+        self.assertTrue(changed)
+        self.assertEqual(snapshot.provider.provider_id, "a")
+        self.assertEqual(advance(routes, snapshot), (snapshot, False))
+
+    def test_session_override_and_concurrent_requests_are_isolated(self):
+        routes = router()
+        routes.set_session_provider_override("fixed", "b")
+        first = routes.begin_request(thread_id="fixed", failover_enabled=True)
+        second = routes.begin_request(thread_id="other", failover_enabled=True)
+        first, _ = advance(routes, first)
+        self.assertEqual(first.provider.provider_id, "c")
+        self.assertEqual(second.provider.provider_id, "d")
+        self.assertEqual(routes.session_provider_override("fixed"), "b")
+        self.assertEqual(routes.current_provider().provider_id, "d")
+
+    def test_pool_is_snapshotted_and_missing_or_uncredentialed_nodes_are_skipped(self):
+        routes = router()
+        snapshot = routes.begin_request(failover_enabled=True)
+        routes.set_backup_provider_ids(("c",))
+        routes.replace_providers((provider("d", current=True), provider("b", credentials=False), provider("c")))
+        snapshot, changed = advance(routes, snapshot)
+        self.assertTrue(changed)
+        self.assertEqual(snapshot.provider.provider_id, "c")
+        self.assertEqual(snapshot.failover_provider_ids, ("a", "b", "c"))
+
+    def test_open_circuits_skipped_at_start_and_between_nodes(self):
+        routes = router()
+        policy = RetryPolicy(circuit_failure_threshold=1, circuit_cooldown_seconds=30)
+        snapshot = routes.begin_request()
+        routes.record_outcome(snapshot, transient_failure=True, policy=policy)
+        routes.finish_request(snapshot, status_code=502)
+        snapshot = routes.begin_request(failover_enabled=True)
+        self.assertEqual(snapshot.provider.provider_id, "a")
+        routes.select("b")
+        other = routes.begin_request()
+        routes.record_outcome(other, transient_failure=True, policy=policy)
+        routes.finish_request(other, status_code=502)
+        snapshot, _ = advance(routes, snapshot)
+        self.assertEqual(snapshot.provider.provider_id, "c")
+
+    def test_all_open_circuits_reject_before_sending(self):
+        routes = router(backups=("a",))
+        policy = RetryPolicy(circuit_failure_threshold=1)
+        for name in ("d", "a"):
+            routes.select(name)
+            snapshot = routes.begin_request()
+            routes.record_outcome(snapshot, transient_failure=True, policy=policy)
+            routes.finish_request(snapshot, status_code=502)
+        with self.assertRaises(ProviderCircuitOpenError):
+            routes.begin_request(failover_enabled=True)
+
+    def test_protocol_eligibility_filters_start_and_backups(self):
+        routes = router()
+        snapshot = routes.begin_request(failover_enabled=True, eligible_provider_ids=("b", "c"))
+        self.assertEqual(snapshot.provider.provider_id, "b")
+        snapshot, _ = advance(routes, snapshot)
+        self.assertEqual(snapshot.provider.provider_id, "c")
+
+
+class FailoverSettingsTests(unittest.TestCase):
+    def test_defaults_roundtrip_and_validation(self):
+        self.assertFalse(retry_policy_from_mapping({}).failover_enabled)
+        policy = RetryPolicy(failover_enabled=True, failover_attempts_per_provider=3)
+        self.assertEqual(retry_policy_from_mapping(policy.as_public_dict()), policy)
+        for value in (0, 21, True, "2", None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                retry_policy_from_mapping({"failover_attempts_per_provider": value})
+        with self.assertRaises(ValueError):
+            retry_policy_from_mapping({"failover_enabled": "true"})
+
+    def test_protocol_pools_are_independent_and_normalized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            codex, claude = (Path(directory) / name for name in ("codex.json", "claude.json"))
+            self.assertEqual(load_protocol_settings(codex)["backup_provider_ids"], [])
+            save_protocol_settings({"backup_provider_ids": [" a ", "b", "a", "", None]}, codex)
+            save_protocol_settings({"backup_provider_ids": ["c"]}, claude)
+            self.assertEqual(load_protocol_settings(codex)["backup_provider_ids"], ["a", "b"])
+            self.assertEqual(load_protocol_settings(claude)["backup_provider_ids"], ["c"])
+
+
+class Chunks(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+
+class FailoverForwardTests(unittest.IsolatedAsyncioTestCase):
+    async def client(self, routes, upstream, policy=None, **kwargs):
+        upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        self.addAsyncCleanup(upstream_client.aclose)
+        app = create_proxy_app(
+            routes, client=upstream_client,
+            retry_policy=policy or RetryPolicy(failover_enabled=True, failover_attempts_per_provider=1, max_attempts=8, delay_seconds=0),
+            **kwargs,
+        )
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+        self.addAsyncCleanup(client.aclose)
+        return client
+
+    async def test_every_upstream_http_error_can_switch(self):
+        for status in (400, 401, 402, 403, 404, 409, 418, 422, 429, 500, 502, 503, 504, 529):
+            with self.subTest(status=status):
+                calls = []
+
+                async def upstream(request):
+                    calls.append(request.url.host.split(".")[0])
+                    if calls[-1] == "d":
+                        return httpx.Response(status, json={"error": {"type": "invalid_request_error", "message": "fixture failure"}})
+                    return httpx.Response(200, content=b"recovered")
+
+                client = await self.client(router(backups=("a",)), upstream)
+                response = await client.post("/v1/responses", json={"model": "test"})
+                self.assertEqual(response.content, b"recovered")
+                self.assertEqual(calls, ["d", "a"])
+
+    async def test_finite_total_budget_counts_all_nodes(self):
+        calls = []
+
+        async def upstream(request):
+            calls.append(request.url.host.split(".")[0])
+            return httpx.Response(503, text="unavailable")
+
+        client = await self.client(router(), upstream, RetryPolicy(failover_enabled=True, max_attempts=5, failover_attempts_per_provider=2, delay_seconds=0))
+        response = await client.post("/v1/responses", json={"model": "test"})
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(calls, ["d", "d", "a", "a", "b"])
+
+    async def test_unlimited_pool_wrap_preserves_backoff(self):
+        calls, waits = [], []
+
+        async def upstream(request):
+            calls.append(request.url.host.split(".")[0])
+            return httpx.Response(200, content=b"done") if len(calls) == 6 else httpx.Response(503)
+
+        async def sleep(delay):
+            waits.append(delay)
+
+        client = await self.client(router(), upstream, RetryPolicy(failover_enabled=True, failover_attempts_per_provider=1, max_attempts=-1, delay_seconds=2, strategy="fixed"), retry_sleep=sleep)
+        response = await client.post("/v1/responses", json={"model": "test"})
+        self.assertEqual(response.content, b"done")
+        self.assertEqual(calls, ["d", "a", "b", "c", "a", "b"])
+        self.assertEqual(waits, [0, 0, 0, 2, 0])
+
+    async def test_switch_uses_provider_credentials_query_headers_and_model_mapping(self):
+        routes = ProviderRouter((
+            provider("d", current=True),
+            provider("a", model_mappings={"test": "mapped"}, default_query={"version": "fixture"}, configured_headers={"X-Fixture": "backup"}),
+        ), backup_provider_ids=("a",))
+        calls = []
+
+        async def upstream(request):
+            calls.append(request)
+            return httpx.Response(401) if len(calls) == 1 else httpx.Response(200, content=b"done")
+
+        client = await self.client(routes, upstream)
+        await client.post("/v1/responses", json={"model": "test"})
+        self.assertEqual(calls[1].headers["authorization"], "Bearer fixture-a")
+        self.assertEqual(calls[1].headers["x-fixture"], "backup")
+        self.assertEqual(calls[1].url.params["version"], "fixture")
+        self.assertEqual(json.loads(calls[1].content)["model"], "mapped")
+        self.assertEqual(routes.current_provider().provider_id, "d")
+
+    async def test_switch_selects_provider_specific_http_client(self):
+        calls = []
+
+        async def primary(request):
+            calls.append(("primary", request.url.host))
+            return httpx.Response(503)
+
+        async def backup(request):
+            calls.append(("backup", request.url.host))
+            return httpx.Response(200, content=b"done")
+
+        primary_client = httpx.AsyncClient(transport=httpx.MockTransport(primary))
+        backup_client = httpx.AsyncClient(transport=httpx.MockTransport(backup))
+        self.addAsyncCleanup(primary_client.aclose)
+        self.addAsyncCleanup(backup_client.aclose)
+        app = create_proxy_app(
+            router(backups=("a",)),
+            client=primary_client,
+            client_selector=lambda selected: backup_client if selected.provider_id == "a" else primary_client,
+            retry_policy=RetryPolicy(failover_enabled=True, max_attempts=3, failover_attempts_per_provider=1, delay_seconds=0),
+        )
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+        self.addAsyncCleanup(client.aclose)
+        response = await client.post("/v1/responses", json={})
+        self.assertEqual(response.content, b"done")
+        self.assertEqual(calls, [("primary", "d.example.test"), ("backup", "a.example.test")])
+
+    async def test_connection_failure_switches(self):
+        calls = []
+
+        async def upstream(request):
+            calls.append(request.url.host)
+            if len(calls) == 1:
+                raise httpx.ConnectError("fixture connection failure", request=request)
+            return httpx.Response(200, content=b"done")
+
+        client = await self.client(router(), upstream)
+        self.assertEqual((await client.post("/v1/responses", json={})).content, b"done")
+        self.assertEqual(len(calls), 2)
+
+    async def test_200_json_error_and_fragmented_sse_permanent_error_switch(self):
+        errors = (
+            httpx.Response(200),
+            httpx.Response(200, json={"error": {"type": "authentication_error", "message": "bad credential"}}),
+            httpx.Response(200, headers={"content-type": "application/json"}, stream=Chunks([b'{"error":', b'{"message":"bad"}}'])),
+            httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Chunks([b'data: {"type":"response.', b'failed","response":{"error":{"type":"invalid_request_error"}}}\n\n'])),
+        )
+        for error in errors:
+            calls = []
+
+            async def upstream(request):
+                calls.append(request.url.host)
+                return error if len(calls) == 1 else httpx.Response(200, content=b"done")
+
+            client = await self.client(router(), upstream)
+            self.assertEqual((await client.post("/v1/responses", json={})).content, b"done")
+            self.assertEqual(len(calls), 2)
+
+    async def test_visible_output_prevents_replay_even_in_same_chunk(self):
+        visible = b'data: {"type":"response.output_text.delta","delta":"visible"}\n\n'
+        failure = b'data: {"type":"response.failed","response":{"error":{"code":"invalid_request_error"}}}\n\n'
+        for chunks in ([visible + failure], [visible, failure]):
+            calls = []
+
+            async def upstream(request):
+                calls.append(request.url.host)
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Chunks(chunks))
+
+            client = await self.client(router(), upstream)
+            response = await client.post("/v1/responses", json={})
+            self.assertIn(b"visible", response.content)
+            self.assertEqual(len(calls), 1)
+
+    async def test_disabled_failover_preserves_permanent_error_passthrough(self):
+        calls = []
+
+        async def upstream(request):
+            calls.append(request.url.host)
+            return httpx.Response(401, json={"error": "bad credential"})
+
+        client = await self.client(router(), upstream, RetryPolicy(failover_enabled=False, delay_seconds=0))
+        self.assertEqual((await client.post("/v1/responses", json={})).status_code, 401)
+        self.assertEqual(len(calls), 1)
+
+    async def test_item_id_repair_stays_on_same_provider_before_failover(self):
+        calls = []
+
+        async def upstream(request):
+            calls.append((request.url.host, json.loads(request.content)))
+            if len(calls) == 1:
+                return httpx.Response(400, json={"error": {"type": "invalid_request_error", "code": "invalid_value", "message": "Invalid input[0].id", "param": "input[0].id"}})
+            return httpx.Response(200, content=b"done")
+
+        client = await self.client(router(), upstream, input_item_id_compatibility_store=InputItemIdCompatibilityStore())
+        response = await client.post("/v1/responses", json={"input": [{"type": "message", "role": "user", "id": "bad", "content": "hi"}]})
+        self.assertEqual(response.content, b"done")
+        self.assertEqual([item[0] for item in calls], ["d.example.test", "d.example.test"])
+        self.assertNotIn("id", calls[1][1]["input"][0])
+
+    async def test_cancel_during_backoff_never_starts_another_attempt(self):
+        sleeping = asyncio.Event()
+        calls = []
+
+        async def upstream(request):
+            calls.append(request.url.host)
+            return httpx.Response(503)
+
+        async def sleep(delay):
+            sleeping.set()
+            await asyncio.Event().wait()
+
+        routes = router()
+        client = await self.client(routes, upstream, retry_sleep=sleep)
+        pending = asyncio.create_task(client.post("/v1/responses", json={}))
+        await asyncio.wait_for(sleeping.wait(), 2)
+        pending.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(routes.status().active_request_details)
+
+    async def test_json_inspection_limit_timeout_and_success_preserve_bytes(self):
+        async def remaining():
+            yield b"tail"
+
+        first = b'{"output": "' + b"x" * 5000
+        prefix, stream, kind, _ = await _inspect_json_error_before_output(first, remaining())
+        self.assertIsNone(kind)
+        self.assertEqual(prefix + b"".join([chunk async for chunk in stream]), first + b"tail")
+
+        async def delayed():
+            await asyncio.sleep(0.03)
+            yield b'"message":"late"}}'
+
+        first = b'{"error":{'
+        with patch("local_proxy.core.RETRY_ERROR_READ_TIMEOUT_SECONDS", 0.001):
+            prefix, stream, kind, _ = await _inspect_json_error_before_output(first, delayed())
+        self.assertIsNone(kind)
+        self.assertEqual(prefix + b"".join([chunk async for chunk in stream]), first + b'"message":"late"}}')
+
+
+class FailoverControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_single_and_unified_endpoints_validate_persist_and_reorder(self):
+        for unified in (False, True):
+            with self.subTest(unified=unified):
+                routes = router()
+                saved = []
+                upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200)))
+                self.addAsyncCleanup(upstream.aclose)
+                selectable = lambda item: item.provider_id != "c"
+                if unified:
+                    profile = ProxyProfile(service_id="codex", service_name="codex", router=routes, upstream_client=upstream, owns_client=False, on_backup_provider_ids_changed=saved.append, provider_selectable=selectable)
+                    other = ProxyProfile(service_id="claude", service_name="claude", router=router(), upstream_client=upstream, owns_client=False)
+                    app = create_unified_proxy_app(profile, other)
+                    prefix = "/control/codex"
+                else:
+                    app = create_proxy_app(routes, client=upstream, on_backup_provider_ids_changed=saved.append, provider_selectable=selectable)
+                    prefix = "/control"
+                client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+                self.addAsyncCleanup(client.aclose)
+                control = {"X-Local-Proxy-Control": "1"}
+                for ids in (["unknown"], ["a", "a"], [42], ["c"]):
+                    response = await client.post(prefix + "/api/providers/backups", headers=control, json={"provider_ids": ids})
+                    self.assertEqual(response.status_code, 422)
+                response = await client.post(prefix + "/api/providers/backups", headers={"origin": "https://evil.example.test"}, json={"provider_ids": ["a"]})
+                self.assertEqual(response.status_code, 403)
+                response = await client.post(prefix + "/api/providers/backups", headers=control, json={"provider_ids": ["b", "a"]})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(saved[-1], ("a", "b"))
+                self.assertNotIn("fixture-a", response.text)
+                by_id = {item["provider_id"]: item for item in response.json()["providers"]}
+                self.assertTrue(by_id["a"]["backup_enabled"])
+                self.assertFalse(by_id["d"]["backup_enabled"])
+                response = await client.post(prefix + "/api/providers/order", headers=control, json={"provider_ids": ["d", "b", "a", "c"]})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(routes.backup_provider_ids(), ("b", "a"))
+                self.assertEqual(saved[-1], ("b", "a"))
+                retry_response = await client.post(
+                    prefix + "/api/retry-policy",
+                    headers=control,
+                    json={"enabled": True, "failover_enabled": True, "failover_attempts_per_provider": 3, "max_attempts": 8, "delay_seconds": 1, "strategy": "fixed", "max_delay_seconds": 5, "circuit_failure_threshold": 3, "circuit_cooldown_seconds": 30},
+                )
+                self.assertEqual(retry_response.status_code, 200)
+                self.assertTrue(retry_response.json()["retry"]["failover_enabled"])
+                self.assertEqual(retry_response.json()["retry"]["failover_attempts_per_provider"], 3)
+                invalid_retry = await client.post(
+                    prefix + "/api/retry-policy",
+                    headers=control,
+                    json={"enabled": True, "failover_enabled": True, "failover_attempts_per_provider": 21},
+                )
+                self.assertEqual(invalid_retry.status_code, 422)

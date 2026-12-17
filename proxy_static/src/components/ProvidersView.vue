@@ -1,84 +1,90 @@
 <template>
-  <div id="providers-view" class="workspace view-panel">
+  <div id="providers-view" class="workspace view-panel provider-workspace">
     <section class="provider-pane" aria-labelledby="providers-title">
-      <div class="toolbar">
-        <div class="toolbar-copy">
-          <h2 id="providers-title">选择转发供应商</h2>
-          <p class="provider-count">{{ loading ? '正在读取 CC Switch...' : (manageMode ? `共 ${providers.length} 个供应商，已隐藏 ${hiddenCount} 个` : `已显示 ${visibleProviders.length} 个 ${uiConfig.provider_label || ''} 供应商`) }}<button class="health-refresh-button" type="button" title="刷新服务器检测数据" aria-label="刷新服务器检测数据" @click="loadHealth"><UiIcon name="refresh" /></button></p>
+      <div class="provider-page-head">
+        <div class="provider-page-copy">
+          <h2 id="providers-title">供应商</h2>
+          <p class="provider-count">{{ loading ? '正在读取供应商...' : `共 ${visibleProviders.length} 个供应商 · 当前使用 ${currentProvider?.name || '—'} · ${backupProviderCount} 个备用` }}</p>
         </div>
-        <div class="toolbar-actions">
-          <label class="search"><span class="visually-hidden">搜索供应商</span><UiIcon class="search-icon" name="search" /><input v-model="query" type="search" placeholder="搜索名称或地址" autocomplete="off" /></label>
-          <div class="time-window-control usage-window-wrap">
-            <TimeRangeSelect v-model="usageWindow" aria-label="Token 统计时间范围" title="Token 统计时间范围" icon="clock" :options="usageWindowOptions" :initial-range="customRange" @change="loadStatus" @apply="applyCustomRange" />
-          </div>
-          <button v-if="catalogEnabled" class="secondary-button" type="button" :aria-pressed="manageMode" @click="manageMode = !manageMode">{{ manageMode ? '完成' : '管理' }}</button>
-          <button class="icon-button" type="button" title="重新读取 CC Switch" aria-label="重新读取 CC Switch" @click="loadStatus"><UiIcon name="refresh" /></button>
-        </div>
-        <div v-if="manageMode" class="provider-management-bar">
-          <div class="provider-management-heading"><strong>供应商管理</strong><span>本地目录</span></div>
-          <div class="provider-catalog-controls">
-            <button class="secondary-button provider-add-button" type="button" @click="openCreate"><UiIcon name="plus" />新增</button>
-            <div class="provider-import-actions">
-              <label class="provider-import-mode"><span>导入方式</span><UiSelect v-model="importMode" aria-label="CCS 导入方式" :options="importModeOptions" /></label>
-              <button class="secondary-button" type="button" @click="importProviders">导入 CCS</button>
+        <div class="provider-toolbar">
+          <div class="provider-toolbar-filters">
+            <div class="time-window-control usage-window-wrap">
+              <TimeRangeSelect v-model="usageWindow" aria-label="Token 统计时间范围" title="Token 统计时间范围" icon="clock" :options="usageWindowOptions" :initial-range="customRange" @change="loadStatus" @apply="applyCustomRange" />
             </div>
+            <label class="search"><span class="visually-hidden">搜索供应商</span><UiIcon class="search-icon" name="search" /><input v-model="query" type="search" placeholder="搜索名称或地址" autocomplete="off" /></label>
+          </div>
+          <button class="provider-failover-toggle" type="button" role="switch" :aria-checked="String(failoverEnabled)" :disabled="failoverSaving" @click="toggleFailover">
+            <span class="provider-failover-copy"><strong>备用节点切换</strong><small>{{ failoverSaving ? '正在保存...' : failoverEnabled ? '失败后自动切换' : '自动切换已关闭' }}</small></span>
+            <span class="provider-failover-track" aria-hidden="true"><span /></span>
+          </button>
+          <button v-if="providers.length" class="secondary-button" type="button" :aria-pressed="manageMode" @click="toggleManagement">{{ manageMode ? '完成' : '管理' }}</button>
+          <button class="icon-button" type="button" title="刷新供应商和用量" aria-label="刷新供应商和用量" @click="loadStatus"><UiIcon name="refresh" /></button>
+        </div>
+      </div>
+
+      <div v-if="manageMode" class="provider-management-bar">
+        <div class="provider-management-heading"><strong>供应商管理</strong><span>拖动卡片调整顺序；备用节点按此顺序尝试</span></div>
+        <div v-if="catalogEnabled" class="provider-catalog-controls">
+          <button class="secondary-button provider-add-button" type="button" @click="openCreate"><UiIcon name="plus" />新增</button>
+          <div class="provider-import-actions">
+            <label class="provider-import-mode"><span>导入方式</span><UiSelect v-model="importMode" aria-label="CCS 导入方式" :options="importModeOptions" /></label>
+            <button class="secondary-button" type="button" @click="importProviders">导入 CCS</button>
           </div>
         </div>
       </div>
 
       <div class="usage-summary" aria-live="polite">
-        <div class="usage-metric total"><span>Token 总量</span><strong>{{ formatTokenCount(usage.total_tokens) }}</strong></div>
-        <div class="usage-metric"><span>输入 Token</span><strong>{{ formatTokenCount(usage.input_tokens) }}</strong></div>
-        <div class="usage-metric"><span>输出 Token</span><strong>{{ formatTokenCount(usage.output_tokens) }}</strong></div>
-        <div class="usage-metric"><span>缓存 Token</span><strong>{{ formatTokenCount(usage.cached_tokens) }}</strong></div>
+        <div class="usage-metric total"><span>Token 总量 · {{ usageWindowLabel }}</span><strong>{{ formatTokenCount(usage.total_tokens) }}</strong></div>
+        <div class="usage-metric"><span>输入</span><strong>{{ formatTokenCount(usage.input_tokens) }}</strong></div>
+        <div class="usage-metric"><span>输出</span><strong>{{ formatTokenCount(usage.output_tokens) }}</strong></div>
+        <div class="usage-metric"><span>缓存</span><strong>{{ formatTokenCount(usage.cached_tokens) }}</strong></div>
         <div class="usage-estimate-wrap"><span v-if="usage.estimated_requests" id="usage-estimated-note">含估算请求</span><button class="usage-share-button" type="button" title="生成今日 Token 分享卡片" aria-label="生成今日 Token 分享卡片" @click="shareCardOpen = true"><UiIcon name="share" />分享卡片</button></div>
       </div>
 
-      <div class="provider-list-shell" :class="{ managing: manageMode }">
-        <div v-if="manageMode" class="manage-hint">拖动左侧手柄调整顺序；搜索时暂停拖动。隐藏的供应商仅在管理模式显示。</div>
-        <div class="list-header" aria-hidden="true"><span>状态</span><span>名称和地址</span><span>服务器检测</span><span>Token 用量</span><span>请求次数</span><span>配置</span><span v-if="manageMode">操作</span></div>
-        <div v-if="filteredProviders.length" class="provider-list" aria-live="polite">
-          <article v-for="provider in filteredProviders" :key="provider.provider_id" class="provider-row" :class="{ current: provider.current, managing: manageMode, 'hidden-provider': provider.hidden, dragging: draggedId === provider.provider_id }" :draggable="manageMode && !query" @dragstart="startDrag(provider)" @dragend="draggedId = ''" @dragover.prevent @drop.prevent="dropProvider(provider)" @click="!manageMode && !provider.current && selectProvider(provider)">
-            <div class="provider-state"><UiIcon v-if="manageMode" name="grip" class="drag-handle" /><span class="dot" /><span>{{ provider.current ? '当前' : (provider.hidden ? '隐藏' : '可用') }}</span></div>
-            <div class="provider-copy">
-              <div class="provider-title">
+      <div class="provider-grid-heading"><strong>{{ manageMode ? '供应商管理' : '供应商目录' }}</strong><span>{{ manageMode ? '操作菜单可编辑、隐藏或设置备用节点' : '点击卡片或名称切换当前供应商' }}</span></div>
+      <div class="provider-cards" :class="{ managing: manageMode }" aria-live="polite">
+        <article v-for="provider in filteredProviders" :key="provider.provider_id" class="provider-card" :class="{ current: provider.current, managing: manageMode, 'hidden-provider': provider.hidden, dragging: draggedId === provider.provider_id }" :draggable="manageMode && !query" @dragstart="startDrag(provider)" @dragend="draggedId = ''" @dragover.prevent @drop.prevent="dropProvider(provider)" @click="!manageMode && !provider.current && selectProvider(provider)">
+          <span v-if="manageMode" class="provider-card-drag" aria-hidden="true"><UiIcon name="grip" /></span>
+          <div class="provider-card-top">
+            <div class="provider-card-copy">
+              <div class="provider-card-name-line">
                 <button class="provider-select" type="button" :disabled="provider.current || manageMode || switchingId === provider.provider_id" @click.stop="selectProvider(provider)"><strong>{{ provider.name }}</strong></button>
+                <span v-if="provider.backup_enabled" class="backup-badge">备用节点</span>
               </div>
-              <code>{{ provider.endpoint || '未提供地址' }}</code>
+              <code class="provider-card-endpoint">{{ provider.endpoint || '未提供地址' }}</code>
             </div>
-            <div class="provider-health-cell">
-              <div class="provider-health-summary">
-                <div class="provider-health-top"><span class="provider-health-label"><span class="provider-health-dot" :class="healthState(provider)" />{{ healthLabel(provider) }}</span><span class="provider-health-latency">{{ healthLatency(provider) }}</span></div>
-                <div class="provider-health-meta"><span>24h {{ healthAvailability(provider) }}</span><span>{{ healthTime(provider) }}</span></div>
-                <div class="provider-health-history" aria-label="最近 16 次检测" @pointermove="handleHistoryPointerMove($event, historyEntries(healthFor(provider)?.history, 16), '最近 16 次检测')" @pointerleave="handleHistoryPointerLeave($event)" @click.stop="handleHistoryClick($event, historyEntries(healthFor(provider)?.history, 16), '最近 16 次检测')"><span v-for="(entry, index) in historyEntries(healthFor(provider)?.history, 16)" :key="index" class="provider-health-mark" :class="healthStateTone(entry?.state)" :title="historyTitle(entry)" /></div>
-              </div>
-              <button v-if="healthFor(provider)" class="provider-health-toggle" type="button" title="查看检测详情" :aria-expanded="isHealthDetailsOpen(provider)" @click.stop="openHealthDetails(provider, $event.currentTarget)">详情</button>
+            <div class="provider-card-top-actions">
+              <span class="provider-card-state" :class="{ current: provider.current, concealed: provider.hidden, missing: !provider.has_credentials }"><i class="dot" />{{ provider.current ? '当前使用' : provider.hidden ? '已隐藏' : provider.has_credentials ? '已配置' : '缺少认证' }}</span>
+              <button v-if="manageMode" class="provider-more-button" type="button" aria-haspopup="menu" aria-controls="provider-actions-menu" :aria-expanded="actionMenuProvider?.provider_id === provider.provider_id" :aria-label="`打开 ${provider.name} 操作菜单`" @click.stop="toggleProviderActions(provider, $event.currentTarget)">···</button>
             </div>
-            <button class="provider-token-cell" type="button" :disabled="!providerUsage(provider.provider_id).request_count" @click.stop="openUsageHistory(provider, $event.currentTarget)">
-              <strong :class="providerUsage(provider.provider_id).total_tokens ? 'provider-token-value' : 'provider-token-zero'">{{ formatTokenCount(providerUsage(provider.provider_id).total_tokens) }}</strong>
-              <span v-if="providerUsage(provider.provider_id).request_count" class="provider-token-detail-icon">i</span>
+          </div>
+
+          <div class="provider-card-stats">
+            <button class="provider-card-stat provider-token-cell" type="button" :disabled="!providerUsage(provider.provider_id).request_count" @click.stop="openUsageHistory(provider, $event.currentTarget)">
+              <span>Token</span><strong :class="providerUsage(provider.provider_id).total_tokens ? 'provider-token-value' : 'provider-token-zero'">{{ formatTokenCount(providerUsage(provider.provider_id).total_tokens) }}</strong>
             </button>
-            <div class="provider-request-cell"><button v-if="provider.active_requests" class="active-badge" type="button" :disabled="manageMode" :title="sessionNames(provider)" @click.stop="$emit('navigate-requests', provider.provider_id)">{{ provider.active_requests }} 活动</button><span class="provider-request-count">{{ providerUsage(provider.provider_id).request_count || 0 }}</span></div>
+            <div class="provider-card-stat provider-request-cell">
+              <span>请求</span><strong>{{ providerUsage(provider.provider_id).request_count || 0 }} 次</strong>
+              <button v-if="provider.active_requests" class="active-badge" type="button" :disabled="manageMode" :title="sessionNames(provider)" @click.stop="$emit('navigate-requests', provider.provider_id)">{{ provider.active_requests }} 活动</button>
+            </div>
+            <div class="provider-card-stat"><span>最近调用</span><strong>{{ formatProviderRecent(provider.provider_id) }}</strong></div>
+          </div>
+
+          <div v-if="showLaunchCommand || showStatusUpload || provider.draining_requests" class="provider-card-footer">
             <div class="provider-meta">
               <button v-if="showLaunchCommand" class="copy-command" type="button" title="复制临时启动命令" @click.stop="copyLaunchCommand(provider)">临时启动</button>
               <button v-if="showStatusUpload && provider.status_upload_supported" class="copy-command status-upload-button" type="button" @click.stop="openStatusUpload(provider)">上传检测</button>
             </div>
-            <div v-if="manageMode" class="provider-management-cell">
-              <div class="provider-row-actions">
-                <button class="provider-action-button visibility-button" type="button" :disabled="provider.current" @click.stop="setProviderHidden(provider, !provider.hidden)">{{ provider.hidden ? '显示' : '隐藏' }}</button>
-                <button class="provider-action-button" type="button" :title="`模型映射${provider.model_mapping_count ? `（${provider.model_mapping_count}）` : ''}`" @click.stop="openModelMappings(provider)">映射</button>
-                <button class="provider-action-button provider-edit-button" type="button" @click.stop="openEdit(provider)">编辑</button>
-              </div>
-            </div>
-          </article>
-        </div>
-        <div v-else class="empty-state">{{ loading ? '正在读取供应商...' : '没有匹配的供应商' }}</div>
+            <span v-if="provider.draining_requests" class="provider-draining-count">{{ provider.draining_requests }} 个旧请求</span>
+          </div>
+        </article>
+        <div v-if="!filteredProviders.length" class="provider-empty">{{ loading ? '正在读取供应商...' : '没有匹配的供应商' }}</div>
       </div>
     </section>
 
     <aside class="routing-panel" aria-labelledby="routing-title">
-      <div class="routing-heading"><h2 id="routing-title">当前路由</h2></div>
-      <div class="route-provider"><strong>{{ currentProvider?.name || '正在读取' }}</strong><code>{{ currentProvider?.endpoint || '—' }}</code></div>
+      <div class="routing-heading"><h2 id="routing-title">当前路由</h2><span class="live-pill"><span class="dot" />即时生效</span></div>
+      <div class="route-provider"><small>新请求将转发到</small><strong>{{ currentProvider?.name || '正在读取' }}</strong><code>{{ currentProvider?.endpoint || '—' }}</code></div>
       <div class="metric-list">
         <div class="metric"><span>活动请求</span><strong>{{ status.active_requests || 0 }}</strong></div>
         <div class="metric"><span>上次请求</span><strong>{{ lastRequestLabel }}</strong></div>
@@ -88,10 +94,22 @@
       </div>
       <div class="recovery" :class="{ active: status.retry?.active?.length, blocked: status.retry?.circuit_open?.length }">
         <div class="recovery-heading"><strong>{{ recoveryTitle }}</strong><button v-if="hasRecoveryDetails" ref="recoveryDetailsButton" class="recovery-details-button" type="button" aria-label="查看最近 24 小时恢复记录" :aria-expanded="recoveryPopoverOpen" @click.stop="toggleRecoveryDetails">i</button></div>
+        <span class="recovery-copy">{{ recoveryDescription }}</span>
       </div>
-      <div class="draining"><strong>{{ drainingRequests ? `${drainingRequests} 个旧请求正在处理` : '没有旧请求正在处理' }}</strong></div>
+      <div v-if="status.active_requests" class="routing-notice"><strong>有 {{ status.active_requests }} 个请求仍在处理中</strong><span>切换路由不会中断已经开始的流式响应。</span></div>
+      <div v-if="drainingRequests" class="draining"><strong>{{ drainingRequests }} 个旧请求正在收尾</strong><span>旧连接结束后会自动清理。</span></div>
     </aside>
 
+    <Teleport to="body">
+      <div v-if="actionMenuProvider" id="provider-actions-menu" ref="providerActionsPopover" class="provider-actions-popover" :style="providerActionsStyle" role="menu" aria-label="供应商操作" @click.stop>
+        <div class="provider-actions-heading"><strong>{{ actionMenuProvider.name }} · 操作</strong><button class="provider-actions-close" type="button" aria-label="关闭菜单" @click="closeProviderActions(true)">×</button></div>
+        <button class="provider-action-option" type="button" role="menuitem" :disabled="actionMenuProvider.current" @click="runProviderAction('switch')">{{ actionMenuProvider.current ? '当前正在使用' : '切换到此供应商' }}</button>
+        <button class="provider-action-option" type="button" role="menuitem" :disabled="!actionMenuProvider.backup_enabled && (!actionMenuProvider.has_credentials || actionMenuProvider.compatible === false)" @click="runProviderAction('backup')">{{ actionMenuProvider.backup_enabled ? '移出备用节点' : '设为备用节点' }}</button>
+        <button v-if="catalogEnabled" class="provider-action-option" type="button" role="menuitem" @click="runProviderAction('edit')">编辑供应商</button>
+        <button v-if="catalogEnabled" class="provider-action-option" type="button" role="menuitem" @click="runProviderAction('mapping')">模型映射{{ actionMenuProvider.model_mapping_count ? `（${actionMenuProvider.model_mapping_count}）` : '' }}</button>
+        <button class="provider-action-option" type="button" role="menuitem" :disabled="actionMenuProvider.current" @click="runProviderAction('hide')">{{ actionMenuProvider.hidden ? '恢复显示' : '隐藏供应商' }}</button>
+      </div>
+    </Teleport>
     <dialog class="provider-editor" :open="editorOpen" aria-labelledby="provider-editor-title">
       <form method="dialog" @submit.prevent="saveProvider">
         <div class="provider-editor-heading"><div><strong id="provider-editor-title">{{ editingId ? '编辑供应商' : '供应商' }}</strong><span>{{ editingId ? '修改本地供应商' : '新增本地供应商' }}</span></div><button class="usage-history-close" type="button" aria-label="关闭供应商编辑" @click="closeEditor"><UiIcon name="close" /></button></div>
@@ -141,8 +159,6 @@
       </div>
     </div>
 
-    <div v-if="selectedHealth" ref="healthPopover" class="provider-health-popover show" :style="healthPopoverStyle" role="dialog" aria-label="服务器检测详情"><div class="provider-health-detail"><div class="provider-health-detail-head"><strong>服务器检测详情</strong><span class="provider-health-detail-meta"><span>最后探测 {{ healthLastChecked(selectedHealth) }}</span><button class="provider-health-close" type="button" aria-label="关闭检测详情" @click="closeHealthDetails"><UiIcon name="close" /></button></span></div><div class="provider-health-metrics"><span><span>24 小时可用率</span><strong>{{ healthAvailabilityValue(selectedHealth.availability) }}</strong></span><span><span>最近延迟</span><strong>{{ formatLatency(selectedHealth.latest_latency) }}</strong></span><span><span>检测模型</span><strong>{{ healthModels(selectedHealth).length }} 个</strong></span></div><div v-for="model in healthModels(selectedHealth)" :key="model.model" class="provider-health-model"><span class="provider-health-model-copy"><span class="provider-health-model-title"><span class="provider-health-dot" :class="healthStateTone(model.state)" /> <strong>{{ model.model }}</strong></span><span>{{ model.source === 'manual' ? `手动检测 · ${healthLabelValue(model.state)} · ${formatLatency(model.latestLatency)}` : `${healthLabelValue(model.state)} · ${healthAvailabilityValue(model.availability)}` }}</span></span><span class="provider-health-model-history"><span class="provider-health-history-label"><span>{{ model.source === 'manual' ? '最近点击检测' : '最近 60 次' }}</span><span>较早 → 最近</span></span><span class="provider-health-history full" aria-label="模型最近 60 次检测" @pointermove="handleHistoryPointerMove($event, historyEntries(model.history, 60), `${model.model} 最近检测历史`)" @pointerleave="handleHistoryPointerLeave($event)" @click.stop="handleHistoryClick($event, historyEntries(model.history, 60), `${model.model} 最近检测历史`)"><span v-for="(entry, index) in historyEntries(model.history, 60)" :key="index" class="provider-health-mark" :class="healthStateTone(entry?.state)" :title="historyTitle(entry)" /></span></span></div></div></div>
-    <div v-if="historyDetail" ref="historyDetailPopover" class="history-detail-popover show" :style="historyDetailStyle" role="status" @pointerleave="hideHistoryDetail"><strong>{{ historyDetailLabel }}</strong><span>{{ historyMeta(historyDetail) }}</span><span v-if="historyReason(historyDetail)">原因：{{ historyReason(historyDetail) }}</span></div>
     <div v-if="selectedUsage" ref="usageHistoryPopover" class="usage-history-popover show" :style="usagePopoverStyle" role="dialog" aria-label="请求记录"><div class="usage-history-heading"><div><strong>{{ selectedUsage.name }} 请求记录</strong><span>{{ usageWindowLabel }} · {{ usageHistoryTotalCount }} 条</span></div><button class="usage-history-close" type="button" aria-label="关闭用量记录" @click="closeUsageHistory"><UiIcon name="close" /></button></div><div class="usage-history-summary"><span>Token {{ formatTokenCount(usageHistoryTotals?.total_tokens ?? providerUsage(selectedUsage.provider_id).total_tokens) }}</span><span>成功 {{ formatTokenCount(usageHistoryTotals?.successful_tokens) }}</span><span>失败 {{ formatTokenCount(usageHistoryTotals?.failed_tokens) }}</span></div><ol class="usage-history-list"><li v-if="usageHistoryLoading" class="usage-history-empty">正在读取请求记录…</li><li v-else-if="usageHistoryError" class="usage-history-empty">{{ usageHistoryError }}</li><li v-else-if="!usageHistoryItems.length" class="usage-history-empty">当前时间范围内没有请求记录</li><li v-for="item in usageHistoryItems" v-else :key="item.id || item.recorded_at" class="usage-history-item" :class="{ failed: item.succeeded !== true }"><div class="usage-history-item-top"><time class="usage-history-time">{{ formatHistoryTime(item.recorded_at) }}</time><strong class="usage-history-model" :title="item.model || 'unknown'">{{ item.model || 'unknown' }}</strong><strong class="usage-history-total">{{ formatTokenCount(item.total_tokens) }}</strong></div><div class="usage-history-detail"><span>输入 {{ formatTokenCount(item.input_tokens) }}</span><span>输出 {{ formatTokenCount(item.output_tokens) }}</span><span v-if="item.cached_tokens">缓存 {{ formatTokenCount(item.cached_tokens) }}</span><span v-if="item.reasoning_tokens">推理 {{ formatTokenCount(item.reasoning_tokens) }}</span><span>{{ item.succeeded === true ? '成功' : '失败' }}</span></div></li></ol><button v-if="usageHistoryNextCursor" class="usage-history-more" type="button" :disabled="usageHistoryLoading" @click="loadUsageHistory">{{ usageHistoryLoading ? '加载中…' : '加载更早记录' }}</button></div>
     <div v-if="recoveryPopoverOpen" ref="recoveryPopover" class="recovery-popover show" :style="recoveryPopoverStyle" role="dialog" aria-label="恢复记录"><div class="recovery-popover-heading"><strong>恢复记录</strong><span>近 24 小时 · {{ recoveryTotalCount }} 个请求</span><button class="usage-history-close" type="button" aria-label="关闭恢复记录" @click="closeRecoveryDetails"><UiIcon name="close" /></button></div><ol><li v-if="recoveryLoading" class="recovery-empty">正在加载恢复记录…</li><li v-else-if="recoveryError" class="recovery-empty">{{ recoveryError }}</li><li v-else-if="!recoveryItems.length" class="recovery-empty">近 24 小时没有恢复记录</li><li v-for="item in recoveryItems" v-else :key="recoveryItemKey(item)"><span class="recovery-error-meta">{{ recoveryMeta(item) }}</span><span class="recovery-error-summary">{{ item.summary || '上游临时错误' }}</span></li></ol><button v-if="recoveryNextCursor" class="usage-history-more" type="button" :disabled="recoveryLoading" @click="loadRecoveryHistory({ loadMore: true })">{{ recoveryLoading ? '加载中…' : '加载更早记录' }}</button></div>
 
@@ -163,8 +179,6 @@ const status = ref({ providers: [], usage: { total: {}, by_provider: {} }, retry
 const uiConfig = ref({ features: {} })
 const props = defineProps({ active: { type: Boolean, default: true }, showLaunchCommand: { type: Boolean, default: true }, showStatusUpload: { type: Boolean, default: true } })
 const emit = defineEmits(['navigate-requests', 'notify'])
-const health = ref(null)
-const healthError = ref('')
 const loading = ref(true)
 const query = ref('')
 const usageWindow = ref(localStorage.getItem('local-proxy-usage-window') || 'today')
@@ -180,8 +194,13 @@ const wireApiOptions = [{ value: 'responses', label: 'responses' }]
 const transportOptions = [{ value: 'httpx', label: '标准模式（httpx）' }, { value: 'curl_cffi', label: '兼容模式（curl_cffi）' }]
 const manageMode = ref(false)
 const importMode = ref('skip')
+const failoverSaving = ref(false)
 const switchingId = ref('')
 const draggedId = ref('')
+const actionMenuProvider = ref(null)
+const providerActionsPopover = ref(null)
+const providerActionsButton = ref(null)
+const providerActionsStyle = ref({})
 const editorOpen = ref(false)
 const editingId = ref('')
 const saving = ref(false)
@@ -199,16 +218,6 @@ const showUploadSsh = ref(false)
 const uploadSaving = ref(false)
 const uploadError = ref('')
 const uploadSsh = ref({ host: '118.195.178.173', port: 22, username: 'ubuntu', password: '' })
-const selectedHealth = ref(null)
-const healthAnchor = ref(null)
-const healthPopover = ref(null)
-const healthPopoverStyle = ref({})
-const historyDetail = ref(null)
-const historyDetailLabel = ref('')
-const historyDetailAnchor = ref(null)
-const historyDetailPopover = ref(null)
-const historyDetailStyle = ref({})
-const historyDetailPinned = ref(false)
 const selectedUsage = ref(null)
 const usageHistoryPopover = ref(null)
 const usageHistoryItems = ref([])
@@ -240,17 +249,25 @@ const showLaunchCommand = computed(() => uiConfig.value.features?.provider_launc
 const showStatusUpload = computed(() => uiConfig.value.features?.status_upload !== false && props.showStatusUpload)
 const visibleProviders = computed(() => providers.value.filter(provider => manageMode.value || !provider.hidden))
 const hiddenCount = computed(() => providers.value.filter(provider => provider.hidden).length)
+const backupProviderCount = computed(() => providers.value.filter(provider => provider.backup_enabled).length)
 const filteredProviders = computed(() => { const term = query.value.trim().toLocaleLowerCase(); return visibleProviders.value.filter(provider => !term || [provider.name, provider.endpoint].some(value => String(value || '').toLocaleLowerCase().includes(term))) })
 const currentProvider = computed(() => providers.value.find(provider => provider.current || provider.provider_id === status.value.current_provider_id))
 const usage = computed(() => status.value.usage?.total || {})
+const failoverEnabled = computed(() => status.value.retry?.failover_enabled === true)
 const drainingRequests = computed(() => providers.value.reduce((sum, provider) => sum + Number(provider.draining_requests || 0), 0))
 const lastRequestLabel = computed(() => status.value.last_status_code ? `HTTP ${status.value.last_status_code}` : '尚无请求')
 const recoveryTitle = computed(() => status.value.retry?.circuit_open?.length ? '自动恢复已暂停' : (status.value.retry?.active?.length ? '正在自动恢复' : '自动恢复已就绪'))
+const recoveryDescription = computed(() => status.value.retry?.active?.length
+  ? `${status.value.retry.active.length} 个请求正在重试。`
+  : status.value.retry?.circuit_open?.length
+    ? `${status.value.retry.circuit_open.length} 个供应商暂时熔断。`
+    : '当前没有活动的自动重试任务。')
 const hasRecoveryDetails = computed(() => Boolean(status.value.retry?.recent_errors?.length || status.value.retry?.history?.total_count))
 const wireApiLabel = computed(() => currentProvider.value?.wire_api === 'responses' ? 'Responses · SSE' : currentProvider.value?.wire_api === 'anthropic_messages' ? 'Messages · SSE' : (currentProvider.value?.wire_api || uiConfig.value.protocol_label || '—'))
 const usageWindowLabel = computed(() => ({ today: '今日', '24h': '近 24 小时', '7d': '近 7 天', '30d': '近 30 天', all: '全部' })[usageWindow.value])
 
 function providerUsage(id) { return status.value.usage?.by_provider?.[id] || {} }
+function formatProviderRecent(id) { const value = providerUsage(id).last_request_at; return value ? formatHistoryTime(value) : '—' }
 function formatHistoryTime(value) { const number = Number(value); const date = Number.isFinite(number) && number > 0 ? new Date(number < 10_000_000_000 ? number * 1000 : number) : new Date(value); return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) }
 function positionUsageHistory() {
   const anchor = usageHistoryAnchor.value
@@ -284,7 +301,7 @@ async function loadUsageHistory({ reset = false } = {}) {
 }
 async function openUsageHistory(provider, anchor) {
   if (selectedUsage.value?.provider_id === provider.provider_id) { closeUsageHistory(); return }
-  selectedHealth.value = null; selectedUsage.value = provider; usageHistoryAnchor.value = anchor
+  selectedUsage.value = provider; usageHistoryAnchor.value = anchor
   await nextTick(); positionUsageHistory(); await loadUsageHistory({ reset: true })
 }
 function closeUsageHistory() { selectedUsage.value = null; usageHistoryAnchor.value = null; usageHistoryItems.value = []; usageHistoryNextCursor.value = ''; usageHistoryTotals.value = null; usageHistoryError.value = '' }
@@ -295,37 +312,6 @@ async function loadRecoveryHistory({ loadMore = false } = {}) { if (recoveryLoad
 async function toggleRecoveryDetails() { if (recoveryPopoverOpen.value) { closeRecoveryDetails(); return } recoveryPopoverOpen.value = true; recoveryItems.value = []; recoveryNextCursor.value = ''; recoveryTotalCount.value = 0; await nextTick(); positionRecoveryDetails(); await loadRecoveryHistory() }
 function closeRecoveryDetails() { recoveryPopoverOpen.value = false; recoveryItems.value = []; recoveryNextCursor.value = ''; recoveryTotalCount.value = 0; recoveryError.value = '' }
 function sessionNames(provider) { return (provider.active_sessions || []).map(item => item.name || item.session_name || item).join('\n') }
-function normalizeEndpoint(value) { const raw = String(value || '').trim(); if (!raw) return ''; try { const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`); const path = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, ''); return parsed.host.toLocaleLowerCase() + (path === '/' ? '' : path) } catch { return raw.toLocaleLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[?#].*$/, '').replace(/\/+$/, '') } }
-function endpointsMatch(left, right) { const a = normalizeEndpoint(left); const b = normalizeEndpoint(right); if (!a || !b) return false; if (a === b) return true; const shorter = a.length < b.length ? a : b; const longer = shorter === a ? b : a; return longer.startsWith(shorter) && longer.charAt(shorter.length) === '/' }
-function healthFor(provider) { const candidates = Array.isArray(health.value?.providers) ? health.value.providers : []; const endpoint = normalizeEndpoint(provider.endpoint); const exact = candidates.find(item => normalizeEndpoint(item?.base_url) === endpoint); if (exact) return exact; const prefixMatches = candidates.filter(item => endpointsMatch(item?.base_url, endpoint)); return prefixMatches.length === 1 ? prefixMatches[0] : null }
-function healthState(provider) { return healthStateTone(healthFor(provider)?.state) }
-function healthLabel(provider) { return healthLabelValue(healthFor(provider)?.state) }
-function healthLatency(provider) { const health = healthFor(provider); return formatLatency(health?.latest_latency ?? health?.latency_ms ?? health?.latency) }
-function formatLatency(value) { const milliseconds = Number(value); if (!Number.isFinite(milliseconds) || milliseconds < 0) return '—'; return milliseconds < 1000 ? `${Math.round(milliseconds)} ms` : `${Number((milliseconds / 1000).toFixed(1))} 秒` }
-function healthAvailability(provider) { const value = healthFor(provider)?.availability ?? healthFor(provider)?.uptime; return Number.isFinite(Number(value)) ? `${Number(Number(value).toFixed(2))}%` : '—' }
-function healthTime(provider) { const value = healthFor(provider)?.last_checked || healthFor(provider)?.checked_at || healthFor(provider)?.updated_at; return value ? new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '—' }
-function normalizeHealthState(value) { const state = String(value || 'unknown').toLowerCase(); if (state === 'up') return 'healthy'; return ['healthy', 'degraded', 'recovering', 'down'].includes(state) ? state : 'unknown' }
-function healthStateTone(value) { return ({ healthy: 'healthy', degraded: 'warning', recovering: 'warning', down: 'down', unknown: 'unknown' })[normalizeHealthState(value)] }
-function historyEntries(history, limit) { const items = Array.isArray(history) ? history.slice(0, limit).reverse() : []; while (items.length < limit) items.unshift(null); return items }
-function historyMeta(entry) { if (!entry) return '暂无检测记录'; const latency = entry.latency_ms ?? entry.latency; return [formatHistoryTime(entry.recorded_at || entry.finished_at), healthLabelValue(entry.state), latency == null ? '' : formatLatency(latency)].filter(Boolean).join(' · ') }
-function historyReason(entry) { return entry?.error_summary || entry?.error_code || '' }
-function historyTitle(entry) { if (!entry) return '暂无检测记录'; return [historyMeta(entry), historyReason(entry) ? `原因：${historyReason(entry)}` : ''].filter(Boolean).join(' · ') }
-function healthLabelValue(value) { return ({ healthy: '可用', degraded: '有波动', recovering: '恢复中', down: '暂不可用', unknown: '等待检测' })[normalizeHealthState(value)] }
-function healthAvailabilityValue(value) { return Number.isFinite(Number(value)) ? `${Number(Number(value).toFixed(2))}%` : '—' }
-function healthLastChecked(providerHealth) { return formatHistoryTime(providerHealth?.last_checked || providerHealth?.checked_at || providerHealth?.updated_at) }
-function healthModels(providerHealth) { const automatic = Array.isArray(providerHealth?.models) ? providerHealth.models : []; const byName = new Map(automatic.map(model => [String(model?.model || ''), model])); const manual = providerHealth?.manual_history && typeof providerHealth.manual_history === 'object' ? providerHealth.manual_history : {}; const names = [...new Set([...(providerHealth?.display_models || []), ...automatic.map(model => model?.model), ...Object.keys(manual)].filter(Boolean))]; return names.map(name => { const model = byName.get(name); if (model) return { model: name, state: normalizeHealthState(model.state), availability: model.availability, latestLatency: model.latest_latency, history: model.history, source: 'automatic' }; const items = Array.isArray(manual[name]) ? manual[name] : []; return { model: name, state: items[0] ? (items[0].success ? 'healthy' : 'down') : 'unknown', availability: null, latestLatency: items[0]?.latency_ms, history: items.map(item => ({ ...item, state: item?.success ? 'healthy' : 'down' })), source: 'manual' } }) }
-function historyIndex(event, entries) { const rect = event.currentTarget.getBoundingClientRect(); const count = entries.length; if (!count || !rect.width) return -1; return Math.max(0, Math.min(count - 1, Math.floor(((event.clientX - rect.left) / rect.width) * count))) }
-function showHistoryDetail(entry, label, anchor) { if (!entry || !anchor) { if (!historyDetailPinned.value) hideHistoryDetail(); return } historyDetail.value = entry; historyDetailLabel.value = label; historyDetailAnchor.value = anchor; nextTick(positionHistoryDetail) }
-function handleHistoryPointerMove(event, entries, label) { if (event.pointerType && event.pointerType !== 'mouse' || historyDetailPinned.value) return; const index = historyIndex(event, entries); if (index >= 0) showHistoryDetail(entries[index], label, event.currentTarget.children[index]) }
-function handleHistoryPointerLeave(event) { if (event.pointerType === 'mouse' && !historyDetailPinned.value) hideHistoryDetail() }
-function handleHistoryClick(event, entries, label) { const index = historyIndex(event, entries); if (index < 0 || !entries[index]) return; historyDetailPinned.value = true; showHistoryDetail(entries[index], label, event.currentTarget.children[index]) }
-function hideHistoryDetail({ force = false } = {}) { if (historyDetailPinned.value && !force) return; historyDetailPinned.value = false; historyDetail.value = null; historyDetailLabel.value = ''; historyDetailAnchor.value = null; historyDetailStyle.value = {} }
-function positionHistoryDetail() { const anchor = historyDetailAnchor.value; const popover = historyDetailPopover.value; if (!anchor || !popover) return; const rect = anchor.getBoundingClientRect(); const popoverRect = popover.getBoundingClientRect(); const margin = 10; const left = Math.min(window.innerWidth - popoverRect.width - margin, Math.max(margin, rect.left + rect.width / 2 - popoverRect.width / 2)); const above = rect.top - popoverRect.height - 8; const top = above >= margin ? above : rect.bottom + 8; historyDetailStyle.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` } }
-function isHealthDetailsOpen(provider) { return Boolean(selectedHealth.value && healthFor(provider) === selectedHealth.value) }
-function openHealthDetails(provider, anchor) { if (healthAnchor.value === anchor && selectedHealth.value) { closeHealthDetails(); return } selectedUsage.value = null; closeRecoveryDetails(); hideHistoryDetail({ force: true }); selectedHealth.value = healthFor(provider); healthAnchor.value = anchor; nextTick(positionHealthDetails) }
-function closeHealthDetails() { selectedHealth.value = null; healthAnchor.value = null; healthPopoverStyle.value = {}; hideHistoryDetail({ force: true }) }
-function positionHealthDetails() { const anchor = healthAnchor.value; const popover = healthPopover.value; if (!anchor || !popover) return; const margin = 12; const gap = 8; const anchorRect = anchor.getBoundingClientRect(); const popoverRect = popover.getBoundingClientRect(); const left = Math.min(window.innerWidth - popoverRect.width - margin, Math.max(margin, anchorRect.right - popoverRect.width)); const below = anchorRect.bottom + gap; const above = anchorRect.top - popoverRect.height - gap; const top = below + popoverRect.height <= window.innerHeight - margin ? below : Math.max(margin, above); healthPopoverStyle.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` } }
-
 async function loadStatus() {
   if (props.active === false || document.hidden) return
   if (loading.value && providers.value.length) return
@@ -339,11 +325,107 @@ async function loadStatus() {
     const [payload, config] = await Promise.all([controlFetch(`/api/status?${queryParams}`), controlFetch('/api/ui-config')])
     status.value = payload
     uiConfig.value = config
-    if (!health.value && payload.health_status_url) loadHealth()
   } finally { loading.value = false }
 }
-async function loadHealth() { const url = status.value.health_status_url; if (!url) return; healthError.value = ''; try { const response = await fetch(url, { cache: 'no-store', mode: 'cors' }); if (!response.ok) throw new Error(`HTTP ${response.status}`); health.value = await response.json() } catch (error) { healthError.value = error.message } }
 async function selectProvider(provider) { if (provider.current || switchingId.value) return; switchingId.value = provider.provider_id; try { status.value = await controlFetch(`/api/providers/${encodeURIComponent(provider.provider_id)}/select?usage_window=${encodeURIComponent(usageWindow.value)}`, { method: 'POST' }) } finally { switchingId.value = '' } }
+async function setProviderBackup(provider, enabled) {
+  const providerIds = providers.value
+    .filter(item => item.provider_id === provider.provider_id ? enabled : item.backup_enabled)
+    .map(item => item.provider_id)
+  try {
+    status.value = await controlFetch(`/api/providers/backups?usage_window=${encodeURIComponent(usageWindow.value)}`, jsonOptions('POST', { provider_ids: providerIds }))
+  } catch (error) {
+    emit('notify', { title: '备用节点设置失败', detail: error.message || '本地中转没有接受这项设置。', tone: 'error' })
+  }
+}
+async function toggleFailover() {
+  if (failoverSaving.value) return
+  const current = status.value.retry || {}
+  const nextEnabled = !failoverEnabled.value
+  const payload = {
+    enabled: current.enabled !== false,
+    failover_enabled: nextEnabled,
+    failover_attempts_per_provider: Number(current.failover_attempts_per_provider ?? 2),
+    max_attempts: Number(current.max_attempts ?? 4),
+    delay_seconds: Number(current.delay_seconds ?? 1),
+    strategy: current.strategy || 'exponential',
+    max_delay_seconds: Number(current.max_delay_seconds ?? 30),
+    circuit_failure_threshold: Number(current.circuit_failure_threshold ?? 3),
+    circuit_cooldown_seconds: Number(current.circuit_cooldown_seconds ?? 30)
+  }
+  const params = usageWindow.value === 'custom' && customRange.value
+    ? `start_at=${customRange.value.startAt}&end_at=${customRange.value.endAt}`
+    : `usage_window=${encodeURIComponent(usageWindow.value)}`
+  failoverSaving.value = true
+  try {
+    status.value = await controlFetch(`/api/retry-policy?${params}`, jsonOptions('POST', payload))
+    emit('notify', { title: nextEnabled ? '备用节点切换已开启' : '备用节点切换已关闭', detail: '设置已保存，新请求将使用更新后的策略。' })
+  } catch (error) {
+    emit('notify', { title: '备用节点切换设置失败', detail: error.message || '本地中转没有接受这项设置。', tone: 'error' })
+  } finally {
+    failoverSaving.value = false
+  }
+}
+function positionProviderActions() {
+  const anchor = providerActionsButton.value
+  const popover = providerActionsPopover.value
+  if (!anchor || !popover) return
+  const margin = 8
+  const rect = anchor.getBoundingClientRect()
+  const menuRect = popover.getBoundingClientRect()
+  const left = Math.min(window.innerWidth - menuRect.width - margin, Math.max(margin, rect.right - menuRect.width))
+  const below = window.innerHeight - rect.bottom - margin
+  const above = rect.top - margin
+  const top = below >= menuRect.height || below >= above
+    ? rect.bottom + 6
+    : rect.top - menuRect.height - 6
+  providerActionsStyle.value = {
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(Math.min(window.innerHeight - menuRect.height - margin, Math.max(margin, top)))}px`
+  }
+}
+async function toggleProviderActions(provider, button) {
+  if (actionMenuProvider.value?.provider_id === provider.provider_id) {
+    closeProviderActions()
+    return
+  }
+  actionMenuProvider.value = provider
+  providerActionsButton.value = button
+  await nextTick()
+  positionProviderActions()
+}
+function closeProviderActions(restoreFocus = false) {
+  const button = providerActionsButton.value
+  actionMenuProvider.value = null
+  providerActionsButton.value = null
+  providerActionsStyle.value = {}
+  if (restoreFocus && button?.isConnected) nextTick(() => button.focus())
+}
+function handleProviderActionsOutside(event) {
+  if (event.target.closest?.('.provider-actions-popover, .provider-more-button')) return
+  closeProviderActions()
+}
+function handleProviderActionsKeydown(event) {
+  if (event.key === 'Escape' && actionMenuProvider.value) {
+    event.preventDefault()
+    closeProviderActions(true)
+  }
+}
+function handleProviderActionsScroll() { closeProviderActions() }
+async function runProviderAction(action) {
+  const provider = actionMenuProvider.value
+  closeProviderActions()
+  if (!provider) return
+  if (action === 'switch') await selectProvider(provider)
+  else if (action === 'backup') await setProviderBackup(provider, !provider.backup_enabled)
+  else if (action === 'edit') await openEdit(provider)
+  else if (action === 'mapping') await openModelMappings(provider)
+  else if (action === 'hide') await setProviderHidden(provider, !provider.hidden)
+}
+function toggleManagement() {
+  manageMode.value = !manageMode.value
+  if (!manageMode.value) closeProviderActions()
+}
 async function setProviderHidden(provider, hidden) { status.value = await controlFetch(`/api/providers/${encodeURIComponent(provider.provider_id)}/visibility?usage_window=${encodeURIComponent(usageWindow.value)}`, jsonOptions('POST', { hidden })) }
 function startDrag(provider) { if (manageMode.value && !query.value) draggedId.value = provider.provider_id }
 async function dropProvider(target) {
@@ -432,7 +514,27 @@ async function uploadStatus() {
 }
 function applyCustomRange(range) { customRange.value = range; usageWindow.value = 'custom'; loadStatus() }
 
-watch(() => props.active, active => { if (active) void loadStatus() })
-onMounted(() => { document.addEventListener('visibilitychange', loadStatus); loadStatus(); timer = window.setInterval(() => loadStatus(), 5000); window.addEventListener('resize', positionUsageHistory); window.addEventListener('resize', positionRecoveryDetails); window.addEventListener('resize', positionHealthDetails); window.addEventListener('resize', positionHistoryDetail) })
-onBeforeUnmount(() => { document.removeEventListener('visibilitychange', loadStatus); window.clearInterval(timer); window.removeEventListener('resize', positionUsageHistory); window.removeEventListener('resize', positionRecoveryDetails); window.removeEventListener('resize', positionHealthDetails); window.removeEventListener('resize', positionHistoryDetail) })
+watch(() => props.active, active => { if (active) void loadStatus(); else { closeProviderActions(); closeUsageHistory(); closeRecoveryDetails() } })
+watch(query, () => { if (actionMenuProvider.value) closeProviderActions() })
+onMounted(() => {
+  document.addEventListener('visibilitychange', loadStatus)
+  document.addEventListener('pointerdown', handleProviderActionsOutside)
+  document.addEventListener('keydown', handleProviderActionsKeydown)
+  loadStatus()
+  timer = window.setInterval(() => loadStatus(), 5000)
+  window.addEventListener('resize', positionUsageHistory)
+  window.addEventListener('resize', positionRecoveryDetails)
+  window.addEventListener('resize', positionProviderActions)
+  window.addEventListener('scroll', handleProviderActionsScroll, true)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', loadStatus)
+  document.removeEventListener('pointerdown', handleProviderActionsOutside)
+  document.removeEventListener('keydown', handleProviderActionsKeydown)
+  window.clearInterval(timer)
+  window.removeEventListener('resize', positionUsageHistory)
+  window.removeEventListener('resize', positionRecoveryDetails)
+  window.removeEventListener('resize', positionProviderActions)
+  window.removeEventListener('scroll', handleProviderActionsScroll, true)
+})
 </script>

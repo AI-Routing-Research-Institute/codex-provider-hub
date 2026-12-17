@@ -400,29 +400,38 @@ test("Vue templates preserve the original desktop console structure", () => {
   assert.match(connectionStrip, /固定连接/);
   assert.match(connectionStrip, /本机可用/);
   assert.match(connectionStrip, /数据来源/);
-  assert.match(providers, /class="workspace view-panel"/);
+  assert.match(providers, /class="workspace view-panel provider-workspace"/);
   assert.match(providers, /class="provider-pane"/);
   assert.match(providers, /class="routing-panel"/);
   assert.match(providers, /class="usage-summary"/);
-  assert.match(providers, /class="provider-list-shell"/);
-  assert.match(providers, /<span>配置<\/span>/);
-  assert.doesNotMatch(providers, /'认证'/);
-  assert.match(providers, /<span v-if="manageMode">操作<\/span>/);
-  assert.match(providers, /<div class="provider-meta">\s*<button v-if="showLaunchCommand"[^>]*title="复制临时启动命令"[^>]*>临时启动<\/button>\s*<button v-if="showStatusUpload && provider\.status_upload_supported"/);
-  assert.match(providers, /<div v-if="manageMode" class="provider-management-cell">/);
-  assert.match(styles, /\.provider-meta\s*\{[^}]*justify-content:\s*center[^}]*flex-wrap:\s*nowrap/s);
-  assert.match(styles, /\.provider-list-shell\.managing\s*\{[^}]*--provider-grid-columns:[^}]*184px 92px/s);
+  assert.match(providers, /class="provider-cards"/);
+  assert.match(providers, /class="provider-card-stats"/);
+  assert.match(providers, /formatProviderRecent\(provider\.provider_id\)/);
+  assert.match(providers, /last_request_at/);
+  assert.match(providers, /class="provider-card-footer"/);
+  assert.match(providers, /class="provider-more-button"[^>]*aria-haspopup="menu"/);
+  assert.match(providers, /<Teleport to="body">[\s\S]*class="provider-actions-popover"/);
+  assert.match(providers, /class="provider-action-option"[^>]*role="menuitem"/);
+  assert.match(providers, /runProviderAction\('backup'\)/);
+  assert.match(providers, /runProviderAction\('mapping'\)/);
+  assert.match(providers, /closeProviderActions\(true\)/);
+  assert.match(providers, /addEventListener\('pointerdown', handleProviderActionsOutside\)/);
+  assert.match(providers, /event\.key === 'Escape' && actionMenuProvider\.value/);
+  assert.match(providers, /addEventListener\('resize', positionProviderActions\)/);
+  assert.match(providers, /addEventListener\('scroll', handleProviderActionsScroll, true\)/);
+  assert.match(providers, /role="switch" :aria-checked="String\(failoverEnabled\)"/);
+  assert.match(providers, /\/api\/retry-policy\?\$\{params\}/);
+  assert.match(styles, /\.provider-cards\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/s);
+  assert.match(styles, /\.provider-actions-popover\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*120/s);
+  assert.match(styles, /\.provider-workspace\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) 360px/s);
+  assert.match(styles, /@media \(max-width: 620px\)[\s\S]*\.provider-cards \{ grid-template-columns: minmax\(0, 1fr\)/);
   assert.match(styles, /\.provider-editor\s*\{[^}]*position:\s*fixed[^}]*inset:\s*0[^}]*width:\s*min\(640px,[^}]*max-height:\s*min\(820px,[^}]*overflow-y:\s*auto[^}]*scrollbar-width:\s*none[^}]*margin:\s*auto/s);
   assert.match(styles, /\.provider-editor::\-webkit-scrollbar\s*\{\s*display:\s*none;/);
   assert.match(styles, /\.provider-editor form\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/s);
   assert.match(styles, /@media\s*\(max-width:\s*600px\)[\s\S]*\.provider-editor form\s*\{\s*grid-template-columns:\s*1fr;/s);
-  assert.match(styles, /@media\s*\(min-width:\s*601px\) and \(max-width:\s*1235px\)[\s\S]*\.provider-row\.managing \.provider-health-cell,[\s\S]*\.provider-row\.managing \.provider-request-cell\s*\{\s*display:\s*none;/s);
-  assert.match(styles, /grid-template-areas:\s*"state copy copy" "health health health" "request token token" "config config config"/);
-  assert.match(styles, /\.provider-row\.managing\s*\{[^}]*grid-template-areas:\s*"state copy management" "config config config" "health health health"/s);
-  const providerTitleStart = providers.indexOf('<div class="provider-title">');
-  const providerMetaStart = providers.indexOf('<div class="provider-meta">');
-  assert.ok(providerTitleStart >= 0 && providerMetaStart > providerTitleStart);
-  assert.doesNotMatch(providers.slice(providerTitleStart, providerMetaStart), /showStatusUpload/);
+  assert.match(styles, /\.provider-card\.current::before/);
+  assert.match(styles, /\.provider-card\.managing\s*\{[^}]*padding-left/);
+  assert.match(styles, /\.provider-card-footer \.provider-meta\s*\{[^}]*justify-content:\s*flex-start/s);
   assert.match(requests, /class="request-table-header"/);
   assert.match(requests, /class="request-row"/);
   assert.match(requests, />映射模型<\/span>/);
@@ -430,7 +439,7 @@ test("Vue templates preserve the original desktop console structure", () => {
   assert.match(requests, /item\.upstream_response_model \|\| '—'/);
   assert.match(requests, /item\.upstream_model_mismatch === true/);
   assert.match(requests, /item\.upstream_model \|\| '—'/);
-  assert.ok(providers.indexOf('class="search"') < providers.indexOf('class="time-window-control usage-window-wrap"'));
+  assert.ok(providers.indexOf('class="time-window-control usage-window-wrap"') < providers.indexOf('class="search"'));
   assert.ok(requests.indexOf('class="request-search"') < requests.indexOf('request-window-control'));
   assert.match(settings, /UiSelect/);
   assert.match(select, /role="listbox"/);
@@ -494,10 +503,29 @@ test("Vue templates preserve the original desktop console structure", () => {
   assert.match(styles, /\.request-table-header\s*\{[^}]*font-size:\s*var\(--font-meta\)/s);
   assert.match(styles, /\.request-row\s*\{[^}]*font-size:\s*var\(--font-body\)/s);
 
-  const smallFontSizes = styles.match(/font-size:\s*(?:9|10|11)px/g) ?? [];
-  assert.equal(smallFontSizes.length, 3);
+  assert.match(styles, /\.provider-card-stat > span \{ color: var\(--muted\); font-size: 9px; \}/);
+  assert.match(styles, /\.provider-card-stat > strong \{[^}]*font-size: 12px/s);
   assert.match(styles, /\.view-tab-count\s*\{[^}]*font-size:\s*9px/s);
   assert.match(styles, /\.provider-token-detail-icon\s*\{[^}]*font-size:\s*9px/s);
+});
+
+test("backup failover controls are exposed in both consoles", () => {
+  const providers = fs.readFileSync(path.join(root, "components", "ProvidersView.vue"), "utf8");
+  const settings = fs.readFileSync(path.join(root, "components", "SettingsView.vue"), "utf8");
+  const classicRoot = path.join(root, "..", "classic");
+  const classicHtml = fs.readFileSync(path.join(classicRoot, "index.html"), "utf8");
+  const classicApp = fs.readFileSync(path.join(classicRoot, "app.js"), "utf8");
+
+  assert.match(providers, /runProviderAction\('backup'\)/);
+  assert.match(providers, /actionMenuProvider\.backup_enabled \? '移出备用节点' : '设为备用节点'/);
+  assert.match(providers, /function setProviderBackup\(provider, enabled\)/);
+  assert.match(providers, /function toggleFailover\(\)/);
+  assert.match(providers, /failover_enabled: nextEnabled/);
+  assert.match(settings, /v-model="policy\.failover_enabled"/);
+  assert.match(settings, /failover_attempts_per_provider/);
+  assert.match(classicHtml, /id="failover-enabled"/);
+  assert.match(classicHtml, /id="failover-attempts-per-provider"/);
+  assert.match(classicApp, /\/api\/providers\/backups/);
 });
 
 test("Vue request view preserves upstream phase and timeout labels", () => {
@@ -519,10 +547,10 @@ test("Vue Token values use the classic compact formatter and labeled units", () 
 
   assert.match(providers, /import \{ formatTokenCount \} from '\.\.\/token-format\.js'/);
   assert.match(requests, /import \{ formatTokenCount \} from '\.\.\/token-format\.js'/);
-  assert.match(providers, /Token 总量<\/span><strong>\{\{ formatTokenCount\(usage\.total_tokens\) \}\}/);
-  assert.match(providers, /输入 Token<\/span><strong>\{\{ formatTokenCount\(usage\.input_tokens\) \}\}/);
-  assert.match(providers, /输出 Token<\/span><strong>\{\{ formatTokenCount\(usage\.output_tokens\) \}\}/);
-  assert.match(providers, /缓存 Token<\/span><strong>\{\{ formatTokenCount\(usage\.cached_tokens\) \}\}/);
+  assert.match(providers, /Token 总量 · \{\{ usageWindowLabel \}\}<\/span><strong>\{\{ formatTokenCount\(usage\.total_tokens\) \}\}/);
+  assert.match(providers, /<span>输入<\/span><strong>\{\{ formatTokenCount\(usage\.input_tokens\) \}\}/);
+  assert.match(providers, /<span>输出<\/span><strong>\{\{ formatTokenCount\(usage\.output_tokens\) \}\}/);
+  assert.match(providers, /<span>缓存<\/span><strong>\{\{ formatTokenCount\(usage\.cached_tokens\) \}\}/);
   assert.match(providers, /formatTokenCount\(providerUsage\(provider\.provider_id\)\.total_tokens\)/);
   assert.match(providers, /Token \{\{ formatTokenCount\(usageHistoryTotals\?\.total_tokens/);
   assert.match(requests, /'—' : formatTokenCount\(item\.total_tokens\)/);
@@ -635,8 +663,8 @@ test("modern toasts open at the top center without moving classic toasts", () =>
   assert.match(classicSource, /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "svg"\)/);
   assert.match(classicSource, /tone === "error" \? "M12 7v6m0 4h\.01" : "m6\.5 12\.5 3\.5 3\.5 7\.5-8"/);
   assert.doesNotMatch(classicSource, /icon\.textContent = tone === "error"/);
-  assert.match(classicHtml, /styles\.css\?v=32/);
-  assert.match(classicHtml, /app\.js\?v=38/);
+  assert.match(classicHtml, /styles\.css\?v=33/);
+  assert.match(classicHtml, /app\.js\?v=39/);
   assert.doesNotMatch(classicStyles, /\.toast-region\s*\{[^}]*top:/s);
 });
 
@@ -653,50 +681,20 @@ test("Vue recovery details load history and use dynamic popover positioning", ()
   assert.match(providers, /removeEventListener\('resize', positionRecoveryDetails\)/);
 });
 
-test("Vue provider health details use the clicked anchor and include model history", () => {
+test("provider cards keep server detection out of the directory view", () => {
   const providers = fs.readFileSync(path.join(root, "components", "ProvidersView.vue"), "utf8");
-  assert.match(providers, /openHealthDetails\(provider, \$event\.currentTarget\)/);
-  assert.match(providers, /healthLastChecked\(selectedHealth\)/);
-  assert.match(providers, /healthAvailabilityValue\(selectedHealth\.availability\)/);
-  assert.match(providers, /formatLatency\(selectedHealth\.latest_latency\)/);
-  assert.doesNotMatch(providers, /healthAvailability\(selectedHealth\)/);
-  assert.doesNotMatch(providers, /healthLatency\(selectedHealth\)/);
-  assert.match(providers, /healthModels\(selectedHealth\)/);
-  assert.match(providers, /historyEntries\(healthFor\(provider\)\?\.history, 16\)/);
-  assert.match(providers, /24h \{\{ healthAvailability\(provider\) \}\}/);
-  assert.match(providers, /<div class="provider-health-summary">/);
-  assert.match(providers, /function isHealthDetailsOpen\(provider\)/);
-  assert.match(providers, /const prefixMatches = candidates\.filter/);
-  assert.match(providers, /prefixMatches\.length === 1 \? prefixMatches\[0\] : null/);
-  assert.match(providers, /function historyEntries\(history, limit\)/);
-  assert.match(providers, /while \(items\.length < limit\)/);
-  assert.match(providers, /:title="historyTitle\(entry\)"/);
-  assert.match(providers, /function historyTitle\(entry\)/);
-  assert.match(providers, /handleHistoryPointerMove/);
-  assert.match(providers, /handleHistoryPointerLeave/);
-  assert.match(providers, /handleHistoryClick/);
-  assert.match(providers, /history-detail-popover show/);
-  assert.match(providers, /function positionHistoryDetail\(\)/);
-  assert.match(providers, /hideHistoryDetail\(\{ force: true \}\)/);
-  assert.match(providers, /history: model\.history/);
-  assert.match(providers, /historyEntries\(model\.history, 60\)/);
-  assert.match(providers, /`\$\{model\.model\} 最近检测历史`/);
-  assert.match(providers, /historyMeta\(historyDetail\)/);
-  assert.match(providers, /historyReason\(historyDetail\)/);
-  assert.match(providers, /healthStateTone\(entry\?\.state\)/);
-  assert.match(providers, /\['healthy', 'degraded', 'recovering', 'down'\]\.includes\(state\) \? state : 'unknown'/);
-  assert.match(providers, /function formatLatency\(value\)/);
-  assert.match(providers, /new Date\(value\)/);
-  assert.match(providers, /return formatLatency\(health\?\.latest_latency/);
-  assert.match(providers, /health\?\.latest_latency \?\? health\?\.latency_ms/);
-  assert.match(providers, /healthFor\(provider\)\?\.last_checked/);
-  assert.match(providers, /最近 60 次/);
-  assert.match(providers, /positionHealthDetails/);
-  assert.match(providers, /window\.addEventListener\('resize', positionHealthDetails\)/);
-  assert.match(providers, /window\.removeEventListener\('resize', positionHealthDetails\)/);
-  assert.doesNotMatch(providers, /style="top: 96px/);
+  assert.doesNotMatch(providers, /class="provider-card-health"/);
+  assert.doesNotMatch(providers, /class="provider-health-summary"/);
+  assert.doesNotMatch(providers, /检测详情/);
+  assert.doesNotMatch(providers, /最近 16 次检测/);
+  assert.doesNotMatch(providers, /selectedHealth/);
+  assert.doesNotMatch(providers, /historyDetail/);
+  assert.doesNotMatch(providers, /loadHealth/);
+  assert.match(providers, /class="provider-card-stats"/);
+  assert.match(providers, /class="provider-card-stat provider-token-cell"/);
+  assert.match(providers, /最近调用/);
   const styles = fs.readFileSync(path.join(root, "styles.css"), "utf8");
-  assert.doesNotMatch(styles, /provider-health-history\.full \.provider-health-mark \{ flex: 0 0 4px;/);
+  assert.match(styles, /\.provider-card-stat\.provider-token-cell \{[^}]*min-height: 0[^}]*background: transparent[^}]*box-shadow: none/s);
 });
 
 test("provider editor labels the model as a launch default", () => {

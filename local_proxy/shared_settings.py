@@ -119,6 +119,7 @@ def default_protocol_settings() -> dict[str, Any]:
         "schema_version": PROTOCOL_SETTINGS_VERSION,
         "selected_provider_id": None,
         "provider_order": [],
+        "backup_provider_ids": [],
         "hidden_provider_ids": [],
         "session_provider_overrides": {},
         "show_provider_launch_command": True,
@@ -242,7 +243,7 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
     selected = payload.get("selected_provider_id")
     if isinstance(selected, str) and selected.strip():
         settings["selected_provider_id"] = selected.strip()
-    for field_name in ("provider_order", "hidden_provider_ids"):
+    for field_name in ("provider_order", "backup_provider_ids", "hidden_provider_ids"):
         values = payload.get(field_name)
         if isinstance(values, list):
             settings[field_name] = list(
@@ -285,7 +286,7 @@ def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
     selected = settings.get("selected_provider_id")
     if isinstance(selected, str) and selected.strip():
         normalized["selected_provider_id"] = selected.strip()
-    for field_name in ("provider_order", "hidden_provider_ids"):
+    for field_name in ("provider_order", "backup_provider_ids", "hidden_provider_ids"):
         values = settings.get(field_name)
         if isinstance(values, Iterable) and not isinstance(values, (str, bytes)):
             normalized[field_name] = list(

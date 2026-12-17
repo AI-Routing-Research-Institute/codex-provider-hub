@@ -16,7 +16,8 @@ const classic = fs.readFileSync(path.join(root, "classic", "app.js"), "utf8");
 const classicStyles = fs.readFileSync(path.join(root, "classic", "styles.css"), "utf8");
 
 test("modern console manages provider model mappings", () => {
-  assert.match(modern, /@click\.stop="openModelMappings\(provider\)"[^>]*>映射</);
+  assert.match(modern, /runProviderAction\('mapping'\)/);
+  assert.match(modern, /模型映射/);
   assert.match(modern, /class="provider-editor model-mapping-editor"/);
   assert.match(modern, /本地模型[\s\S]*远端模型/);
   assert.match(modern, /\/model-mappings`/);
