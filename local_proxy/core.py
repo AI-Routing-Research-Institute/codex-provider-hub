@@ -2977,6 +2977,9 @@ class RouteSnapshot:
     started_wall_at: float
     session_provider_id: str | None = None
     attempt_started_at: float | None = None
+    failover_provider_ids: tuple[str, ...] = ()
+    failover_cursor: int = -1
+    failover_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -3169,6 +3172,8 @@ class RetryPolicy:
     max_delay_seconds: float = 30.0
     circuit_failure_threshold: int = 3
     circuit_cooldown_seconds: float = 30.0
+    failover_enabled: bool = False
+    failover_attempts_per_provider: int = 2
 
     def backoff(self, retry_index: int) -> float:
         multiplier = 2 ** min(retry_index, 32) if self.strategy == "exponential" else 1
@@ -3186,6 +3191,8 @@ class RetryPolicy:
             "max_delay_seconds": self.max_delay_seconds,
             "circuit_failure_threshold": self.circuit_failure_threshold,
             "circuit_cooldown_seconds": self.circuit_cooldown_seconds,
+            "failover_enabled": self.failover_enabled,
+            "failover_attempts_per_provider": self.failover_attempts_per_provider,
         }
 
 
@@ -3283,8 +3290,18 @@ def retry_policy_from_mapping(payload: Any) -> RetryPolicy:
     max_delay_seconds = payload.get("max_delay_seconds", 30.0)
     failure_threshold = payload.get("circuit_failure_threshold", 3)
     cooldown_seconds = payload.get("circuit_cooldown_seconds", 30.0)
+    failover_enabled = payload.get("failover_enabled", False)
+    failover_attempts_per_provider = payload.get("failover_attempts_per_provider", 2)
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be a boolean")
+    if not isinstance(failover_enabled, bool):
+        raise ValueError("failover_enabled must be a boolean")
+    if (
+        isinstance(failover_attempts_per_provider, bool)
+        or not isinstance(failover_attempts_per_provider, int)
+        or not 1 <= failover_attempts_per_provider <= 20
+    ):
+        raise ValueError("failover_attempts_per_provider is out of range")
     if (
         isinstance(max_attempts, bool)
         or not isinstance(max_attempts, int)
@@ -3310,6 +3327,8 @@ def retry_policy_from_mapping(payload: Any) -> RetryPolicy:
         max_delay_seconds=max_delay,
         circuit_failure_threshold=failure_threshold,
         circuit_cooldown_seconds=cooldown,
+        failover_enabled=failover_enabled,
+        failover_attempts_per_provider=failover_attempts_per_provider,
     )
 
 
@@ -3328,6 +3347,7 @@ class ProviderRouter:
         providers: Iterable[ProxyProvider],
         current_provider_id: str | None = None,
         session_provider_overrides: Mapping[str, str] | None = None,
+        backup_provider_ids: Iterable[str] = (),
     ) -> None:
         self._lock = threading.RLock()
         self._providers: dict[str, ProxyProvider] = {}
@@ -3350,6 +3370,13 @@ class ProviderRouter:
         )
         self._consecutive_failures: dict[str, int] = {}
         self._circuit_open_until: dict[str, float] = {}
+        self._backup_provider_ids = tuple(
+            dict.fromkeys(
+                provider_id
+                for provider_id in backup_provider_ids
+                if isinstance(provider_id, str) and provider_id
+            )
+        )
         self._session_provider_overrides = {
             str(thread_id): str(provider_id)
             for thread_id, provider_id in (session_provider_overrides or {}).items()
@@ -3372,6 +3399,26 @@ class ProviderRouter:
     def providers(self) -> tuple[ProxyProvider, ...]:
         with self._lock:
             return tuple(self._providers.values())
+
+    def backup_provider_ids(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(
+                provider_id
+                for provider_id in self._backup_provider_ids
+                if provider_id in self._providers
+            )
+
+    def set_backup_provider_ids(self, provider_ids: Iterable[str]) -> tuple[str, ...]:
+        with self._lock:
+            self._backup_provider_ids = tuple(
+                dict.fromkeys(
+                    provider_id
+                    for provider_id in provider_ids
+                    if isinstance(provider_id, str)
+                    and provider_id in self._providers
+                )
+            )
+            return self._backup_provider_ids
 
     def current_provider(self) -> ProxyProvider | None:
         with self._lock:
@@ -3427,22 +3474,89 @@ class ProviderRouter:
             return True
 
     def begin_request(
-        self, *, thread_id: str | None = None, lifecycle: ForwardRequestLifecycle | None = None,
+        self,
+        *,
+        thread_id: str | None = None,
+        lifecycle: ForwardRequestLifecycle | None = None,
+        failover_enabled: bool = False,
+        eligible_provider_ids: Iterable[str] | None = None,
     ) -> RouteSnapshot:
         with self._lock:
+            eligible_ids = (
+                None
+                if eligible_provider_ids is None
+                else frozenset(eligible_provider_ids)
+            )
             override_id = self._session_provider_overrides.get(thread_id or "")
-            provider = (
+            selected_provider = (
                 self._providers.get(override_id)
                 if override_id is not None
                 else self.current_provider()
             )
-            if provider is None:
+            if selected_provider is None:
                 if override_id is not None:
                     raise ProviderConfigurationError("会话指定的供应商当前不可用")
                 raise ProviderConfigurationError("没有可用于转发的 CC Switch 供应商")
-            open_until = self._circuit_open_until.get(provider.provider_id, 0.0)
-            if open_until > time.monotonic():
-                raise ProviderCircuitOpenError(open_until - time.monotonic())
+            configured_backups = tuple(
+                provider_id
+                for provider_id in self._backup_provider_ids
+                if provider_id in self._providers
+                and (eligible_ids is None or provider_id in eligible_ids)
+            )
+            if eligible_ids is not None and selected_provider.provider_id not in eligible_ids:
+                if not failover_enabled:
+                    raise ProviderConfigurationError("当前供应商与请求协议不兼容")
+                selected_provider = next(
+                    (
+                        self._providers[provider_id]
+                        for provider_id in configured_backups
+                        if self._providers[provider_id].has_credentials
+                    ),
+                    None,
+                )
+                if selected_provider is None:
+                    raise ProviderConfigurationError("没有与请求协议兼容的备用供应商")
+            if selected_provider.provider_id in configured_backups:
+                selected_index = configured_backups.index(selected_provider.provider_id)
+                configured_backups = (
+                    configured_backups[selected_index:]
+                    + configured_backups[:selected_index]
+                )
+            # The selected provider is an initial route, not implicitly a backup.
+            # Once D falls into A/B/C, subsequent cycles stay inside A/B/C.
+            failover_provider_ids = configured_backups if failover_enabled else ()
+            provider = selected_provider
+            failover_cursor = (
+                failover_provider_ids.index(provider.provider_id)
+                if provider.provider_id in failover_provider_ids else -1
+            )
+            now = time.monotonic()
+            if failover_provider_ids:
+                open_delays: list[float] = []
+                available: list[tuple[int, ProxyProvider]] = []
+                initial_candidates = ((failover_cursor, provider.provider_id),) + tuple(
+                    (index, provider_id)
+                    for index, provider_id in enumerate(failover_provider_ids)
+                    if provider_id != provider.provider_id
+                )
+                for index, provider_id in initial_candidates:
+                    candidate = self._providers.get(provider_id)
+                    if candidate is None or not candidate.has_credentials:
+                        continue
+                    open_until = self._circuit_open_until.get(provider_id, 0.0)
+                    if open_until > now:
+                        open_delays.append(open_until - now)
+                        continue
+                    available.append((index, candidate))
+                if not available:
+                    if open_delays:
+                        raise ProviderCircuitOpenError(min(open_delays))
+                    raise ProviderConfigurationError("备用供应商中没有可用的认证配置")
+                failover_cursor, provider = available[0]
+            else:
+                open_until = self._circuit_open_until.get(provider.provider_id, 0.0)
+                if open_until > now:
+                    raise ProviderCircuitOpenError(open_until - now)
             self._active[provider.provider_id] = self._active.get(provider.provider_id, 0) + 1
             self._total_requests += 1
             self._request_sequence += 1
@@ -3452,6 +3566,9 @@ class ProviderRouter:
                 started_at=time.monotonic(),
                 started_wall_at=time.time(),
                 session_provider_id=override_id,
+                failover_provider_ids=failover_provider_ids,
+                failover_cursor=failover_cursor,
+                failover_enabled=failover_enabled,
             )
             if lifecycle is not None:
                 lifecycle.snapshot = snapshot
@@ -3605,7 +3722,56 @@ class ProviderRouter:
                     False,
                 )
 
-            previous_id = snapshot.provider.provider_id
+            routed = self._move_request_provider(
+                snapshot,
+                provider,
+                session_provider_id=override_id,
+            )
+            return replace(routed, session_provider_id=override_id), True
+
+    def route_retry_to_backup(
+        self,
+        snapshot: RouteSnapshot,
+        *,
+        attempts_on_provider: int,
+        max_attempts_per_provider: int,
+    ) -> tuple[RouteSnapshot, bool]:
+        if (
+            not snapshot.failover_enabled
+            or not snapshot.failover_provider_ids
+            or attempts_on_provider < max_attempts_per_provider
+        ):
+            return snapshot, False
+        with self._lock:
+            count = len(snapshot.failover_provider_ids)
+            now = time.monotonic()
+            for offset in range(1, count + 1):
+                cursor = (snapshot.failover_cursor + offset) % count
+                provider_id = snapshot.failover_provider_ids[cursor]
+                if provider_id == snapshot.provider.provider_id:
+                    continue
+                provider = self._providers.get(provider_id)
+                if provider is None or not provider.has_credentials:
+                    continue
+                if self._circuit_open_until.get(provider_id, 0.0) > now:
+                    continue
+                return self._move_request_provider(
+                    snapshot,
+                    provider,
+                    failover_cursor=cursor,
+                ), True
+            return snapshot, False
+
+    def _move_request_provider(
+        self,
+        snapshot: RouteSnapshot,
+        provider: ProxyProvider,
+        *,
+        session_provider_id: str | None = None,
+        failover_cursor: int | None = None,
+    ) -> RouteSnapshot:
+        previous_id = snapshot.provider.provider_id
+        if provider.provider_id != previous_id:
             remaining = max(0, self._active.get(previous_id, 1) - 1)
             if remaining:
                 self._active[previous_id] = remaining
@@ -3628,11 +3794,20 @@ class ProviderRouter:
                     kind=progress.kind,
                     summary=progress.summary,
                 )
-
-            return (
-                replace(snapshot, provider=provider, session_provider_id=override_id),
-                True,
-            )
+        return replace(
+            snapshot,
+            provider=provider,
+            session_provider_id=(
+                snapshot.session_provider_id
+                if session_provider_id is None
+                else session_provider_id
+            ),
+            failover_cursor=(
+                snapshot.failover_cursor
+                if failover_cursor is None
+                else failover_cursor
+            ),
+        )
 
     def finish_request(
         self,
@@ -3847,8 +4022,10 @@ def create_proxy_app(
     on_provider_selected: Callable[[str], None] | None = None,
     on_session_provider_override_changed: Callable[[str, str | None], None] | None = None,
     hidden_provider_ids: Iterable[str] = (),
+    backup_provider_ids: Iterable[str] | None = None,
     provider_order: Iterable[str] = (),
     on_hidden_provider_ids_changed: Callable[[tuple[str, ...]], None] | None = None,
+    on_backup_provider_ids_changed: Callable[[tuple[str, ...]], None] | None = None,
     on_provider_order_changed: Callable[[tuple[str, ...]], None] | None = None,
     on_shutdown_requested: Callable[[], None] | None = None,
     config_fragment: Callable[[], str] | None = None,
@@ -3909,6 +4086,8 @@ def create_proxy_app(
     active_provider_order = [
         provider_id for provider_id in provider_order if isinstance(provider_id, str)
     ]
+    if backup_provider_ids is not None:
+        router.set_backup_provider_ids(backup_provider_ids)
     upstream_client = client
     if upstream_client is None:
         upstream_client = (
@@ -4494,8 +4673,46 @@ def create_proxy_app(
         with preferences_lock:
             active_provider_order[:] = requested
             saved_order = tuple(active_provider_order)
+            backup_set = set(router.backup_provider_ids())
+            saved_backups = router.set_backup_provider_ids(
+                item for item in requested if item in backup_set
+            )
         if on_provider_order_changed is not None:
             on_provider_order_changed(saved_order)
+        if on_backup_provider_ids_changed is not None:
+            on_backup_provider_ids_changed(saved_backups)
+        return public_status_for_request(request)
+
+    @app.post("/control/api/providers/backups", include_in_schema=False)
+    async def control_provider_backups(request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        try:
+            payload = await request.json()
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return JSONResponse(status_code=422, content={"detail": "备用供应商设置格式无效"})
+        requested = payload.get("provider_ids") if isinstance(payload, dict) else None
+        providers = router.providers()
+        by_id = {provider.provider_id: provider for provider in providers}
+        if (
+            not isinstance(requested, list)
+            or any(not isinstance(item, str) for item in requested)
+            or len(set(requested)) != len(requested)
+            or any(item not in by_id for item in requested)
+            or any(
+                provider_selectable is not None
+                and not provider_selectable(by_id[item])
+                for item in requested
+            )
+        ):
+            return JSONResponse(status_code=422, content={"detail": "备用列表只能包含当前协议可用且不重复的供应商"})
+        backup_set = set(requested)
+        with preferences_lock:
+            saved_backups = router.set_backup_provider_ids(
+                item.provider_id for item in providers if item.provider_id in backup_set
+            )
+        if on_backup_provider_ids_changed is not None:
+            on_backup_provider_ids_changed(saved_backups)
         return public_status_for_request(request)
 
     @app.post("/control/api/refresh", include_in_schema=False)
@@ -4542,10 +4759,19 @@ def create_proxy_app(
         if allowed_proxy_paths is not None and upstream_path.strip("/") not in allowed_proxy_paths:
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
         current_provider = router.current_provider()
+        policy = active_retry_policy_store.get()
+        eligible_ids = (
+            tuple(provider.provider_id for provider in router.providers() if provider_selectable(provider))
+            if provider_selectable is not None else None
+        )
         if (
             current_provider is not None
             and provider_selectable is not None
             and not provider_selectable(current_provider)
+            and not (
+                policy.enabled and policy.failover_enabled
+                and set(router.backup_provider_ids()).intersection(eligible_ids or ())
+            )
         ):
             return JSONResponse(
                 status_code=503,
@@ -4569,7 +4795,7 @@ def create_proxy_app(
             request,
             upstream_path,
             client_selector=client_selector,
-            retry_policy=active_retry_policy_store.get(),
+            retry_policy=policy,
             retry_sleep=retry_sleep,
             usage_store=usage_store,
             request_debug_store=_active_request_debug_store(request_debug_store, runtime_timeouts),
@@ -4586,6 +4812,7 @@ def create_proxy_app(
             ),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
+            eligible_provider_ids=eligible_ids,
         )
 
     return app
@@ -4645,6 +4872,7 @@ def _public_control_status(
             draining_by_provider.get(detail.provider_id, 0) + 1
         )
     hidden = set(hidden_provider_ids)
+    backup_ids = set(router.backup_provider_ids())
     recent_errors = [
         {
             "request_id": error.request_id,
@@ -4760,6 +4988,7 @@ def _public_control_status(
                 "name": provider.name,
                 "endpoint": provider.display_endpoint,
                 "current": provider.provider_id == current_id,
+                "backup_enabled": provider.provider_id in backup_ids,
                 "has_credentials": provider.has_credentials,
                 "wire_api": provider.wire_api,
                 "active_requests": status.active_by_provider.get(provider.provider_id, 0),
@@ -5445,6 +5674,7 @@ async def _forward_request(
     conversation_turn_limit_enabled: bool = False,
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
+    eligible_provider_ids: Iterable[str] | None = None,
 ):
     thread_id = _codex_thread_id(request.headers)
     coordinator = session_request_coordinator or SessionRequestCoordinator()
@@ -5484,6 +5714,7 @@ async def _forward_request(
             conversation_turn_limit_enabled=conversation_turn_limit_enabled,
             stream_idle_timeout_seconds=stream_idle_timeout_seconds,
             upstream_response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
+            eligible_provider_ids=eligible_provider_ids,
         )
         response = await asyncio.create_task(forward)
     except PreResponseClientDisconnected:
@@ -5539,9 +5770,17 @@ async def _forward_request_with_lease(
     conversation_turn_limit_enabled: bool = False,
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
+    eligible_provider_ids: Iterable[str] | None = None,
 ):
     try:
-        snapshot = router.begin_request(thread_id=thread_id, lifecycle=lifecycle)
+        snapshot = router.begin_request(
+            thread_id=thread_id,
+            lifecycle=lifecycle,
+            failover_enabled=(
+                retry_policy.enabled and retry_policy.failover_enabled
+            ),
+            eligible_provider_ids=eligible_provider_ids,
+        )
     except ProviderCircuitOpenError as exc:
         return JSONResponse(
             status_code=503,
@@ -5723,6 +5962,7 @@ async def _forward_request_with_lease(
         if trimmed is not None:
             upstream_request_body = trimmed
     reroute_before_attempt = True
+    attempts_on_provider = 0
     recorded_model = model
     while True:
         if lifecycle.stop_requested:
@@ -5730,7 +5970,7 @@ async def _forward_request_with_lease(
         debug_attempt: RequestDebugAttempt | None = None
         lifecycle.retry_count = max(0, attempt - 1)
         response_body_decoded = False
-        if attempt > 1 and reroute_before_attempt:
+        if attempt > 1 and reroute_before_attempt and not snapshot.failover_enabled:
             snapshot, _ = router.route_retry_to_current(snapshot)
             lifecycle.snapshot = snapshot
         reroute_before_attempt = True
@@ -5897,6 +6137,7 @@ async def _forward_request_with_lease(
             if lifecycle.stop_requested:
                 raise asyncio.CancelledError
             disconnect_monitor.start()
+            attempts_on_provider += 1
             upstream_response = await disconnect_monitor.run(
                 _send_upstream_response(
                     attempt_client,
@@ -5930,6 +6171,11 @@ async def _forward_request_with_lease(
                     if attempt_protocol_adapter is not None
                     else _retry_kind(upstream_response)
                 )
+                if retry_kind is None and snapshot.failover_enabled:
+                    retry_kind = _retry_kind(
+                        upstream_response,
+                        retry_all_http_errors=True,
+                    )
             if retry_kind is None:
                 if upstream_response.is_stream_consumed:
                     first_chunk = upstream_response.content or None
@@ -5973,6 +6219,16 @@ async def _forward_request_with_lease(
                         retry_kind = None
                     else:
                         final_error = retry_kind or "malformed_response"
+                if (
+                    retry_kind is None
+                    and first_chunk is None
+                    and snapshot.failover_enabled
+                    and 200 <= upstream_response.status_code < 300
+                    and _is_generation_path(upstream_path)
+                ):
+                    retry_kind = "empty_response"
+                    retry_summary = "上游返回成功状态，但响应内容为空"
+                    final_error = retry_kind
                 if (
                     retry_kind is None
                     and first_chunk is not None
@@ -6034,6 +6290,37 @@ async def _forward_request_with_lease(
                         final_error = retry_kind
                 if (
                     retry_kind is None
+                    and snapshot.failover_enabled
+                    and upstream_response.status_code >= 400
+                ):
+                    retry_kind = (
+                        "rate_limited"
+                        if upstream_response.status_code == 429
+                        else f"http_{upstream_response.status_code}"
+                    )
+                    final_error = retry_kind
+                if (
+                    retry_kind is None
+                    and first_chunk is not None
+                    and snapshot.failover_enabled
+                    and (
+                        upstream_response.headers.get("content-type", "")
+                        .partition(";")[0].strip().casefold()
+                        in {"application/json", "application/problem+json"}
+                        or first_chunk.lstrip().startswith(b"{")
+                    )
+                ):
+                    assert stream is not None
+                    first_chunk, stream, retry_kind, retry_summary = (
+                        await disconnect_monitor.run(
+                            _inspect_json_error_before_output(first_chunk, stream)
+                        )
+                    )
+                    lifecycle.stream = stream
+                    if retry_kind is not None:
+                        final_error = retry_kind
+                if (
+                    retry_kind is None
                     and first_chunk is not None
                     and _is_event_stream(upstream_response)
                     and retry_policy.enabled
@@ -6051,6 +6338,17 @@ async def _forward_request_with_lease(
                                 first_chunk,
                                 stream,
                                 decision=(
+                                    lambda buffered, **kwargs: _failover_sse_decision(
+                                        buffered,
+                                        decision=(
+                                            attempt_protocol_adapter.sse_preflight_decision
+                                            if attempt_protocol_adapter is not None
+                                            else _sse_preflight_decision
+                                        ),
+                                        retry_all_errors=snapshot.failover_enabled,
+                                        **kwargs,
+                                    )
+                                ) if snapshot.failover_enabled else (
                                     attempt_protocol_adapter.sse_preflight_decision
                                     if attempt_protocol_adapter is not None
                                     else _sse_preflight_decision
@@ -6162,9 +6460,22 @@ async def _forward_request_with_lease(
         failed_provider_id = snapshot.provider.provider_id
         rerouted = False
         if retry_kind != "request_item_id_repair":
-            snapshot, rerouted = router.route_retry_to_current(snapshot)
+            previous_cursor = snapshot.failover_cursor
+            if snapshot.failover_enabled:
+                snapshot, rerouted = router.route_retry_to_backup(
+                    snapshot,
+                    attempts_on_provider=attempts_on_provider,
+                    max_attempts_per_provider=(
+                        retry_policy.failover_attempts_per_provider
+                    ),
+                )
+                if rerouted:
+                    attempts_on_provider = 0
+            else:
+                snapshot, rerouted = router.route_retry_to_current(snapshot)
             if rerouted:
-                retry_delay = 0.0
+                if not snapshot.failover_enabled or snapshot.failover_cursor > previous_cursor:
+                    retry_delay = 0.0
             # A cancellation during backoff has no new in-flight attempt.
             lifecycle.snapshot = replace(snapshot, attempt_started_at=None)
             router.record_retry(
@@ -6516,13 +6827,19 @@ async def _forward_request_with_lease(
     )
 
 
-def _retry_kind(response: httpx.Response) -> str | None:
+def _retry_kind(
+    response: httpx.Response,
+    *,
+    retry_all_http_errors: bool = False,
+) -> str | None:
     if _is_html_404_response(response):
         return "http_404"
-    if response.status_code in RETRYABLE_STATUS_CODES:
-        return f"http_{response.status_code}"
     if response.status_code == 429:
         return "rate_limited"
+    if retry_all_http_errors and response.status_code >= 400 and response.status_code != 400:
+        return f"http_{response.status_code}"
+    if response.status_code in RETRYABLE_STATUS_CODES:
+        return f"http_{response.status_code}"
     return None
 
 
@@ -6532,6 +6849,59 @@ def _is_html_404_response(response: httpx.Response) -> bool:
     content_type = response.headers.get("content-type", "")
     media_type = content_type.partition(";")[0].strip().casefold()
     return media_type in HTML_ERROR_CONTENT_TYPES
+
+
+async def _inspect_json_error_before_output(
+    first_chunk: bytes,
+    stream: AsyncIterator[bytes],
+) -> tuple[bytes | None, AsyncIterator[bytes], str | None, str | None]:
+    """Inspect a bounded JSON prefix without consuming or changing success bytes."""
+    buffered = bytearray(first_chunk[:RETRY_ERROR_BODY_BYTES])
+    remainder = first_chunk[RETRY_ERROR_BODY_BYTES:]
+    deadline = asyncio.get_running_loop().time() + RETRY_ERROR_READ_TIMEOUT_SECONDS
+    while True:
+        root = _decode_json(bytes(buffered))
+        if isinstance(root, dict):
+            response = root.get("response")
+            response = response if isinstance(response, dict) else {}
+            failed = (
+                root.get("type") in ("error", "response.failed", "response.incomplete")
+                or root.get("status") in ("failed", "incomplete")
+                or response.get("status") in ("failed", "incomplete")
+                or any(node.get("error") is not None for node in (root, response))
+            )
+            if failed:
+                kind, summary = _embedded_retry_failure(root, "")
+                error = root.get("error") or response.get("error")
+                message = error.get("message") if isinstance(error, dict) else error
+                return None, stream, kind or "upstream_error", summary or _sanitize_retry_summary(
+                    str(message) if message is not None else "上游 JSON 返回错误"
+                )
+        if root is not None or len(buffered) >= RETRY_ERROR_BODY_BYTES:
+            return bytes(buffered), _resume_async_iterator(stream, prefix=remainder), None, None
+        remaining_time = deadline - asyncio.get_running_loop().time()
+        if remaining_time <= 0:
+            return bytes(buffered), stream, None, None
+        pending = asyncio.create_task(anext(stream))
+        try:
+            done, _ = await asyncio.wait({pending}, timeout=remaining_time)
+            if not done:
+                return bytes(buffered), _resume_async_iterator(stream, pending=pending), None, None
+            chunk = pending.result()
+        except StopAsyncIteration:
+            if not bytes(buffered).strip():
+                return None, stream, "empty_response", "上游返回成功状态，但 JSON 响应内容为空"
+            return bytes(buffered), stream, None, None
+        except httpx.HTTPError as exc:
+            return None, stream, "stream_start", _exception_retry_summary("stream_start", exc)
+        except BaseException:
+            pending.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await pending
+            raise
+        remaining = RETRY_ERROR_BODY_BYTES - len(buffered)
+        buffered.extend(chunk[:remaining])
+        remainder = chunk[remaining:]
 
 
 async def _inspect_http_400_before_output(
@@ -6951,6 +7321,37 @@ def _sse_preflight_decision(
         if _sse_event_commits_response(root, event_name):
             return "commit", None, None
     return "wait", None, None
+
+
+def _failover_sse_decision(
+    buffered: bytes,
+    *,
+    decision: Callable[..., tuple[str, str | None, str | None]],
+    retry_all_errors: bool,
+    end_of_stream: bool = False,
+) -> tuple[str, str | None, str | None]:
+    if retry_all_errors:
+        normalized = buffered.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        events = normalized.split(b"\n\n")
+        for event in (events if end_of_stream else events[:-1]):
+            name, payload = _sse_event_payload(event)
+            root = _decode_json(payload) if payload is not None else None
+            if not isinstance(root, dict):
+                continue
+            event_type = root.get("type") or name
+            if event_type in {"error", "response.failed", "response.incomplete"}:
+                kind, summary = _embedded_retry_failure(root, name)
+                response = root.get("response")
+                error = response.get("error") if isinstance(response, dict) else root.get("error")
+                message = error.get("message") if isinstance(error, dict) else None
+                return "retry", kind or "upstream_error", summary or _sanitize_retry_summary(
+                    message or "上游流返回失败事件"
+                )
+            # Respect the protocol's commit boundary so a later failure cannot
+            # discard text/tool output from an earlier event in the same chunk.
+            if decision(event + b"\n\n", end_of_stream=True)[0] == "commit":
+                break
+    return decision(buffered, end_of_stream=end_of_stream)
 
 
 class SSECapacityFailureCapture:

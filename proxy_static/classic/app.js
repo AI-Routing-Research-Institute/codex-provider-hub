@@ -152,10 +152,11 @@ const addProviderButton = document.querySelector("#add-provider");
 const importProvidersButton = document.querySelector("#import-providers");
 const providerImportMode = document.querySelector("#provider-import-mode");
 const providerMetaHeader = document.querySelector("#provider-meta-header");
-const healthSource = document.querySelector("#health-source");
-const healthSourceDot = document.querySelector("#health-source-dot");
-const healthSourceText = document.querySelector("#health-source-text");
-const healthRefreshButton = document.querySelector("#health-refresh-button");
+const providerActionsMenu = document.querySelector("#provider-actions-menu");
+const providerFailoverToggle = document.querySelector("#provider-failover-toggle");
+let providerActionsAnchor = null;
+let providerActionsId = null;
+let failoverSaving = false;
 const footerMessage = document.querySelector("#footer-message");
 const retryForm = document.querySelector("#retry-form");
 const runtimeForm = document.querySelector("#runtime-form");
@@ -1154,6 +1155,11 @@ function renderRecoveryErrors(retry, { appended = false } = {}) {
 
 function populateRetryForm(retry) {
   document.querySelector("#retry-enabled").checked = retry.enabled !== false;
+  document.querySelector("#failover-enabled").checked = retry.failover_enabled === true;
+  document.querySelector("#failover-attempts-per-provider").value = String(
+    retry.failover_attempts_per_provider ?? 2,
+  );
+  updateFailoverControls();
   document.querySelector("#max-attempts").value = String(retry.max_attempts ?? 4);
   document.querySelector("#delay-seconds").value = String(retry.delay_seconds ?? 1);
   document.querySelector("#retry-strategy").value = retry.strategy || "exponential";
@@ -1167,6 +1173,10 @@ function populateRetryForm(retry) {
 function retryPayloadFromForm() {
   return {
     enabled: document.querySelector("#retry-enabled").checked,
+    failover_enabled: document.querySelector("#failover-enabled").checked,
+    failover_attempts_per_provider: Number(
+      document.querySelector("#failover-attempts-per-provider").value,
+    ),
     max_attempts: Number(document.querySelector("#max-attempts").value),
     delay_seconds: Number(document.querySelector("#delay-seconds").value),
     strategy: document.querySelector("#retry-strategy").value,
@@ -1178,11 +1188,18 @@ function retryPayloadFromForm() {
 
 function renderSettingsSummary() {
   const policy = retryPayloadFromForm();
+  updateFailoverControls();
   const state = document.querySelector("#settings-state");
   state.lastChild.textContent = policy.enabled ? "自动恢复已启用" : "自动恢复已关闭";
   document.querySelector("#settings-summary").textContent = policy.enabled
-    ? `${policy.max_attempts === -1 ? "无限重试" : `最多尝试 ${policy.max_attempts} 次`}，首次等待 ${policy.delay_seconds} 秒`
-    : `临时错误将直接返回 ${uiConfig.client_name}`;
+    ? `${policy.max_attempts === -1 ? "无限重试" : `最多尝试 ${policy.max_attempts} 次`}，${policy.failover_enabled ? `每个节点最多尝试 ${policy.failover_attempts_per_provider} 次后切换` : "备用节点切换关闭"}，首次等待 ${policy.delay_seconds} 秒`
+    : `上游错误将直接返回 ${uiConfig.client_name}`;
+}
+
+function updateFailoverControls() {
+  const disabled = !document.querySelector("#retry-enabled").checked
+    || !document.querySelector("#failover-enabled").checked;
+  document.querySelector("#failover-attempts-per-provider").disabled = disabled;
 }
 
 function formatRetryKind(kind) {
@@ -2895,40 +2912,6 @@ function closeProviderHealthPopover() {
   hideHistoryDetail({ force: true });
 }
 
-function renderHealthSourceStatus() {
-  const configuredUrl = healthStatusUrl();
-  if (!configuredUrl) {
-    healthSource.dataset.state = "unknown";
-    healthSourceDot.className = "health-source-dot unknown";
-    healthSourceText.textContent = "未配置服务器检测地址";
-    healthRefreshButton.disabled = true;
-    return;
-  }
-  const freshnessValue = latestHealthStatus?.last_checked ||
-    latestHealthStatus?.generated_at;
-  const dataStatus = healthStatusError
-    ? "error"
-    : latestHealthStatus?.data_status || "unknown";
-  healthSource.dataset.state = dataStatus;
-  healthSourceDot.className = "health-source-dot " + dataStatus;
-  if (!latestHealthStatus) {
-    healthSourceText.textContent = healthStatusError
-      ? "服务器检测数据暂不可用"
-      : "正在读取服务器检测数据";
-  } else if (healthStatusError) {
-    healthSourceText.textContent = "服务器检测数据 · " +
-      formatRelativeHealthTime(freshnessValue) +
-      "（刷新失败）";
-  } else if (dataStatus === "stale") {
-    healthSourceText.textContent = "服务器检测数据已过期 · " +
-      formatRelativeHealthTime(freshnessValue);
-  } else {
-    healthSourceText.textContent = "服务器检测数据 · " +
-      formatRelativeHealthTime(freshnessValue);
-  }
-  healthRefreshButton.disabled = healthRequestActive;
-}
-
 function renderUsageSummary() {
   const total = latestStatus?.usage?.total || {};
   document.querySelector("#usage-total").textContent = formatTokenCount(total.total_tokens);
@@ -2941,22 +2924,128 @@ function renderUsageSummary() {
   estimatedNote.textContent = estimated > 0 ? `含 ${estimated} 个估算请求` : "";
 }
 
+function closeProviderActions(restoreFocus = false) {
+  const anchor = providerActionsAnchor;
+  anchor?.setAttribute("aria-expanded", "false");
+  providerActionsMenu.hidden = true;
+  providerActionsAnchor = null;
+  providerActionsId = null;
+  if (restoreFocus && anchor?.isConnected) anchor.focus();
+}
+
+function positionProviderActions() {
+  if (!providerActionsAnchor?.isConnected || providerActionsMenu.hidden) return;
+  const anchor = providerActionsAnchor.getBoundingClientRect();
+  const rect = providerActionsMenu.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.max(margin, Math.min(anchor.right - rect.width, window.innerWidth - rect.width - margin));
+  const below = anchor.bottom + 6;
+  const top = below + rect.height <= window.innerHeight - margin ? below : Math.max(margin, anchor.top - rect.height - 6);
+  providerActionsMenu.style.left = `${Math.round(left)}px`;
+  providerActionsMenu.style.top = `${Math.round(top)}px`;
+}
+
+function openProviderActions(provider, anchor) {
+  closeProviderActions();
+  closeUsageHistoryPopover();
+  closeActiveSessionsPopover();
+  if (!anchor) return;
+  providerActionsAnchor = anchor;
+  providerActionsId = provider.provider_id;
+  anchor.setAttribute("aria-expanded", "true");
+  const heading = document.createElement("div");
+  heading.className = "provider-actions-heading";
+  heading.append(Object.assign(document.createElement("strong"), { textContent: `${provider.name} · 操作` }));
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "provider-actions-close";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "关闭菜单");
+  close.addEventListener("click", () => closeProviderActions(true));
+  heading.append(close);
+  providerActionsMenu.replaceChildren(heading);
+  const addAction = (label, action, disabled = false) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "provider-action-option";
+    button.textContent = label;
+    button.disabled = disabled;
+    button.setAttribute("role", "menuitem");
+    button.addEventListener("click", () => { closeProviderActions(); void action(); });
+    providerActionsMenu.append(button);
+  };
+  addAction(provider.current ? "当前正在使用" : "切换到此供应商", () => selectProvider(provider), provider.current);
+  addAction(provider.backup_enabled ? "移出备用节点" : "设为备用节点", () => setProviderBackup(provider, !provider.backup_enabled), !provider.backup_enabled && (!provider.has_credentials || provider.compatible === false));
+  if (uiConfig.features.provider_catalog === true) {
+    addAction("编辑供应商", () => openProviderEditor(provider.provider_id));
+    addAction("模型映射", () => openModelMappingEditor(provider));
+  }
+  addAction(provider.hidden ? "恢复显示" : "隐藏供应商", () => setProviderHidden(provider, !provider.hidden), provider.current);
+  providerActionsMenu.hidden = false;
+  positionProviderActions();
+}
+
+function renderProviderFailover() {
+  const retry = latestStatus?.retry || {};
+  providerFailoverToggle.disabled = failoverSaving || !latestStatus;
+  providerFailoverToggle.setAttribute("aria-checked", String(retry.failover_enabled === true));
+  document.querySelector("#provider-failover-description").textContent = failoverSaving ? "正在保存…" : retry.failover_enabled
+    ? (retry.enabled === false ? "需在重试设置开启自动重试" : "失败后自动切换") : "自动切换已关闭";
+}
+
+async function toggleProviderFailover() {
+  if (failoverSaving || !latestStatus) return;
+  const retry = latestStatus.retry || {};
+  const enabled = retry.failover_enabled !== true;
+  const payload = {
+    enabled: retry.enabled !== false,
+    failover_enabled: enabled,
+    failover_attempts_per_provider: retry.failover_attempts_per_provider ?? 2,
+    max_attempts: retry.max_attempts ?? 4,
+    delay_seconds: retry.delay_seconds ?? 1,
+    strategy: retry.strategy || "exponential",
+    max_delay_seconds: retry.max_delay_seconds ?? 30,
+    circuit_failure_threshold: retry.circuit_failure_threshold ?? 3,
+    circuit_cooldown_seconds: retry.circuit_cooldown_seconds ?? 30,
+  };
+  failoverSaving = true;
+  controlRequestActive = true;
+  statusRequestSequence += 1;
+  renderProviderFailover();
+  try {
+    const response = await fetch(`${controlUrl("/api/retry-policy")}?${timeRangeParams("usage")}`, {
+      method: "POST", headers: { ...CONTROL_HEADER, "Content-Type": "application/json" },
+      body: JSON.stringify(payload), cache: "no-store",
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    retryFormLoaded = false;
+    renderStatus(await response.json());
+    showToast(enabled ? "备用节点切换已开启" : "备用节点切换已关闭", "设置已保存，新请求将使用更新后的策略。");
+  } catch (error) {
+    showToast("备用节点切换设置失败", error.message, "error");
+  } finally {
+    failoverSaving = false;
+    controlRequestActive = false;
+    renderProviderFailover();
+  }
+}
+
 function renderProviderList() {
-  if (!latestStatus) return;
+  if (!latestStatus || draggedProviderId) return;
   const query = searchInput.value.trim().toLocaleLowerCase();
   const signature = JSON.stringify([
     query,
     manageProvidersMode,
     latestStatus.usage?.window,
-    latestHealthStatus?.generated_at,
-    latestHealthStatus?.data_status,
-    healthStatusError,
     latestStatus.providers.map((provider) => [
       provider.provider_id,
       provider.name,
       provider.endpoint,
       provider.current,
+      provider.backup_enabled,
       provider.has_credentials,
+      provider.compatible,
+      provider.draining_requests,
       provider.active_requests,
       (provider.active_sessions || []).map((session) => session.name),
       provider.hidden,
@@ -2967,7 +3056,6 @@ function renderProviderList() {
       providerUsage(provider.provider_id).failed_requests,
       providerUsage(provider.provider_id).last_request_at,
       providerUsage(provider.provider_id).last_success_at,
-      healthStatusForProvider(provider)?.last_checked,
     ]),
   ]);
   if (signature === renderedListSignature) return;
@@ -2983,44 +3071,57 @@ function renderProviderList() {
     if (provider.hidden && !manageProvidersMode) return false;
     return `${provider.name} ${provider.endpoint}`.toLocaleLowerCase().includes(query);
   });
+  const openActionsId = providerActionsId;
+  closeProviderActions();
   providerList.replaceChildren();
   for (const provider of providers) {
-    const row = document.createElement("div");
-    row.className = `provider-row${provider.current ? " current" : ""}${provider.hidden ? " hidden-provider" : ""}${manageProvidersMode ? " managing" : ""}`;
+    const row = document.createElement("article");
+    row.className = `provider-card${provider.current ? " current" : ""}${provider.hidden ? " hidden-provider" : ""}${manageProvidersMode ? " managing" : ""}`;
     row.dataset.providerId = provider.provider_id;
     row.setAttribute("role", "group");
     row.setAttribute("aria-label", "供应商 " + provider.name);
     row.draggable = manageProvidersMode && query === "";
 
     const state = document.createElement("span");
-    state.className = "provider-state";
+    state.className = `provider-card-state${provider.current ? " current" : ""}${provider.hidden ? " concealed" : ""}${!provider.has_credentials ? " missing" : ""}`;
     if (manageProvidersMode) {
       const handle = document.createElement("span");
-      handle.className = "drag-handle";
+      handle.className = "provider-card-drag";
       handle.textContent = "⋮⋮";
       handle.title = query ? "搜索时不能拖动排序" : "拖动排序";
-      state.append(handle);
+      row.append(handle);
     }
     state.append(Object.assign(document.createElement("span"), { className: "dot" }));
-    state.append(provider.hidden ? "已隐藏" : provider.current ? "当前使用" : "可切换");
+    state.append(provider.current ? "当前使用" : provider.hidden ? "已隐藏" : provider.has_credentials ? "已配置" : "缺少认证");
 
     const copy = document.createElement("div");
-    copy.className = "provider-copy";
+    copy.className = "provider-card-copy";
+    const footer = document.createElement("div");
+    footer.className = "provider-card-footer";
+    const meta = document.createElement("span");
+    meta.className = "provider-meta";
+    footer.append(meta);
     const providerSelect = document.createElement("button");
     providerSelect.type = "button";
     providerSelect.className = "provider-select";
-    providerSelect.disabled = manageProvidersMode;
+    providerSelect.disabled = manageProvidersMode || provider.current;
     providerSelect.setAttribute(
       "aria-label",
       (provider.current ? "当前供应商 " : "切换到 ") + provider.name,
     );
     providerSelect.setAttribute("aria-pressed", String(provider.current));
     const title = document.createElement("span");
-    title.className = "provider-title";
+    title.className = "provider-card-name-line";
     const name = document.createElement("strong");
     name.textContent = escapeText(provider.name);
     providerSelect.append(name);
     title.append(providerSelect);
+    if (provider.backup_enabled) {
+      const backupBadge = document.createElement("span");
+      backupBadge.className = "backup-badge";
+      backupBadge.textContent = "备用节点";
+      title.append(backupBadge);
+    }
     if (
       uiConfig.features.provider_launch_command
       && latestRuntimeSettings !== null
@@ -3029,7 +3130,7 @@ function renderProviderList() {
       const launchButton = document.createElement("button");
       launchButton.type = "button";
       launchButton.className = "copy-command";
-      launchButton.textContent = "复制临时启动命令";
+      launchButton.textContent = "临时启动";
       launchButton.disabled = !provider.has_credentials;
       launchButton.title = provider.has_credentials
         ? "复制使用此供应商临时启动 Codex CLI 的命令"
@@ -3039,7 +3140,7 @@ function renderProviderList() {
         event.stopPropagation();
         if (provider.has_credentials) void copyProviderCommand(provider, launchButton);
       });
-      title.append(launchButton);
+      meta.append(launchButton);
     }
     if (
       uiConfig.features.status_upload === true
@@ -3060,15 +3161,17 @@ function renderProviderList() {
         event.stopPropagation();
         if (uploadSupported) void openStatusUpload(provider);
       });
-      title.append(uploadButton);
+      meta.append(uploadButton);
     }
     const endpoint = document.createElement("code");
+    endpoint.className = "provider-card-endpoint";
     endpoint.textContent = escapeText(provider.endpoint);
+    endpoint.title = provider.endpoint;
     const usage = providerUsage(provider.provider_id);
     copy.append(title, endpoint);
 
     const requestCell = document.createElement("span");
-    requestCell.className = "provider-request-cell";
+    requestCell.className = "provider-card-stat provider-request-cell";
     if (uiConfig.features.usage_history !== false) {
       const requestCount = document.createElement("strong");
       requestCount.className = "provider-request-count";
@@ -3098,36 +3201,16 @@ function renderProviderList() {
         if (openActiveProviderId === provider.provider_id) activeSessionsButton = active;
       }
       requestCell.append(active);
-    } else {
-      const emptyRequests = document.createElement("span");
-      emptyRequests.className = "provider-request-empty";
-      emptyRequests.textContent = "—";
-      requestCell.append(emptyRequests);
     }
+    requestCell.append(Object.assign(document.createElement("span"), { textContent: "请求" }));
 
-    const providerHealth = healthStatusForProvider(provider);
-    const healthCell = document.createElement("span");
-    healthCell.className = "provider-health-cell";
-    healthCell.append(createProviderHealthSummary(providerHealth));
-    if (providerHealth && !manageProvidersMode) {
-      const toggle = document.createElement("button");
-      toggle.type = "button";
-      toggle.className = "provider-health-toggle";
-      toggle.textContent = "详情";
-      toggle.title = "查看检测详情";
-      toggle.setAttribute("aria-label", "查看 " + provider.name + " 检测详情");
-      toggle.setAttribute("aria-expanded", "false");
-      toggle.setAttribute("aria-controls", "provider-health-popover");
-      toggle.addEventListener("click", (event) => {
-        event.stopPropagation();
-        openProviderHealthPopover(toggle, provider, providerHealth);
-      });
-      healthCell.append(toggle);
-    }
+    // Kept as a local boundary for the classic usage feature test and monitor-only health code.
+    const providerHealth = null;
 
-    const tokenCell = document.createElement(manageProvidersMode ? "span" : "button");
-    tokenCell.className = "provider-token-cell";
-    if (!manageProvidersMode) {
+    const tokenCell = document.createElement("button");
+    tokenCell.className = "provider-card-stat provider-token-cell";
+    tokenCell.append(Object.assign(document.createElement("span"), { textContent: "Token" }));
+    {
       tokenCell.type = "button";
       tokenCell.disabled = Number(usage.request_count || 0) === 0;
       tokenCell.setAttribute("aria-label", `查看 ${provider.name} 的请求记录`);
@@ -3142,37 +3225,17 @@ function renderProviderList() {
         usageHistoryProvider = provider;
       }
     }
-    if (Number(usage.total_tokens || 0) > 0) {
-      const tokenValue = document.createElement("strong");
-      tokenValue.className = "provider-token-value";
-      tokenValue.textContent = formatTokenCount(usage.total_tokens);
-      const tokenUnit = document.createElement("span");
-      tokenUnit.className = "provider-token-unit";
-      const latestUsageAt = usage.last_request_at || usage.last_success_at;
-      tokenUnit.textContent = latestUsageAt
-        ? `最近 ${formatRetryTime(latestUsageAt)}`
-        : "Token";
-      tokenCell.append(tokenValue, tokenUnit);
-    } else {
-      const tokenZero = document.createElement("span");
-      tokenZero.className = "provider-token-zero";
-      tokenZero.textContent = "—";
-      tokenCell.append(tokenZero);
-      const latestUsageAt = usage.last_request_at || usage.last_success_at;
-      if (latestUsageAt) {
-        const tokenUnit = document.createElement("span");
-        tokenUnit.className = "provider-token-unit";
-        tokenUnit.textContent = `最近 ${formatRetryTime(latestUsageAt)}`;
-        tokenCell.append(tokenUnit);
-      }
-    }
-    if (!manageProvidersMode && Number(usage.request_count || 0) > 0) {
-      const detailIcon = document.createElement("span");
-      detailIcon.className = "provider-token-detail-icon";
-      detailIcon.textContent = "i";
-      detailIcon.setAttribute("aria-hidden", "true");
-      tokenCell.append(detailIcon);
-    }
+    const tokenValue = document.createElement("strong");
+    tokenValue.className = Number(usage.total_tokens || 0) > 0 ? "provider-token-value" : "provider-token-zero";
+    tokenValue.textContent = formatTokenCount(usage.total_tokens || 0);
+    tokenCell.append(tokenValue);
+    const recentCell = document.createElement("div");
+    recentCell.className = "provider-card-stat";
+    const lastRequest = usage.last_request_at || usage.last_success_at;
+    recentCell.append(
+      Object.assign(document.createElement("span"), { textContent: "最近调用" }),
+      Object.assign(document.createElement("strong"), { textContent: lastRequest ? formatRetryTime(lastRequest) : "—", title: lastRequest ? new Date(Number(lastRequest) * 1000).toLocaleString("zh-CN") : "尚无请求" }),
+    );
     const tokenNotes = [];
     if (!manageProvidersMode && Number(usage.request_count || 0) > 0) {
       tokenNotes.push("点击查看请求记录");
@@ -3180,54 +3243,38 @@ function renderProviderList() {
     if (usage.estimated_requests > 0) tokenNotes.push(`含 ${usage.estimated_requests} 个估算请求`);
     tokenCell.title = tokenNotes.join(" · ");
 
-    const meta = document.createElement("span");
-    meta.className = "provider-meta";
-    const auth = document.createElement("span");
-    auth.className = `auth-label${provider.has_credentials ? "" : " missing"}`;
-    auth.textContent = provider.has_credentials ? "已配置" : "缺失";
-    meta.append(auth);
+    const top = document.createElement("div");
+    top.className = "provider-card-top";
+    const topActions = document.createElement("div");
+    topActions.className = "provider-card-top-actions";
+    topActions.append(state);
     if (manageProvidersMode) {
-      const actions = document.createElement("span");
-      actions.className = "provider-row-actions";
-      const visibility = document.createElement("button");
-      visibility.type = "button";
-      visibility.className = "provider-action-button visibility-button";
-      visibility.textContent = provider.hidden ? "恢复" : "隐藏";
-      visibility.disabled = provider.current;
-      visibility.title = provider.current ? "请先切换供应商再隐藏" : visibility.textContent;
-      visibility.setAttribute("aria-label", `${visibility.textContent}供应商 ${provider.name}`);
-      visibility.addEventListener("click", (event) => {
+      const menuButton = document.createElement("button");
+      menuButton.type = "button";
+      menuButton.className = "provider-more-button";
+      menuButton.textContent = "···";
+      menuButton.setAttribute("aria-label", `打开 ${provider.name} 操作菜单`);
+      menuButton.setAttribute("aria-haspopup", "menu");
+      menuButton.setAttribute("aria-controls", "provider-actions-menu");
+      menuButton.setAttribute("aria-expanded", "false");
+      menuButton.addEventListener("click", (event) => {
         event.stopPropagation();
-        setProviderHidden(provider, !provider.hidden);
+        if (providerActionsId === provider.provider_id) closeProviderActions();
+        else openProviderActions(provider, menuButton);
       });
-      actions.append(visibility);
-      if (uiConfig.features.provider_catalog === true) {
-        const mappingButton = document.createElement("button");
-        mappingButton.type = "button";
-        mappingButton.className = "provider-action-button";
-        mappingButton.textContent = "映射";
-        mappingButton.title = `模型映射${provider.model_mapping_count ? `（${provider.model_mapping_count}）` : ""}`;
-        mappingButton.setAttribute("aria-label", `管理供应商 ${provider.name} 的模型映射`);
-        mappingButton.addEventListener("click", (event) => {
-          event.stopPropagation();
-          void openModelMappingEditor(provider);
-        });
-        actions.append(mappingButton);
-        const editButton = document.createElement("button");
-        editButton.type = "button";
-        editButton.className = "provider-action-button provider-edit-button";
-        editButton.textContent = "编辑";
-        editButton.title = "编辑本地供应商配置";
-        editButton.setAttribute("aria-label", `编辑供应商 ${provider.name}`);
-        editButton.addEventListener("click", (event) => {
-          event.stopPropagation();
-          void openProviderEditor(provider.provider_id);
-        });
-        actions.append(editButton);
-      }
-      meta.append(actions);
+      topActions.append(menuButton);
     }
-    row.append(state, copy, requestCell, healthCell, tokenCell, meta);
+    top.append(copy, topActions);
+    const stats = document.createElement("div");
+    stats.className = "provider-card-stats";
+    stats.append(tokenCell, requestCell, recentCell);
+    row.append(top, stats);
+    if (provider.draining_requests) {
+      footer.append(Object.assign(document.createElement("span"), {
+        className: "provider-draining-count", textContent: `${provider.draining_requests} 个旧请求`,
+      }));
+    }
+    if (meta.children.length || provider.draining_requests) row.append(footer);
     providerSelect.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!manageProvidersMode) selectProvider(provider);
@@ -3243,6 +3290,7 @@ function renderProviderList() {
     });
     row.addEventListener("dragstart", (event) => {
       if (!row.draggable) return;
+      closeProviderActions();
       draggedProviderId = provider.provider_id;
       row.classList.add("dragging");
       event.dataTransfer.effectAllowed = "move";
@@ -3253,8 +3301,9 @@ function renderProviderList() {
       event.preventDefault();
       const dragging = providerList.querySelector(".dragging");
       if (!dragging) return;
-      const rect = row.getBoundingClientRect();
-      providerList.insertBefore(dragging, event.clientY < rect.top + rect.height / 2 ? row : row.nextSibling);
+      const items = [...providerList.children];
+      const movingForward = items.indexOf(dragging) < items.indexOf(row);
+      providerList.insertBefore(dragging, movingForward ? row.nextSibling : row);
     });
     row.addEventListener("dragend", () => {
       row.classList.remove("dragging");
@@ -3263,6 +3312,7 @@ function renderProviderList() {
       saveProviderOrder([...providerList.children].map((item) => item.dataset.providerId));
     });
     providerList.append(row);
+    if (openActionsId === provider.provider_id && manageProvidersMode) openProviderActions(provider, topActions.querySelector("button"));
   }
   if (activeSessionsPopover.classList.contains("show")) {
     const activeProvider = latestStatus.providers.find(
@@ -3300,7 +3350,7 @@ function renderProviderList() {
     ? `找到 ${providers.length} 个供应商`
     : manageProvidersMode
       ? `共 ${latestStatus.providers.length} 个供应商，已隐藏 ${hiddenCount} 个`
-      : `已显示 ${visibleCount} 个 ${uiConfig.provider_label} 供应商`;
+      : `共 ${visibleCount} 个供应商 · 当前使用 ${currentProvider(latestStatus)?.name || "—"} · ${latestStatus.providers.filter(item => item.backup_enabled && !item.hidden).length} 个备用`;
 }
 
 function renderStatus(status) {
@@ -3313,10 +3363,10 @@ function renderStatus(status) {
     latestHealthStatus = null;
     healthStatusError = null;
     renderedListSignature = null;
-    renderHealthSourceStatus();
-    if (configuredHealthStatusUrl) readHealthStatus({ quiet: true });
+    if (configuredHealthStatusUrl && !document.querySelector("#monitor-view")?.hidden) readHealthStatus({ quiet: true });
   }
   renderUsageSummary();
+  renderProviderFailover();
   const current = currentProvider(status);
   document.querySelector("#current-name").textContent = current?.name || "尚未选择";
   document.querySelector("#current-endpoint").textContent = current?.endpoint || "—";
@@ -3382,6 +3432,7 @@ function renderStatus(status) {
   const draining = document.querySelector("#draining");
   const drainingTitle = draining.querySelector("strong");
   const drainingDetail = draining.querySelector("span");
+  draining.hidden = drainingProviders.length === 0;
   if (drainingProviders.length > 0) {
     drainingTitle.textContent = "旧请求仍在完成";
     drainingDetail.textContent = drainingProviders
@@ -3426,13 +3477,11 @@ async function readHealthStatus({ quiet = false } = {}) {
   if (!configuredUrl) {
     latestHealthStatus = null;
     healthStatusError = null;
-    renderHealthSourceStatus();
     return;
   }
   if (healthRequestActive) return;
   healthRequestActive = true;
   const requestSequence = ++healthRequestSequence;
-  renderHealthSourceStatus();
   try {
     const requestUrl = statusUrlForWindow(configuredUrl);
     if (!requestUrl) throw new Error("检测地址无效");
@@ -3468,8 +3517,7 @@ async function readHealthStatus({ quiet = false } = {}) {
     if (requestSequence === healthRequestSequence) {
       healthRequestActive = false;
       renderedListSignature = null;
-      renderHealthSourceStatus();
-      renderProviderList();
+        renderProviderList();
     }
   }
 }
@@ -3496,6 +3544,38 @@ async function setProviderHidden(provider, hidden) {
     showToast(hidden ? "供应商已隐藏" : "供应商已恢复", provider.name);
   } catch (error) {
     showToast("更新显示状态失败", error.message || "本地中转没有接受这次修改。", "error");
+  } finally {
+    controlRequestActive = false;
+  }
+}
+
+async function setProviderBackup(provider, enabled) {
+  const providerIds = latestStatus.providers
+    .filter((item) => item.provider_id === provider.provider_id
+      ? enabled
+      : item.backup_enabled)
+    .map((item) => item.provider_id);
+  controlRequestActive = true;
+  try {
+    const params = timeRangeParams("usage");
+    const response = await fetch(
+      `${controlUrl("/api/providers/backups")}?${params}`,
+      {
+        method: "POST",
+        headers: { ...CONTROL_HEADER, "Content-Type": "application/json" },
+        body: JSON.stringify({ provider_ids: providerIds }),
+        cache: "no-store",
+      },
+    );
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.detail || `HTTP ${response.status}`);
+    }
+    renderedListSignature = null;
+    renderStatus(await response.json());
+    showToast(enabled ? "已设为备用节点" : "已移出备用节点", provider.name);
+  } catch (error) {
+    showToast("备用节点设置失败", error.message || "本地中转没有接受这项设置。", "error");
   } finally {
     controlRequestActive = false;
   }
@@ -4277,7 +4357,7 @@ modelMappingAdd?.addEventListener("click", () => renderModelMappingRows([
 ]));
 modelMappingClose?.addEventListener("click", closeModelMappingEditor);
 modelMappingCancel?.addEventListener("click", closeModelMappingEditor);
-healthRefreshButton.addEventListener("click", () => readHealthStatus());
+providerFailoverToggle.addEventListener("click", () => void toggleProviderFailover());
 document.querySelector("#refresh-button").addEventListener("click", refreshProviders);
 document.querySelector("#copy-config").addEventListener("click", importToCcSwitch);
 document.querySelector("#shutdown-button").addEventListener("click", shutdownProxy);
@@ -4431,6 +4511,13 @@ for (const item of themeMenu.querySelectorAll("[data-theme-value]")) {
     themeButton.focus();
   });
 }
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest?.("#provider-actions-menu, .provider-more-button")) closeProviderActions();
+}, true);
+window.addEventListener("resize", positionProviderActions);
+window.addEventListener("scroll", (event) => {
+  if (!providerActionsMenu.contains(event.target)) closeProviderActions();
+}, true);
 document.addEventListener("click", (event) => {
   if (
     !timeRangePopover.hidden
@@ -4462,6 +4549,11 @@ document.addEventListener("click", (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !providerActionsMenu.hidden) {
+    event.preventDefault();
+    closeProviderActions(true);
+    return;
+  }
   if (event.key === "Escape" && statusUploadModal && !statusUploadModal.hidden) {
     closeStatusUploadModal();
     return;
@@ -4518,7 +4610,6 @@ async function initialize() {
   restoreView();
   if (!uiConfig.proxy_url) text("#proxy-url", `${window.location.origin}/v1`);
   applyTheme(themePreference());
-  renderHealthSourceStatus();
   readStatus({ force: true });
   readRuntimeSettings({ quiet: true });
   loadUpdateStatus();
@@ -4529,7 +4620,7 @@ async function initialize() {
   }, 1000);
   pollTimer = window.setInterval(() => readStatus({ quiet: true }), 1000);
   healthPollTimer = window.setInterval(
-    () => readHealthStatus({ quiet: true }),
+    () => { if (!document.hidden && !document.querySelector("#monitor-view")?.hidden) void readHealthStatus({ quiet: true }); },
     30000,
   );
 }

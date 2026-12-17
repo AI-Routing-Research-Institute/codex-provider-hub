@@ -123,7 +123,7 @@ test("source management mounts in the classic peer menu and unmounts on exit", (
 
 test("request count follows the selected usage range without changing active request actions", () => {
   const start = source.indexOf('const requestCell = document.createElement("span");');
-  const end = source.indexOf("const providerHealth = healthStatusForProvider(provider);", start);
+  const end = source.indexOf("const providerHealth = null;", start);
   const block = source.slice(start, end);
   function renderCell(count, active, enabled = true) {
     const context = vm.createContext({

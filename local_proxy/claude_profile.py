@@ -158,7 +158,16 @@ def build_claude_profile(
             (provider.provider_id for provider in selectable if provider.is_cc_switch_current),
             selectable[0].provider_id if selectable else None,
         )
-    router = ProviderRouter(providers, current_provider_id=preferred_id)
+    eligible_backup_ids = tuple(
+        provider_id
+        for provider_id in settings.get("backup_provider_ids", ())
+        if provider_id in {provider.provider_id for provider in selectable}
+    )
+    router = ProviderRouter(
+        providers,
+        current_provider_id=preferred_id,
+        backup_provider_ids=eligible_backup_ids,
+    )
 
     def persist(**changes: Any) -> None:
         with settings_lock:
@@ -223,8 +232,10 @@ def build_claude_profile(
         reload_providers=prepared_providers,
         on_provider_selected=lambda provider_id: persist(selected_provider_id=provider_id),
         hidden_provider_ids=settings.get("hidden_provider_ids", ()),
+        backup_provider_ids=eligible_backup_ids,
         provider_order=settings.get("provider_order", ()),
         on_hidden_provider_ids_changed=lambda ids: persist(hidden_provider_ids=list(ids)),
+        on_backup_provider_ids_changed=lambda ids: persist(backup_provider_ids=list(ids)),
         on_provider_order_changed=lambda ids: persist(provider_order=list(ids)),
         config_fragment=lambda: json.dumps(claude_config_snippets(port), ensure_ascii=False),
         retry_policy_store=retry_policy_store or RetryPolicyStore(),

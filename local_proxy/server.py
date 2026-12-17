@@ -119,8 +119,10 @@ class ProxyProfile:
     on_provider_selected: Callable[[str], None] | None = None
     on_session_provider_override_changed: Callable[[str, str | None], None] | None = None
     hidden_provider_ids: Iterable[str] = ()
+    backup_provider_ids: Iterable[str] | None = None
     provider_order: Iterable[str] = ()
     on_hidden_provider_ids_changed: Callable[[tuple[str, ...]], None] | None = None
+    on_backup_provider_ids_changed: Callable[[tuple[str, ...]], None] | None = None
     on_provider_order_changed: Callable[[tuple[str, ...]], None] | None = None
     config_fragment: Callable[[], str] | None = None
     retry_policy_store: RetryPolicyStore | None = None
@@ -166,6 +168,18 @@ class ProxyProfile:
             for provider_id in self.hidden_provider_ids
             if isinstance(provider_id, str)
         }
+        self.active_backup_provider_ids = list(
+            dict.fromkeys(
+                provider_id
+                for provider_id in (
+                    self.backup_provider_ids
+                    if self.backup_provider_ids is not None
+                    else self.router.backup_provider_ids()
+                )
+                if isinstance(provider_id, str)
+            )
+        )
+        self.router.set_backup_provider_ids(self.active_backup_provider_ids)
         self.active_provider_order = [
             provider_id for provider_id in self.provider_order if isinstance(provider_id, str)
         ]
@@ -313,15 +327,28 @@ def create_unified_proxy_app(
         else:
             profile = codex
         current_provider = profile.router.current_provider()
+        retry_policy = profile.retry_policy_store.get()
         if (
             current_provider is not None
             and profile.provider_selectable is not None
             and not profile.provider_selectable(current_provider)
         ):
-            return JSONResponse(
-                status_code=503,
-                content={"error": {"message": "当前供应商与请求协议不兼容"}},
+            backup_ids = set(profile.router.backup_provider_ids())
+            backup_can_route = (
+                retry_policy.enabled
+                and retry_policy.failover_enabled
+                and any(
+                    provider.provider_id in backup_ids
+                    and provider.has_credentials
+                    and profile.provider_selectable(provider)
+                    for provider in profile.router.providers()
+                )
             )
+            if not backup_can_route:
+                return JSONResponse(
+                    status_code=503,
+                    content={"error": {"message": "当前供应商与请求协议不兼容"}},
+                )
         runtime_timeouts = (
             profile.runtime_settings_snapshot()
             if profile.runtime_settings_snapshot is not None
@@ -340,7 +367,7 @@ def create_unified_proxy_app(
             request,
             normalized_path,
             client_selector=profile.client_selector,
-            retry_policy=profile.retry_policy_store.get(),
+            retry_policy=retry_policy,
             retry_sleep=profile.retry_sleep,
             usage_store=profile.usage_store,
             request_debug_store=_active_request_debug_store(profile.request_debug_store, runtime_timeouts),
@@ -357,6 +384,15 @@ def create_unified_proxy_app(
             ),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
+            eligible_provider_ids=(
+                tuple(
+                    provider.provider_id
+                    for provider in profile.router.providers()
+                    if profile.provider_selectable(provider)
+                )
+                if profile.provider_selectable is not None
+                else None
+            ),
         )
 
     return app
@@ -865,8 +901,52 @@ def _register_control_routes(
         with profile.preferences_lock:
             profile.active_provider_order[:] = requested
             saved_order = tuple(profile.active_provider_order)
+            backup_set = set(profile.active_backup_provider_ids)
+            profile.active_backup_provider_ids[:] = [
+                provider_id for provider_id in requested if provider_id in backup_set
+            ]
+            saved_backups = tuple(profile.active_backup_provider_ids)
+            profile.router.set_backup_provider_ids(saved_backups)
         if profile.on_provider_order_changed is not None:
             profile.on_provider_order_changed(saved_order)
+        if profile.on_backup_provider_ids_changed is not None:
+            profile.on_backup_provider_ids_changed(saved_backups)
+        return public_status_for_request(request)
+
+    async def control_provider_backups(request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        try:
+            payload = await request.json()
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return JSONResponse(status_code=422, content={"detail": "备用供应商设置格式无效"})
+        requested = payload.get("provider_ids") if isinstance(payload, dict) else None
+        providers = profile.router.providers()
+        by_id = {provider.provider_id: provider for provider in providers}
+        if (
+            not isinstance(requested, list)
+            or any(not isinstance(item, str) for item in requested)
+            or len(set(requested)) != len(requested)
+            or any(item not in by_id for item in requested)
+            or any(
+                profile.provider_selectable is not None
+                and not profile.provider_selectable(by_id[item])
+                for item in requested
+            )
+        ):
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "备用列表只能包含当前协议可用且不重复的供应商"},
+            )
+        with profile.preferences_lock:
+            backup_set = set(requested)
+            profile.active_backup_provider_ids[:] = [
+                item.provider_id for item in providers if item.provider_id in backup_set
+            ]
+            saved_backups = tuple(profile.active_backup_provider_ids)
+            profile.router.set_backup_provider_ids(saved_backups)
+        if profile.on_backup_provider_ids_changed is not None:
+            profile.on_backup_provider_ids_changed(saved_backups)
         return public_status_for_request(request)
 
     async def control_provider_detail(provider_id: str):
@@ -1010,6 +1090,11 @@ def _register_control_routes(
             return JSONResponse(status_code=503, content={"detail": str(exc)})
         with profile.preferences_lock:
             profile.active_hidden_provider_ids.discard(provider_id)
+            profile.active_backup_provider_ids[:] = [
+                item for item in profile.active_backup_provider_ids if item != provider_id
+            ]
+            saved_backups = tuple(profile.active_backup_provider_ids)
+            profile.router.set_backup_provider_ids(saved_backups)
             profile.active_provider_order[:] = [
                 item for item in profile.active_provider_order if item != provider_id
             ]
@@ -1021,6 +1106,8 @@ def _register_control_routes(
             saved_order = tuple(profile.active_provider_order)
         if profile.on_hidden_provider_ids_changed is not None:
             profile.on_hidden_provider_ids_changed(saved_hidden)
+        if profile.on_backup_provider_ids_changed is not None:
+            profile.on_backup_provider_ids_changed(saved_backups)
         if profile.on_provider_order_changed is not None:
             profile.on_provider_order_changed(saved_order)
         return catalog_result_status(
@@ -1370,6 +1457,7 @@ def _register_control_routes(
         include_in_schema=False,
     )
     app.add_api_route(f"{prefix}/api/providers/order", control_provider_order, methods=["POST"], include_in_schema=False)
+    app.add_api_route(f"{prefix}/api/providers/backups", control_provider_backups, methods=["POST"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/refresh", control_refresh, methods=["POST"], include_in_schema=False)
     app.add_api_route(
         f"{prefix}/api/{profile.config_endpoint_name}",
