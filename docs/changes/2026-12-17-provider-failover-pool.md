@@ -67,7 +67,7 @@ status = "verified"
 
 - `local_proxy/core.py`：请求开始时冻结协议可用备用池，支持非备用起点进入备用池、按单节点阈值轮换、跳过凭据缺失和熔断节点，并按有限/无限总尝试策略停止或循环；每站点独立重建认证、请求头、查询参数、客户端和模型映射。备用池独立循环，例如 D → A → B → C → A。
 - `local_proxy/server.py`、`local_proxy/shared_settings.py`、`local_proxy/codex_profile.py`、`local_proxy/claude_profile.py`：按协议保存备用供应商，提供控制接口，校验供应商和协议适配性，供应商重排时同步备用优先级。
-- `proxy_static/src/components/ProvidersView.vue`、`proxy_static/src/components/SettingsView.vue`、`proxy_static/src/styles.css` 及经典页面对应文件：增加备用标记和切换设置，调整管理按钮为两列布局，说明单节点与总次数关系。
+- `proxy_static/src/components/ProvidersView.vue`、`proxy_static/src/components/SettingsView.vue`、`proxy_static/src/styles.css` 及经典页面对应文件：增加备用标记和切换设置，说明单节点与总次数关系；管理入口随同供应商页卡片改版收进卡片操作菜单。
 - `tests/test_provider_failover.py`、`tests/local_proxy_vue_ui.test.js`：新增路由、HTTP/SSE 错误、200 错误结构、取消、配置隔离和控制接口覆盖，并更新管理布局检查。
 
 ## 验证结果
@@ -79,4 +79,4 @@ status = "verified"
 
 ## PR
 
-pending；本任务未创建 PR 或提交。
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/121
