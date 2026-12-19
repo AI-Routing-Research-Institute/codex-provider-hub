@@ -677,6 +677,12 @@ def _ensure_recovery_schema(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE recovery_events ADD COLUMN attempt_started_at REAL")
     if "response_status" not in columns:
         connection.execute("ALTER TABLE recovery_events ADD COLUMN response_status INTEGER")
+    if "request_body_bytes" not in columns:
+        connection.execute("ALTER TABLE recovery_events ADD COLUMN request_body_bytes INTEGER")
+    if "response_body_bytes" not in columns:
+        connection.execute("ALTER TABLE recovery_events ADD COLUMN response_body_bytes INTEGER")
+    if "response_complete" not in columns:
+        connection.execute("ALTER TABLE recovery_events ADD COLUMN response_complete INTEGER")
     connection.execute(
         "CREATE INDEX IF NOT EXISTS recovery_request_events "
         "ON recovery_events(request_started_at, request_id, id)"
@@ -685,6 +691,25 @@ def _ensure_recovery_schema(connection: sqlite3.Connection) -> None:
 
 def _milliseconds(timestamp: float | None) -> int | None:
     return None if timestamp is None else round(timestamp * 1000)
+
+
+def _safe_json_mapping(value: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def _decode_json_mapping(value: str | None) -> dict[str, Any] | None:
+    if not isinstance(value, str) or len(value) > 4096:
+        return None
+    try:
+        decoded = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    return decoded if isinstance(decoded, dict) else None
 
 
 def _timeline_key(started: float, request_id: int | None, row_id: int = 0) -> str:
@@ -782,7 +807,12 @@ class UsageStore:
                     cached_tokens INTEGER NOT NULL DEFAULT 0,
                     reasoning_tokens INTEGER NOT NULL DEFAULT 0,
                     usage_source TEXT,
-                    estimate_method TEXT
+                    estimate_method TEXT,
+                    request_body_bytes INTEGER,
+                    request_parts_json TEXT,
+                    attempt_request_bytes INTEGER,
+                    attempt_response_bytes INTEGER,
+                    attempt_response_complete INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS request_history_finished_at
                     ON request_history(finished_at);
@@ -808,6 +838,8 @@ class UsageStore:
                     reasoning_effort TEXT,
                     phase TEXT NOT NULL,
                     request_body_bytes INTEGER NOT NULL DEFAULT 0,
+                    request_parts_json TEXT,
+                    attempt_request_bytes INTEGER,
                     retry_count INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (run_id, request_id)
                 );
@@ -846,6 +878,17 @@ class UsageStore:
                 connection.execute("ALTER TABLE request_history ADD COLUMN origin_request_id INTEGER")
             if "attempt_started_at" not in history_columns:
                 connection.execute("ALTER TABLE request_history ADD COLUMN attempt_started_at REAL")
+            for column, sql_type in (
+                ("request_body_bytes", "INTEGER"),
+                ("request_parts_json", "TEXT"),
+                ("attempt_request_bytes", "INTEGER"),
+                ("attempt_response_bytes", "INTEGER"),
+                ("attempt_response_complete", "INTEGER"),
+            ):
+                if column not in history_columns:
+                    connection.execute(
+                        f"ALTER TABLE request_history ADD COLUMN {column} {sql_type}"
+                    )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS request_history_origin "
                 "ON request_history(started_at, origin_request_id)"
@@ -865,6 +908,14 @@ class UsageStore:
             if "upstream_model_mismatch" not in inflight_columns:
                 connection.execute(
                     "ALTER TABLE inflight_requests ADD COLUMN upstream_model_mismatch INTEGER"
+                )
+            if "request_parts_json" not in inflight_columns:
+                connection.execute(
+                    "ALTER TABLE inflight_requests ADD COLUMN request_parts_json TEXT"
+                )
+            if "attempt_request_bytes" not in inflight_columns:
+                connection.execute(
+                    "ALTER TABLE inflight_requests ADD COLUMN attempt_request_bytes INTEGER"
                 )
             for table, existing in (("request_history", history_columns), ("inflight_requests", inflight_columns)):
                 for column in (*ATTRIBUTION_COLUMNS, "reasoning_effort", "reasoning_effort_update", "reasoning_mode"):
@@ -973,6 +1024,8 @@ class UsageStore:
                 outcome, duration_ms, retry_count, error_kind, error_summary,
                 usage_id, input_tokens, output_tokens, total_tokens,
                 cached_tokens, reasoning_tokens, usage_source, estimate_method,
+                request_body_bytes, request_parts_json,
+                attempt_request_bytes,
                 parent_thread_id, root_thread_id, root_session_name, session_kind,
                 request_kind, agent_name, agent_nickname, session_context_json
             )
@@ -987,6 +1040,7 @@ class UsageStore:
                 '本地中转在请求完成前退出或重启（阶段：' || phase ||
                     '，请求体：' || request_body_bytes || ' 字节）',
                 NULL, 0, 0, 0, 0, 0, NULL, NULL,
+                request_body_bytes, request_parts_json, attempt_request_bytes,
                 parent_thread_id, root_thread_id, root_session_name, session_kind,
                 request_kind, agent_name, agent_nickname, session_context_json
             FROM inflight_requests
@@ -1012,6 +1066,8 @@ class UsageStore:
         reasoning_effort: str | None = None,
         phase: str = "accepted",
         request_body_bytes: int = 0,
+        request_parts_json: str | None = None,
+        attempt_request_bytes: int | None = None,
         retry_count: int = 0,
         session_context: Mapping[str, Any] | None = None,
     ) -> None:
@@ -1033,6 +1089,8 @@ class UsageStore:
             normalize_effort(reasoning_effort),
             str(phase or "accepted")[:40],
             max(0, int(request_body_bytes)),
+            request_parts_json,
+            attempt_request_bytes,
             max(0, int(retry_count)),
             *context_values(self.attribute(thread_id, session_context or {})),
         )
@@ -1047,11 +1105,12 @@ class UsageStore:
                     run_id, request_id, started_at, updated_at, provider_id,
                     thread_id, session_key, session_name, model,
                     upstream_model, upstream_response_model, upstream_model_mismatch,
-                    reasoning_effort, phase, request_body_bytes,
+                    reasoning_effort, phase, request_body_bytes, request_parts_json,
+                    attempt_request_bytes,
                     retry_count,
                     parent_thread_id, root_thread_id, root_session_name, session_kind,
                     request_kind, agent_name, agent_nickname, session_context_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -1070,6 +1129,8 @@ class UsageStore:
         reasoning_mode: str | None = None,
         phase: str | None = None,
         request_body_bytes: int | None = None,
+        request_parts_json: str | None = None,
+        attempt_request_bytes: int | None | object = _UNSET,
         retry_count: int | None = None,
     ) -> None:
         assignments = ["updated_at = ?"]
@@ -1085,6 +1146,7 @@ class UsageStore:
                 "request_body_bytes",
                 None if request_body_bytes is None else max(0, int(request_body_bytes)),
             ),
+            ("request_parts_json", request_parts_json),
             ("retry_count", None if retry_count is None else max(0, int(retry_count))),
         )
         for column, value in optional_values:
@@ -1092,6 +1154,13 @@ class UsageStore:
                 continue
             assignments.append(f"{column} = ?")
             values.append(value)
+        if attempt_request_bytes is not _UNSET:
+            assignments.append("attempt_request_bytes = ?")
+            values.append(
+                None
+                if attempt_request_bytes is None
+                else max(0, int(attempt_request_bytes))
+            )
         if upstream_model is not _UNSET:
             assignments.append("upstream_model = ?")
             values.append(
@@ -1181,6 +1250,11 @@ class UsageStore:
         reasoning_mode: str | None = None,
         last_activity_at: float | None = None,
         session_context: Mapping[str, Any] | None = None,
+        request_body_bytes: int | None = None,
+        request_parts: Mapping[str, Any] | None = None,
+        attempt_request_bytes: int | None = None,
+        attempt_response_bytes: int | None = None,
+        attempt_response_complete: bool | None = None,
     ) -> None:
         completed_at = time.time() if finished_at is None else float(finished_at)
         started = min(float(started_at), completed_at)
@@ -1244,11 +1318,16 @@ class UsageStore:
             max(0, token_usage.reasoning_tokens),
             None if usage is None else token_usage.source,
             None if usage is None else token_usage.estimate_method,
+            None if request_body_bytes is None else max(0, int(request_body_bytes)),
+            _safe_json_mapping(request_parts),
+            None if attempt_request_bytes is None else max(0, int(attempt_request_bytes)),
+            None if attempt_response_bytes is None else max(0, int(attempt_response_bytes)),
+            None if attempt_response_complete is None else int(bool(attempt_response_complete)),
             *context_values(attribution),
         )
         with self._lock, closing(self._connect()) as connection, connection:
             connection.execute(
-                """
+                f"""
                 INSERT INTO request_history (
                     origin_request_id, attempt_started_at, started_at, finished_at, last_activity_at, provider_id,
                     thread_id, session_key,
@@ -1258,9 +1337,11 @@ class UsageStore:
                     duration_ms, retry_count, error_kind, error_summary, usage_id,
                     input_tokens, output_tokens, total_tokens, cached_tokens,
                     reasoning_tokens, usage_source, estimate_method,
+                    request_body_bytes, request_parts_json, attempt_request_bytes,
+                    attempt_response_bytes, attempt_response_complete,
                     parent_thread_id, root_thread_id, root_session_name, session_kind,
                     request_kind, agent_name, agent_nickname, session_context_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES ({','.join('?' for _ in values)})
                 """,
                 values,
             )
@@ -1626,6 +1707,16 @@ class UsageStore:
                 started, request_id = active.started_wall_at, active.request_id
                 current = _live_timing(active, status.retrying_by_request.get(request_id))
                 current.update(provider_id=active.provider_id, started_at=_milliseconds(started))
+                current.update(
+                    traffic_available=active.traffic_available,
+                    request_body_bytes=(active.request_body_bytes if active.traffic_available else None),
+                    request_parts=_decode_json_mapping(active.request_parts_json),
+                    attempt_request_bytes=active.attempt_request_bytes,
+                    attempt_response_bytes=(
+                        active.attempt_response_bytes if active.attempt_request_bytes is not None else None
+                    ),
+                    attempt_response_complete=active.attempt_response_complete,
+                )
             else:
                 if re.fullmatch(r"history-[0-9]{1,18}", key):
                     where, values = "id=? AND origin_request_id IS NULL", (int(key[8:]),)
@@ -1637,7 +1728,9 @@ class UsageStore:
                     return None
                 row = db.execute(
                     "SELECT started_at, finished_at, provider_id, origin_request_id, attempt_started_at, "
-                    "status_code, succeeded, outcome, duration_ms, retry_count, error_kind, error_summary "
+                    "status_code, succeeded, outcome, duration_ms, retry_count, error_kind, error_summary, "
+                    "request_body_bytes, request_parts_json, attempt_request_bytes, "
+                    "attempt_response_bytes, attempt_response_complete "
                     f"FROM request_history WHERE {where} AND finished_at>=?", (*values, cutoff)
                 ).fetchone()
                 if not row:
@@ -1647,6 +1740,13 @@ class UsageStore:
                 current.pop("origin_request_id")
                 current["succeeded"] = bool(row["succeeded"])
                 current["state"] = "succeeded" if row["succeeded"] else "failed"
+                current["request_parts"] = _decode_json_mapping(row["request_parts_json"])
+                current.pop("request_parts_json", None)
+                current["traffic_available"] = row["request_body_bytes"] is not None
+                current["attempt_response_complete"] = (
+                    None if row["attempt_response_complete"] is None
+                    else bool(row["attempt_response_complete"])
+                )
                 for name in ("started_at", "finished_at", "attempt_started_at"):
                     current[name] = _milliseconds(row[name])
                 if request_id is None:
@@ -1669,10 +1769,20 @@ class UsageStore:
                 "FROM recovery_events "
                 f"WHERE {criteria} GROUP BY kind ORDER BY n DESC", params,
             ).fetchall()
+            traffic_totals = db.execute(
+                "SELECT SUM(request_body_bytes), SUM(response_body_bytes), "
+                "COUNT(request_body_bytes), COUNT(response_body_bytes) "
+                f"FROM recovery_events WHERE {criteria} AND outcome='retrying'",
+                params,
+            ).fetchone()
             page_size = 50 if before else 5
             rows = db.execute(
                 "SELECT id, recorded_at, attempt_started_at, provider_id, attempt, kind, summary, "
-                f"delay_seconds, response_status, outcome FROM recovery_events WHERE {criteria} "
+                f"delay_seconds, response_status, outcome, "
+                "request_body_bytes AS attempt_request_bytes, "
+                "response_body_bytes AS attempt_response_bytes, "
+                "response_complete AS attempt_response_complete "
+                f"FROM recovery_events WHERE {criteria} "
                 + ("AND id<? " if before else "") + "ORDER BY id DESC LIMIT ?",
                 (*params, *((before,) if before else ()), page_size + 1),
             ).fetchall()
@@ -1683,10 +1793,36 @@ class UsageStore:
             event["provider_name"] = providers.get(row["provider_id"], row["provider_id"])
             event["recorded_at"] = _milliseconds(row["recorded_at"])
             event["attempt_started_at"] = _milliseconds(row["attempt_started_at"])
+            event["attempt_response_complete"] = (
+                None
+                if row["attempt_response_complete"] is None
+                else bool(row["attempt_response_complete"])
+            )
             events.append(event)
+        send_count, receive_count = int(traffic_totals[2]), int(traffic_totals[3])
+        send_total = int(traffic_totals[0]) if send_count else 0
+        receive_total = int(traffic_totals[1]) if receive_count else 0
+        if active:
+            if active.attempt_request_bytes is not None:
+                send_total += active.attempt_request_bytes
+                send_count += 1
+                receive_total += active.attempt_response_bytes
+                receive_count += 1
+        else:
+            if current.get("attempt_request_bytes") is not None:
+                send_total += int(current["attempt_request_bytes"])
+                send_count += 1
+            if current.get("attempt_response_bytes") is not None:
+                receive_total += int(current["attempt_response_bytes"])
+                receive_count += 1
         return {
             "current": current,
             "events": events,
+            "traffic": {
+                "attempt_send_bytes": send_total if send_count else None,
+                "response_read_bytes": receive_total if receive_count else None,
+                "recorded_attempts": max(send_count, receive_count),
+            },
             "counts": {row["kind"]: row["n"] for row in totals},
             "planned_delay_ms": round(sum(row["delay"] or 0 for row in totals) * 1000),
             "before": events[-1]["id"] if len(rows) > page_size else None,
@@ -2177,6 +2313,9 @@ class RecoveryHistoryStore:
         request_started_at: float | None = None,
         attempt_started_at: float | None = None,
         response_status: int | None = None,
+        request_body_bytes: int | None = None,
+        response_body_bytes: int | None = None,
+        response_complete: bool | None = None,
     ) -> None:
         timestamp = time.time() if recorded_at is None else float(recorded_at)
         values = (
@@ -2193,6 +2332,9 @@ class RecoveryHistoryStore:
             str(outcome),
             attempt_started_at,
             response_status,
+            None if request_body_bytes is None else max(0, int(request_body_bytes)),
+            None if response_body_bytes is None else max(0, int(response_body_bytes)),
+            None if response_complete is None else int(bool(response_complete)),
         )
         with self._lock, closing(self._connect()) as connection, connection:
             connection.execute(
@@ -2200,8 +2342,9 @@ class RecoveryHistoryStore:
                 INSERT INTO recovery_events (
                     recorded_at, request_started_at, request_id, provider_id,
                     attempt, max_attempts, delay_seconds, kind, summary, stage, outcome,
-                    attempt_started_at, response_status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    attempt_started_at, response_status, request_body_bytes,
+                    response_body_bytes, response_complete
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -2765,13 +2908,140 @@ def _mismatch_db_value(value: Any) -> int | None:
 
 
 def _request_metadata(
-    payload: bytes, responses_headers: Mapping[str, str] | None = None,
+    payload: bytes,
+    responses_headers: Mapping[str, str] | None = None,
+    *,
+    decoded: Any | None = None,
 ) -> tuple[str, RequestReasoning]:
-    root = _decode_json(payload)
+    root = _decode_json(payload) if decoded is None else decoded
     if not isinstance(root, dict):
         return "unknown", RequestReasoning()
     model = root["model"].strip() if isinstance(root.get("model"), str) else "unknown"
     return model, request_reasoning(root, responses_headers)
+
+
+def _request_traffic_parts(payload: bytes, root: Any | None = None) -> dict[str, Any]:
+    """Return bounded numeric request composition metadata, never body content."""
+    if root is None:
+        root = _decode_json(payload)
+    result: dict[str, Any] = {
+        "parsed": isinstance(root, dict),
+        "components": {},
+        "image_count": None,
+        "history_items": None,
+        "user_messages": None,
+    }
+    if not isinstance(root, dict):
+        return result
+
+    def encoded_string_size(value: str) -> int:
+        # Count in bounded chunks: re-serializing a large input/image field here
+        # would briefly allocate another copy of the request body. Escaping and
+        # whitespace differences are absorbed by the "other" estimate below.
+        if value.isascii():
+            return len(value) + 2
+        utf8_size = sum(
+            len(value[offset : offset + 32768].encode("utf-8", errors="surrogatepass"))
+            for offset in range(0, len(value), 32768)
+        )
+        return 2 + utf8_size
+
+    def encoded_size(value: Any) -> int:
+        size = 0
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                size += 2 + max(0, len(item) - 1)
+                for key, nested in item.items():
+                    size += encoded_string_size(key) + 1
+                    pending.append(nested)
+            elif isinstance(item, list):
+                size += 2 + max(0, len(item) - 1)
+                pending.extend(item)
+            elif isinstance(item, str):
+                size += encoded_string_size(item)
+            elif item is None:
+                size += 4
+            elif item is True:
+                size += 4
+            elif item is False:
+                size += 5
+            elif isinstance(item, (int, float)):
+                try:
+                    size += len(json.dumps(item, allow_nan=False).encode("ascii"))
+                except (TypeError, ValueError):
+                    pass
+        return size
+
+    groups: dict[str, int] = {"system": 0, "tools": 0, "conversation": 0, "other": 0}
+    for key, value in root.items():
+        normalized = str(key).casefold()
+        if normalized in {"input", "messages", "prompt"} and isinstance(value, list):
+            # Split explicit system/developer messages from the rest without
+            # serializing or copying the full conversation array.
+            groups["conversation"] += (
+                encoded_string_size(key) + 1 + 2 + max(0, len(value) - 1)
+            )
+            for item in value:
+                role = (
+                    str(item.get("role", "")).casefold()
+                    if isinstance(item, dict) else ""
+                )
+                group = "system" if role in {"system", "developer"} else "conversation"
+                groups[group] += encoded_size(item)
+            continue
+        property_size = encoded_string_size(key) + 1 + encoded_size(value)
+        target = (
+            "system" if normalized in {"instructions", "system"}
+            else "tools" if normalized in {"tools", "tool_choice", "functions"}
+            else "conversation" if normalized in {"input", "messages", "prompt"}
+            else "other"
+        )
+        groups[target] += property_size
+    groups["other"] += 2 + max(0, len(root) - 1)  # top-level braces and separators
+    estimated_total = sum(groups.values())
+    if estimated_total > len(payload) and estimated_total:
+        scale = len(payload) / estimated_total
+        groups = {key: int(value * scale) for key, value in groups.items()}
+    groups["other"] += max(0, len(payload) - sum(groups.values()))
+    result["components"] = groups
+
+    image_count = 0
+
+    def scan_images(value: Any) -> None:
+        nonlocal image_count
+        if isinstance(value, dict):
+            item_type = value.get("type")
+            image_node = item_type in {"input_image", "image_url", "image"} or "image_url" in value
+            if image_node:
+                image_count += 1
+                return
+            for nested in value.values():
+                scan_images(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                scan_images(nested)
+
+    scan_images(root.get("input", root.get("messages", [])))
+    result["image_count"] = image_count
+    messages = root.get("input", root.get("messages"))
+    if isinstance(messages, list):
+        history_items = user_messages = 0
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role", "")).casefold()
+            item_type = str(item.get("type", "")).casefold()
+            if role in {"system", "developer", "user", "assistant"} or item_type == "message":
+                history_items += 1
+                user_messages += role == "user"
+        result["history_items"] = history_items
+        result["user_messages"] = user_messages
+    elif isinstance(messages, str):
+        result["history_items"] = 1 if messages else 0
+        result["user_messages"] = None
+    return result
 
 
 def _request_model(payload: bytes) -> str:
@@ -2994,6 +3264,11 @@ class ActiveRequest:
     upstream_model_mismatch: bool | None = None
     reasoning: RequestReasoning = RequestReasoning()
     request_body_bytes: int = 0
+    request_parts_json: str | None = None
+    traffic_available: bool = False
+    attempt_request_bytes: int | None = None
+    attempt_response_bytes: int = 0
+    attempt_response_complete: bool | None = None
     phase: str = "requesting"
     last_activity_wall_at: float | None = None
     attempt_started_at: float | None = None
@@ -3016,6 +3291,14 @@ class ForwardRequestLifecycle:
     upstream_model_mismatch: bool | None = None
     reasoning: RequestReasoning = RequestReasoning()
     retry_count: int = 0
+    failure_stage: str = "准备请求"
+    request_body_bytes: int | None = None
+    request_parts: dict[str, Any] | None = None
+    attempt_request_bytes: int | None = None
+    attempt_response_bytes: int = 0
+    attempt_response_complete: bool | None = None
+    traffic_publish_bytes: int = 0
+    traffic_publish_at: float = 0.0
     upstream_response: httpx.Response | None = None
     stream: AsyncIterator[bytes] | None = None
     cleaned: bool = False
@@ -3065,6 +3348,14 @@ class ForwardRequestLifecycle:
             response = self.upstream_response
             snapshot = self.snapshot
             status_code = None if response is None else response.status_code
+            interrupted = kind == "process_restarted"
+            cancelled = kind in {
+                "client_disconnected",
+                "session_superseded",
+                "manual_stop",
+            }
+            outcome = "interrupted" if interrupted else "cancelled" if cancelled else "failed"
+            state = "interrupted" if interrupted else "cancelled" if cancelled else "failed"
 
             if snapshot is not None:
                 self.router.finish_request(
@@ -3087,10 +3378,18 @@ class ForwardRequestLifecycle:
                     reasoning=self.reasoning,
                     status_code=status_code,
                     successful=False,
-                    outcome="interrupted" if kind == "process_restarted" else "cancelled",
+                    outcome=outcome,
                     retry_count=self.retry_count,
                     error_kind=kind,
                     error_summary=summary,
+                    request_body_bytes=self.request_body_bytes,
+                    request_parts=self.request_parts,
+                    attempt_request_bytes=self.attempt_request_bytes,
+                    attempt_response_bytes=(
+                        self.attempt_response_bytes
+                        if self.attempt_request_bytes is not None else None
+                    ),
+                    attempt_response_complete=self.attempt_response_complete,
                 )
 
             close_stream = getattr(self.stream, "aclose", None)
@@ -3103,15 +3402,15 @@ class ForwardRequestLifecycle:
 
             await _debug_attempt_finish_async(
                 self.debug_attempt,
-                state="interrupted" if kind == "process_restarted" else "cancelled",
+                state=state,
                 error_kind=kind,
                 error_summary=summary,
             )
             await _debug_finish_async(
                 self.request_debug,
                 finished_at=time.time(),
-                state="interrupted" if kind == "process_restarted" else "cancelled",
-                outcome="interrupted" if kind == "process_restarted" else "cancelled",
+                state=state,
+                outcome=outcome,
                 status_code=status_code,
                 provider_id=(
                     None if snapshot is None else snapshot.provider.provider_id
@@ -3608,6 +3907,33 @@ class ProviderRouter:
                     else max(0, int(request_body_bytes))
                 ),
             )
+
+    def update_request_traffic(
+        self,
+        snapshot: RouteSnapshot,
+        *,
+        request_body_bytes: int | None = None,
+        request_parts_json: str | None = None,
+        attempt_request_bytes: int | None = None,
+        attempt_response_bytes: int | None = None,
+        attempt_response_complete: bool | None = None,
+    ) -> None:
+        with self._lock:
+            detail = self._active_request_details.get(snapshot.request_id)
+            if detail is None:
+                return
+            changes: dict[str, Any] = {"traffic_available": True}
+            if request_body_bytes is not None:
+                changes["request_body_bytes"] = max(0, int(request_body_bytes))
+            if request_parts_json is not None:
+                changes["request_parts_json"] = request_parts_json
+            if attempt_request_bytes is not None:
+                changes["attempt_request_bytes"] = max(0, int(attempt_request_bytes))
+            if attempt_response_bytes is not None:
+                changes["attempt_response_bytes"] = max(0, int(attempt_response_bytes))
+            if attempt_response_complete is not None:
+                changes["attempt_response_complete"] = bool(attempt_response_complete)
+            self._active_request_details[snapshot.request_id] = replace(detail, **changes)
 
     def update_request_upstream_model(
         self,
@@ -5336,6 +5662,9 @@ def _record_recovery_event(
     stage: str,
     outcome: str,
     response_status: int | None = None,
+    request_body_bytes: int | None = None,
+    response_body_bytes: int | None = None,
+    response_complete: bool | None = None,
 ) -> None:
     if store is None:
         return
@@ -5345,6 +5674,9 @@ def _record_recovery_event(
             request_started_at=snapshot.started_wall_at,
             attempt_started_at=snapshot.attempt_started_at,
             response_status=response_status,
+            request_body_bytes=request_body_bytes,
+            response_body_bytes=response_body_bytes,
+            response_complete=response_complete,
             provider_id=provider_id,
             attempt=attempt,
             max_attempts=max_attempts,
@@ -5422,6 +5754,11 @@ def _record_request_event(
     usage: TokenUsage | None = None,
     usage_id: int | None = None,
     reasoning: RequestReasoning = RequestReasoning(),
+    request_body_bytes: int | None = None,
+    request_parts: Mapping[str, Any] | None = None,
+    attempt_request_bytes: int | None = None,
+    attempt_response_bytes: int | None = None,
+    attempt_response_complete: bool | None = None,
 ) -> None:
     if store is None:
         return
@@ -5457,6 +5794,11 @@ def _record_request_event(
             error_summary=error_summary,
             usage=usage,
             usage_id=usage_id,
+            request_body_bytes=request_body_bytes,
+            request_parts=request_parts,
+            attempt_request_bytes=attempt_request_bytes,
+            attempt_response_bytes=attempt_response_bytes,
+            attempt_response_complete=attempt_response_complete,
         )
     except (OSError, sqlite3.Error):
         pass
@@ -5589,6 +5931,11 @@ def _record_stream_completion(
     stream_failure: tuple[str, str] | None,
     attempt: int,
     max_attempts: int,
+    request_body_bytes: int | None = None,
+    request_parts: Mapping[str, Any] | None = None,
+    attempt_request_bytes: int | None = None,
+    attempt_response_bytes: int | None = None,
+    attempt_response_complete: bool | None = None,
 ) -> None:
     successful = outcome == "succeeded"
     if stream_failure is not None:
@@ -5605,6 +5952,9 @@ def _record_stream_completion(
             stage="after_output",
             response_status=status_code,
             outcome="passed_through",
+            request_body_bytes=attempt_request_bytes,
+            response_body_bytes=attempt_response_bytes,
+            response_complete=attempt_response_complete,
         )
     usage_id: int | None = None
     if usage_store is not None and usage is not None:
@@ -5636,6 +5986,11 @@ def _record_stream_completion(
         error_summary=error_summary,
         usage=usage,
         usage_id=usage_id,
+        request_body_bytes=request_body_bytes,
+        request_parts=request_parts,
+        attempt_request_bytes=attempt_request_bytes,
+        attempt_response_bytes=attempt_response_bytes,
+        attempt_response_complete=attempt_response_complete,
     )
 
 
@@ -5730,11 +6085,19 @@ async def _forward_request(
         if lifecycle.stop_requested and not lease.superseded and not lifecycle.restarting:
             return _manual_stop_response()
         raise
-    except BaseException:
+    except BaseException as exc:
         await _await_cancellation_safe(
             lifecycle.record_cancelled(
                 kind="request_aborted",
-                summary="请求在响应建立前异常终止",
+                summary=_unexpected_request_summary(
+                    lifecycle.failure_stage,
+                    exc,
+                    status_code=(
+                        None
+                        if lifecycle.upstream_response is None
+                        else lifecycle.upstream_response.status_code
+                    ),
+                ),
             )
         )
         await lease.release()
@@ -5914,9 +6277,16 @@ async def _forward_request_with_lease(
         )
     responses_path = upstream_path.strip("/").casefold()
     responses_request = responses_path == "responses"
+    decoded_request = await asyncio.to_thread(_decode_json, request_body)
     model, reasoning = await asyncio.to_thread(
-        _request_metadata, request_body, request.headers if responses_request else None,
+        _request_metadata,
+        request_body,
+        request.headers if responses_request else None,
+        decoded=decoded_request,
     )
+    request_parts = _request_traffic_parts(request_body, decoded_request)
+    lifecycle.request_body_bytes = len(request_body)
+    lifecycle.request_parts = request_parts
     reasoning_effort = reasoning.effort
     if lifecycle.request_debug is not None:
         with suppress(Exception):
@@ -5944,6 +6314,12 @@ async def _forward_request_with_lease(
         reasoning_mode=reasoning.mode,
         phase="connecting",
         request_body_bytes=len(request_body),
+        request_parts_json=_safe_json_mapping(request_parts),
+    )
+    router.update_request_traffic(
+        snapshot,
+        request_body_bytes=len(request_body),
+        request_parts_json=_safe_json_mapping(request_parts),
     )
     upstream_response: httpx.Response | None = None
     first_chunk: bytes | None = None
@@ -5967,6 +6343,7 @@ async def _forward_request_with_lease(
     while True:
         if lifecycle.stop_requested:
             raise asyncio.CancelledError
+        lifecycle.failure_stage = "构建上游请求"
         debug_attempt: RequestDebugAttempt | None = None
         lifecycle.retry_count = max(0, attempt - 1)
         response_body_decoded = False
@@ -5982,6 +6359,9 @@ async def _forward_request_with_lease(
         )
         snapshot = replace(snapshot, attempt_started_at=time.time())
         lifecycle.snapshot = snapshot
+        lifecycle.attempt_request_bytes = None
+        lifecycle.attempt_response_bytes = 0
+        lifecycle.attempt_response_complete = None
         router.update_request_phase(snapshot, "connecting")
         await _update_inflight_request_async(
             usage_store,
@@ -5989,6 +6369,7 @@ async def _forward_request_with_lease(
             provider_id=provider.provider_id,
             phase="connecting",
             retry_count=max(0, attempt - 1),
+            attempt_request_bytes=None if attempt > 1 else _UNSET,
         )
         attempt_client = (
             client_selector(provider) if client_selector is not None else client
@@ -6091,6 +6472,21 @@ async def _forward_request_with_lease(
             )
             if transformed_body is not None:
                 request_body_for_attempt = transformed_body
+        lifecycle.attempt_request_bytes = len(request_body_for_attempt)
+        lifecycle.traffic_publish_bytes = 0
+        lifecycle.traffic_publish_at = time.monotonic()
+        router.update_request_traffic(
+            snapshot,
+            request_body_bytes=lifecycle.request_body_bytes,
+            request_parts_json=_safe_json_mapping(lifecycle.request_parts),
+            attempt_request_bytes=lifecycle.attempt_request_bytes,
+            attempt_response_bytes=0,
+        )
+        await _update_inflight_request_async(
+            usage_store,
+            snapshot.request_id,
+            attempt_request_bytes=lifecycle.attempt_request_bytes,
+        )
         if lifecycle.request_debug is not None:
             try:
                 debug_attempt = await _debug_io(
@@ -6115,6 +6511,28 @@ async def _forward_request_with_lease(
         retry_kind: str | None = None
         retry_summary: str | None = None
         retry_delay = retry_policy.backoff(attempt - 1)
+
+        def note_response_bytes(amount: int) -> None:
+            if amount <= 0:
+                return
+            lifecycle.attempt_response_bytes += amount
+            now = time.monotonic()
+            if (
+                lifecycle.traffic_publish_bytes == 0
+                or lifecycle.attempt_response_bytes - lifecycle.traffic_publish_bytes >= 65536
+                or now - lifecycle.traffic_publish_at >= 0.25
+            ):
+                router.update_request_traffic(
+                    snapshot,
+                    request_body_bytes=lifecycle.request_body_bytes,
+                    request_parts_json=_safe_json_mapping(lifecycle.request_parts),
+                    attempt_request_bytes=lifecycle.attempt_request_bytes,
+                    attempt_response_bytes=lifecycle.attempt_response_bytes,
+                    attempt_response_complete=lifecycle.attempt_response_complete,
+                )
+                lifecycle.traffic_publish_bytes = lifecycle.attempt_response_bytes
+                lifecycle.traffic_publish_at = now
+
         try:
             upstream_request = attempt_client.build_request(
                 request.method,
@@ -6136,6 +6554,7 @@ async def _forward_request_with_lease(
                 )
             if lifecycle.stop_requested:
                 raise asyncio.CancelledError
+            lifecycle.failure_stage = "等待上游响应"
             disconnect_monitor.start()
             attempts_on_provider += 1
             upstream_response = await disconnect_monitor.run(
@@ -6146,6 +6565,7 @@ async def _forward_request_with_lease(
                 )
             )
             lifecycle.upstream_response = upstream_response
+            lifecycle.failure_stage = "检查上游响应"
             if debug_attempt is not None:
                 with suppress(Exception):
                     await _debug_io(
@@ -6176,9 +6596,38 @@ async def _forward_request_with_lease(
                         upstream_response,
                         retry_all_http_errors=True,
                     )
+            if (
+                retry_kind is not None
+                and snapshot.failover_enabled
+                and upstream_response.status_code >= 400
+                and upstream_response.status_code != 400
+            ):
+                quota_kind, response_summary = await _response_retry_details(
+                    upstream_response,
+                    on_bytes=note_response_bytes,
+                )
+                lifecycle.attempt_response_complete = bool(
+                    upstream_response.is_stream_consumed
+                )
+                router.update_request_traffic(
+                    snapshot,
+                    attempt_response_bytes=lifecycle.attempt_response_bytes,
+                    attempt_response_complete=lifecycle.attempt_response_complete,
+                )
+                retry_summary = response_summary
+                if quota_kind == "provider_quota_exhausted":
+                    retry_kind = quota_kind
+                    final_error = quota_kind
             if retry_kind is None:
                 if upstream_response.is_stream_consumed:
                     first_chunk = upstream_response.content or None
+                    lifecycle.attempt_response_bytes = len(upstream_response.content)
+                    lifecycle.attempt_response_complete = True
+                    router.update_request_traffic(
+                        snapshot,
+                        attempt_response_bytes=lifecycle.attempt_response_bytes,
+                        attempt_response_complete=True,
+                    )
                     stream = _empty_async_iterator()
                     lifecycle.stream = stream
                     if debug_attempt is not None and first_chunk:
@@ -6196,7 +6645,11 @@ async def _forward_request_with_lease(
                     )
                     if debug_attempt is not None:
                         stream = _debug_capture_stream(stream, debug_attempt)
+                    lifecycle.attempt_response_complete = False
+                    # Traffic counting is performed by the debug capture when enabled;
+                    # keep the original iterator for disconnect cancellation semantics.
                     lifecycle.stream = stream
+                    lifecycle.failure_stage = "读取上游首包"
                     try:
                         first_chunk = await disconnect_monitor.run(anext(stream))
                     except StopAsyncIteration:
@@ -6242,6 +6695,7 @@ async def _forward_request_with_lease(
                     )
                 ):
                     assert stream is not None
+                    lifecycle.failure_stage = "检查 HTTP 400 响应"
                     first_chunk, stream, retry_kind, retry_summary, repair_index = (
                         await disconnect_monitor.run(
                             _inspect_http_400_before_output(
@@ -6288,6 +6742,17 @@ async def _forward_request_with_lease(
                         retry_summary = None
                     if retry_kind is not None:
                         final_error = retry_kind
+                if (
+                    retry_kind is None
+                    and retry_policy.enabled
+                    and upstream_response.status_code == 400
+                ):
+                    retry_kind = "http_400"
+                    retry_summary = _http_400_retry_summary(
+                        upstream_response,
+                        first_chunk or b"",
+                    )
+                    final_error = retry_kind
                 if (
                     retry_kind is None
                     and snapshot.failover_enabled
@@ -6401,6 +6866,19 @@ async def _forward_request_with_lease(
             retry_kind = "connection"
             final_error = "upstream_unavailable"
             retry_summary = _exception_retry_summary(retry_kind, exc)
+        except PreResponseClientDisconnected:
+            raise
+        except Exception as exc:
+            if upstream_response is None:
+                raise
+            response_status = upstream_response.status_code
+            retry_kind = "http_400" if response_status == 400 else "upstream_error"
+            final_error = retry_kind
+            retry_summary = _unexpected_request_summary(
+                lifecycle.failure_stage,
+                exc,
+                status_code=response_status,
+            )
 
         request_disconnected = (
             await request.is_disconnected() if retry_kind is not None else False
@@ -6416,7 +6894,13 @@ async def _forward_request_with_lease(
             and not request_disconnected
         )
         if retry_kind is not None and retry_summary is None and upstream_response is not None:
-            retry_summary = await _response_retry_summary(upstream_response)
+            retry_summary = await _response_retry_summary(
+                upstream_response,
+                on_bytes=note_response_bytes,
+            )
+            lifecycle.attempt_response_complete = bool(
+                upstream_response.is_stream_consumed
+            )
         response_status = upstream_response.status_code if upstream_response is not None else None
         if retry_summary is not None:
             final_summary = retry_summary
@@ -6450,6 +6934,12 @@ async def _forward_request_with_lease(
                     summary=retry_summary,
                     stage="before_output",
                     response_status=response_status,
+                    request_body_bytes=lifecycle.attempt_request_bytes,
+                    response_body_bytes=(
+                        lifecycle.attempt_response_bytes
+                        if lifecycle.attempt_request_bytes is not None else None
+                    ),
+                    response_complete=lifecycle.attempt_response_complete,
                     outcome=(
                         "client_disconnected"
                         if request_disconnected
@@ -6510,6 +7000,12 @@ async def _forward_request_with_lease(
             stage="before_output",
             response_status=response_status,
             outcome="retrying",
+            request_body_bytes=lifecycle.attempt_request_bytes,
+            response_body_bytes=(
+                lifecycle.attempt_response_bytes
+                if lifecycle.attempt_request_bytes is not None else None
+            ),
+            response_complete=lifecycle.attempt_response_complete,
         )
         if retry_kind == "request_item_id_repair":
             reroute_before_attempt = False
@@ -6552,6 +7048,14 @@ async def _forward_request_with_lease(
             retry_count=max(0, attempt - 1),
             error_kind=final_error,
             error_summary=final_summary or _retry_kind_summary(final_error),
+            request_body_bytes=lifecycle.request_body_bytes,
+            request_parts=lifecycle.request_parts,
+            attempt_request_bytes=lifecycle.attempt_request_bytes,
+            attempt_response_bytes=(
+                lifecycle.attempt_response_bytes
+                if lifecycle.attempt_request_bytes is not None else None
+            ),
+            attempt_response_complete=lifecycle.attempt_response_complete,
         )
         return JSONResponse(
             status_code=502,
@@ -6684,11 +7188,23 @@ async def _forward_request_with_lease(
                 router.update_request_phase(snapshot, "receiving", activity=True)
                 if terminal_event is not None:
                     stream_completed = True
+                    lifecycle.attempt_response_complete = True
+                    router.update_request_traffic(
+                        snapshot,
+                        attempt_response_bytes=lifecycle.attempt_response_bytes,
+                        attempt_response_complete=True,
+                    )
                     lifecycle.settling = True
                 yield chunk
                 if terminal_event is not None:
                     return
             stream_completed = True
+            lifecycle.attempt_response_complete = True
+            router.update_request_traffic(
+                snapshot,
+                attempt_response_bytes=lifecycle.attempt_response_bytes,
+                attempt_response_complete=True,
+            )
         except UpstreamStreamIdleTimeout as exc:
             stream_failure = (
                 "stream_idle_timeout",
@@ -6703,6 +7219,14 @@ async def _forward_request_with_lease(
             raise
         finally:
             lifecycle.settling = True
+            router.update_request_traffic(
+                snapshot,
+                request_body_bytes=lifecycle.request_body_bytes,
+                request_parts_json=_safe_json_mapping(lifecycle.request_parts),
+                attempt_request_bytes=lifecycle.attempt_request_bytes,
+                attempt_response_bytes=lifecycle.attempt_response_bytes,
+                attempt_response_complete=lifecycle.attempt_response_complete,
+            )
             try:
                 async with AsyncExitStack() as cleanup:
                     cleanup.push_async_callback(upstream_response.aclose)
@@ -6769,7 +7293,6 @@ async def _forward_request_with_lease(
                 state = "cancelled"
             else:
                 state = "succeeded" if successful else "failed"
-
             router.finish_request(snapshot, status_code=status_code, error=history_kind)
             lifecycle.cleaned = True
             await _record_stream_completion_async(
@@ -6796,6 +7319,14 @@ async def _forward_request_with_lease(
                 stream_failure=stream_failure,
                 attempt=attempt,
                 max_attempts=retry_policy.max_attempts,
+                request_body_bytes=lifecycle.request_body_bytes,
+                request_parts=lifecycle.request_parts,
+                attempt_request_bytes=lifecycle.attempt_request_bytes,
+                attempt_response_bytes=(
+                    lifecycle.attempt_response_bytes
+                    if lifecycle.attempt_request_bytes is not None else None
+                ),
+                attempt_response_complete=lifecycle.attempt_response_complete,
             )
             await _debug_attempt_finish_async(
                 debug_attempt,
@@ -7021,6 +7552,16 @@ async def _resume_async_iterator(
                 await pending
 
 
+async def _count_async_stream(
+    stream: AsyncIterator[bytes],
+    on_bytes: Callable[[int], None],
+) -> AsyncIterator[bytes]:
+    async for chunk in stream:
+        if chunk:
+            on_bytes(len(chunk))
+        yield chunk
+
+
 def _http_400_retry_failure(
     response: httpx.Response,
     body_prefix: bytes,
@@ -7028,6 +7569,11 @@ def _http_400_retry_failure(
     if response.status_code != 400 or not body_prefix:
         return None, None
     root = _decode_json(body_prefix)
+    if root is None:
+        try:
+            root = json.loads(_decode_response_prefix(response, body_prefix))
+        except (TypeError, ValueError):
+            root = None
     if isinstance(root, dict):
         response_node = root.get("response")
         has_explicit_failure = (
@@ -7055,6 +7601,15 @@ def _http_400_retry_failure(
             }
         }
     return _embedded_retry_failure(root, "")
+
+
+def _http_400_retry_summary(response: httpx.Response, body_prefix: bytes) -> str:
+    detail = _extract_retry_error_message(
+        _decode_response_prefix(response, body_prefix)
+    )
+    return _sanitize_retry_summary(
+        f"HTTP 400：{detail}" if detail else "HTTP 400 上游错误"
+    )
 
 
 async def _inspect_html_404_before_output(
@@ -7137,17 +7692,60 @@ def _decode_response_prefix(
     response: httpx.Response,
     body_prefix: bytes,
 ) -> str:
-    encoding = response.encoding or "utf-8"
+    return _decode_error_body_bytes(
+        body_prefix[:RETRY_ERROR_BODY_BYTES],
+        _response_declared_encoding(response),
+    )
+
+
+def _response_declared_encoding(response: httpx.Response) -> str | None:
     try:
-        return body_prefix[:RETRY_ERROR_BODY_BYTES].decode(
-            encoding,
-            errors="replace",
-        )
+        return response.encoding
     except LookupError:
-        return body_prefix[:RETRY_ERROR_BODY_BYTES].decode(
-            "utf-8",
-            errors="replace",
-        )
+        return None
+
+
+def _decode_error_body_bytes(body: bytes, declared_encoding: str | None = None) -> str:
+    """Decode a short upstream error excerpt despite broken charset headers."""
+    candidates: list[tuple[int, str]] = []
+    encodings = ["utf-8"]
+    if isinstance(declared_encoding, str) and declared_encoding.strip():
+        encodings.append(declared_encoding.strip())
+    encodings.extend(("gb18030", "gbk"))
+    seen: set[str] = set()
+    for index, encoding in enumerate(encodings):
+        key = encoding.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            decoded = body.decode(encoding, errors="strict")
+        except (LookupError, UnicodeDecodeError):
+            continue
+        # UTF-8 is the common case and must win whenever it decodes strictly.
+        if index == 0:
+            return decoded
+        cjk_count = len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", decoded))
+        candidates.append((cjk_count, decoded))
+    if candidates:
+        # Prefer a readable Chinese decode when a proxy sent GBK bytes with a
+        # missing or inaccurate charset; otherwise retain the declared charset.
+        return max(candidates, key=lambda item: item[0])[1]
+    fallback_encodings = [declared_encoding, "gb18030", "gbk", "utf-8"]
+    fallbacks: list[tuple[int, int, str]] = []
+    for index, encoding in enumerate(fallback_encodings):
+        if not isinstance(encoding, str) or not encoding.strip():
+            continue
+        try:
+            decoded = body.decode(encoding.strip(), errors="replace")
+        except LookupError:
+            continue
+        replacements = decoded.count("\ufffd")
+        cjk_count = len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", decoded))
+        fallbacks.append((-replacements, cjk_count, decoded))
+    if not fallbacks:
+        return body.decode("utf-8", errors="replace")
+    return max(fallbacks, key=lambda item: (item[0], item[1]))[2]
 
 
 def _is_event_stream(response: httpx.Response) -> bool:
@@ -7525,6 +8123,44 @@ def _sse_event_payload(event: bytes) -> tuple[str, bytes | None]:
     return event_name, b"\n".join(data_lines) if data_lines else None
 
 
+def _is_explicit_provider_quota_failure(
+    error_codes: Iterable[str],
+    combined: str,
+) -> bool:
+    normalized_codes = {
+        re.sub(r"[^a-z0-9]+", "_", code.casefold()).strip("_")
+        for code in error_codes
+    }
+    explicit_codes = {
+        "sold_daily_limit",
+        "daily_limit_exceeded",
+        "daily_quota_exceeded",
+        "quota_exceeded",
+        "insufficient_quota",
+        "insufficient_balance",
+        "balance_not_enough",
+        "account_daily_limit",
+        "billing_hard_limit_reached",
+        "usage_limit_reached",
+    }
+    if normalized_codes & explicit_codes:
+        return True
+    return re.search(
+        r"(?i)(?:"
+        r"\b(?:sold_daily_limit|daily_limit_exceeded|daily_quota_exceeded|quota_exceeded)\b|"
+        r"\b(?:daily|monthly|account)[ _-]?(?:quota|limit)\b.{0,48}"
+        r"\b(?:exhaust(?:ed)?|exceed(?:ed)?|reach(?:ed)?|sold|used up|depleted)\b|"
+        r"\b(?:quota|balance)\b.{0,40}\b(?:exhaust(?:ed)?|exceed(?:ed)?|reach(?:ed)?|used up|depleted)\b|"
+        r"\b(?:exhaust(?:ed)?|exceed(?:ed)?|reach(?:ed)?)\b.{0,32}\bquota\b|"
+        r"\binsufficient[_ -]?(?:quota|balance)\b|"
+        r"\bbalance[_ -]?(?:not[_ -]?enough|insufficient)\b|"
+        r"(?:每日|每月|账户).{0,12}(?:额度|配额|余额).{0,16}(?:耗尽|已用完|不足|超限|达到上限)|"
+        r"(?:余额不足|额度不足|配额不足|额度已用完|配额已耗尽)"
+        r")",
+        combined,
+    ) is not None
+
+
 def _embedded_retry_failure(
     root: dict[str, Any],
     event_name: str,
@@ -7568,6 +8204,11 @@ def _embedded_retry_failure(
         ),
         "上游临时错误",
     )
+
+    if _is_explicit_provider_quota_failure(error_codes, combined):
+        return "provider_quota_exhausted", _sanitize_retry_summary(
+            f"供应商额度已耗尽：{message}"
+        )
 
     permanent_codes = {
         "authentication_error",
@@ -7644,6 +8285,8 @@ def _embedded_retry_failure(
         r"service unavailable|temporar(?:y|ily) unavailable|"
         r"upstream (?:request )?(?:failed|unavailable)|"
         r"no available channels?|no channels? available|"
+        r"\bexperiencing high demand\b|"
+        r"\bhigh demand\b.{0,120}\btemporary errors?\b|"
         r"(?:无|没有).{0,12}可用渠道|渠道.{0,12}(?:不足|不可用|繁忙)|"
         r"上游.{0,12}(?:暂时)?(?:不可用|失败|繁忙)|"
         r"please try again later|请稍后重试)",
@@ -7686,37 +8329,95 @@ def _retry_kind_summary(kind: str) -> str:
     }.get(kind, "上游临时错误")
 
 
+def _unexpected_request_summary(
+    stage: str,
+    exc: BaseException,
+    *,
+    status_code: int | None = None,
+) -> str:
+    """Keep abort diagnostics useful without persisting arbitrary exception text."""
+    exception_type = type(exc).__name__[:80] or "UnknownException"
+    context = stage or "处理请求"
+    if status_code is not None:
+        context = f"{context}（HTTP {status_code}）"
+    return _sanitize_retry_summary(f"{context}发生异常（{exception_type}）")
+
+
 def _exception_retry_summary(kind: str, exc: httpx.HTTPError) -> str:
     detail = _sanitize_retry_summary(str(exc))
     label = _retry_kind_summary(kind)
     return f"{label}：{detail}" if detail and detail != label else label
 
 
-async def _response_retry_summary(response: httpx.Response) -> str:
+async def _response_retry_summary(
+    response: httpx.Response,
+    *,
+    on_bytes: Callable[[int], None] | None = None,
+) -> str:
+    _, summary = await _response_retry_details(response, on_bytes=on_bytes)
+    return summary
+
+
+async def _response_retry_details(
+    response: httpx.Response,
+    *,
+    on_bytes: Callable[[int], None] | None = None,
+) -> tuple[str | None, str]:
     label = f"HTTP {response.status_code}"
     reason = _sanitize_retry_summary(response.reason_phrase)
     try:
-        excerpt = await asyncio.wait_for(
-            _retry_response_excerpt(response),
+        body_prefix = await asyncio.wait_for(
+            _retry_response_excerpt_bytes(response, on_bytes=on_bytes),
             timeout=RETRY_ERROR_READ_TIMEOUT_SECONDS,
         )
     except TimeoutError:
-        excerpt = ""
+        body_prefix = b""
+    excerpt = (
+        _decode_error_body_bytes(body_prefix, _response_declared_encoding(response))
+        if body_prefix else ""
+    )
+    try:
+        root = json.loads(excerpt) if excerpt else None
+    except (TypeError, ValueError):
+        root = None
+    if isinstance(root, dict):
+        failure_root = root
+        if not any(key in root for key in ("error", "status", "response")):
+            failure_root = {"error": root}
+        quota_kind, _ = _embedded_retry_failure(failure_root, "")
+        if quota_kind == "provider_quota_exhausted":
+            detail = _extract_structured_retry_error_detail(excerpt)
+            return quota_kind, _sanitize_retry_summary(
+                f"{label}：{detail or '供应商额度已耗尽'}"
+            )
+    elif _is_explicit_provider_quota_failure((), excerpt):
+        detail = _extract_structured_retry_error_detail(excerpt)
+        return "provider_quota_exhausted", _sanitize_retry_summary(
+            f"{label}：{detail or '供应商额度已耗尽'}"
+        )
     detail = _extract_retry_error_message(excerpt)
     if detail:
-        return _sanitize_retry_summary(f"{label}：{detail}")
+        return None, _sanitize_retry_summary(f"{label}：{detail}")
     if reason:
-        return _sanitize_retry_summary(f"{label} {reason}")
-    return label
+        return None, _sanitize_retry_summary(f"{label} {reason}")
+    return None, label
 
 
-async def _retry_response_excerpt(response: httpx.Response) -> str:
+async def _retry_response_excerpt_bytes(
+    response: httpx.Response,
+    *,
+    on_bytes: Callable[[int], None] | None = None,
+) -> bytes:
     content = bytearray()
     try:
         if response.is_stream_consumed:
+            if on_bytes is not None and response.content:
+                on_bytes(len(response.content))
             content.extend(response.content[:RETRY_ERROR_BODY_BYTES])
         else:
             async for chunk in response.aiter_bytes():
+                if on_bytes is not None and chunk:
+                    on_bytes(len(chunk))
                 remaining = RETRY_ERROR_BODY_BYTES - len(content)
                 if remaining <= 0:
                     break
@@ -7724,13 +8425,26 @@ async def _retry_response_excerpt(response: httpx.Response) -> str:
                 if len(content) >= RETRY_ERROR_BODY_BYTES:
                     break
     except httpx.HTTPError:
-        return ""
+        return b""
+    return bytes(content)
+
+
+async def _retry_response_excerpt(response: httpx.Response) -> str:
+    content = await _retry_response_excerpt_bytes(response)
     if not content:
         return ""
-    return bytes(content).decode(response.encoding or "utf-8", errors="replace")
+    return _decode_error_body_bytes(content, _response_declared_encoding(response))
 
 
 def _extract_retry_error_message(raw_body: str) -> str:
+    raw = raw_body.strip()
+    if not raw:
+        return ""
+    return _extract_structured_retry_error_detail(raw) or _sanitize_retry_summary(raw)
+
+
+def _extract_structured_retry_error_detail(raw_body: str) -> str:
+    """Return only a known message field from a JSON error object, if present."""
     raw = raw_body.strip()
     if not raw:
         return ""
@@ -7738,18 +8452,35 @@ def _extract_retry_error_message(raw_body: str) -> str:
         payload = json.loads(raw)
     except (TypeError, ValueError):
         payload = None
-    candidates: list[Any] = []
+
+    payloads: list[dict[str, Any]] = []
     if isinstance(payload, dict):
-        error = payload.get("error")
+        payloads.append(payload)
+    else:
+        decoder = json.JSONDecoder()
+        for index, character in enumerate(raw):
+            if character != "{":
+                continue
+            try:
+                embedded, _ = decoder.raw_decode(raw, index)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(embedded, dict):
+                payloads.append(embedded)
+
+    preferred_candidates: list[Any] = []
+    fallback_candidates: list[Any] = []
+    for item in payloads:
+        error = item.get("error")
         if isinstance(error, dict):
-            candidates.extend((error.get("message"), error.get("detail")))
+            preferred_candidates.extend((error.get("message"), error.get("detail")))
         else:
-            candidates.append(error)
-        candidates.extend((payload.get("message"), payload.get("detail")))
-    for candidate in candidates:
+            preferred_candidates.append(error)
+        fallback_candidates.extend((item.get("message"), item.get("detail")))
+    for candidate in (*preferred_candidates, *fallback_candidates):
         if isinstance(candidate, (str, int, float)) and str(candidate).strip():
             return _sanitize_retry_summary(str(candidate))
-    return _sanitize_retry_summary(raw)
+    return ""
 
 
 def _sanitize_retry_summary(value: str) -> str:

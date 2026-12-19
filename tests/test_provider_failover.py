@@ -14,6 +14,11 @@ from local_proxy.core import (
     ProviderRouter,
     ProxyProvider,
     RetryPolicy,
+    _decode_error_body_bytes,
+    _embedded_retry_failure,
+    _extract_retry_error_message,
+    _http_400_retry_failure,
+    _response_retry_details,
     _inspect_json_error_before_output,
     create_proxy_app,
     retry_policy_from_mapping,
@@ -130,6 +135,37 @@ class FailoverRouterTests(unittest.TestCase):
         snapshot, _ = advance(routes, snapshot)
         self.assertEqual(snapshot.provider.provider_id, "c")
 
+    def test_quota_failure_code_is_explicit_and_ordinary_403_is_not(self):
+        quota = {
+            "error": {"code": "sold_daily_limit", "message": "Daily allowance used"},
+        }
+        ordinary = {
+            "error": {"code": "permission_denied", "message": "No access to this model"},
+        }
+        self.assertEqual(_embedded_retry_failure(quota, "")[0], "provider_quota_exhausted")
+        self.assertIsNone(_embedded_retry_failure(ordinary, "")[0])
+
+    def test_error_body_decoder_prefers_utf8_then_gb18030(self):
+        chinese = "每日额度已用完".encode("gb18030")
+        self.assertEqual(_decode_error_body_bytes(chinese, "utf-8"), "每日额度已用完")
+        utf8 = "余额不足".encode("utf-8")
+        self.assertEqual(_decode_error_body_bytes(utf8, "gbk"), "余额不足")
+
+    def test_extracts_readable_error_from_json_embedded_in_mixed_body(self):
+        raw = (
+            "\ufffd gateway diagnostic prefix "
+            '{"error":{"code":"sold_daily_limit","message":"每日额度已用完，请稍后再试"}}'
+            " invalid trailing bytes \ufffd"
+        )
+        self.assertEqual(
+            _extract_retry_error_message(raw),
+            "每日额度已用完，请稍后再试",
+        )
+
+    def test_error_summary_keeps_plain_text_fallback_when_no_json_error_exists(self):
+        raw = "gateway unavailable"
+        self.assertEqual(_extract_retry_error_message(raw), raw)
+
 
 class FailoverSettingsTests(unittest.TestCase):
     def test_defaults_roundtrip_and_validation(self):
@@ -189,6 +225,128 @@ class FailoverForwardTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.post("/v1/responses", json={"model": "test"})
                 self.assertEqual(response.content, b"recovered")
                 self.assertEqual(calls, ["d", "a"])
+
+    async def test_quota_error_uses_normal_provider_attempts_without_sticky_cooldown(self):
+        calls = []
+
+        async def upstream(request):
+            node = request.url.host.split(".")[0]
+            calls.append(node)
+            if node == "d":
+                return httpx.Response(
+                    403,
+                    json={"error": {"code": "sold_daily_limit", "message": "每日额度已用完"}},
+                )
+            return httpx.Response(200, content=b"recovered")
+
+        routes = router(backups=("a",))
+        policy = RetryPolicy(
+            failover_enabled=True,
+            failover_attempts_per_provider=2,
+            max_attempts=5,
+            delay_seconds=0,
+        )
+        client = await self.client(routes, upstream, policy)
+        first = await client.post("/v1/responses", json={"model": "test"})
+        second = await client.post("/v1/responses", json={"model": "test"})
+        self.assertEqual(first.content, b"recovered")
+        self.assertEqual(second.content, b"recovered")
+        self.assertEqual(calls, ["d", "d", "a", "d", "d", "a"])
+
+    async def test_ordinary_forbidden_error_uses_normal_failover_order(self):
+        calls = []
+
+        async def upstream(request):
+            node = request.url.host.split(".")[0]
+            calls.append(node)
+            if node == "d":
+                return httpx.Response(
+                    403,
+                    json={"error": {"code": "permission_denied", "message": "access denied"}},
+                )
+            return httpx.Response(200, content=b"recovered")
+
+        routes = router(backups=("a",))
+        client = await self.client(
+            routes,
+            upstream,
+            RetryPolicy(
+                failover_enabled=True,
+                failover_attempts_per_provider=1,
+                max_attempts=4,
+                delay_seconds=0,
+            ),
+        )
+        for _ in range(2):
+            response = await client.post("/v1/responses", json={"model": "test"})
+            self.assertEqual(response.content, b"recovered")
+        self.assertEqual(calls, ["d", "a", "d", "a"])
+
+    async def test_gb18030_quota_error_keeps_chinese_summary_readable(self):
+        body = json.dumps(
+            {"error": {"code": "sold_daily_limit", "message": "每日额度已用完"}},
+            ensure_ascii=False,
+        ).encode("gb18030")
+        response = httpx.Response(
+            403,
+            content=body,
+            headers={"content-type": "application/json; charset=utf-8"},
+        )
+        kind, summary = await _response_retry_details(response)
+        self.assertEqual(kind, "provider_quota_exhausted")
+        self.assertIn("每日额度已用完", summary)
+
+        invalid_charset_response = httpx.Response(
+            403,
+            content=body,
+            headers={"content-type": "application/json; charset=invalid-codec-name"},
+        )
+        invalid_kind, invalid_summary = await _response_retry_details(invalid_charset_response)
+        self.assertEqual(invalid_kind, "provider_quota_exhausted")
+        self.assertIn("每日额度已用完", invalid_summary)
+
+        response_400 = httpx.Response(
+            400,
+            headers={"content-type": "application/json; charset=utf-8"},
+        )
+        self.assertEqual(
+            _http_400_retry_failure(response_400, body)[0],
+            "provider_quota_exhausted",
+        )
+
+    async def test_mixed_quota_body_summary_extracts_embedded_json_message(self):
+        body = (
+            b"\xff gateway diagnostic prefix "
+            + '{"error":{"code":"sold_daily_limit","message":"每日额度已用完，请稍后再试"}}'.encode()
+            + b" invalid trailing bytes \xfe"
+        )
+        response = httpx.Response(
+            403,
+            content=body,
+            headers={"content-type": "application/json; charset=utf-8"},
+        )
+
+        kind, summary = await _response_retry_details(response)
+
+        self.assertEqual(kind, "provider_quota_exhausted")
+        self.assertEqual(summary, "HTTP 403：每日额度已用完，请稍后再试")
+        self.assertNotIn("gateway", summary)
+        self.assertNotIn("\ufffd", summary)
+
+    async def test_mixed_quota_body_without_json_message_uses_short_fallback(self):
+        body = b"\xff gateway diagnostic sold_daily_limit raw response details \xfe"
+        response = httpx.Response(
+            403,
+            content=body,
+            headers={"content-type": "application/json; charset=utf-8"},
+        )
+
+        kind, summary = await _response_retry_details(response)
+
+        self.assertEqual(kind, "provider_quota_exhausted")
+        self.assertEqual(summary, "HTTP 403：供应商额度已耗尽")
+        self.assertNotIn("gateway", summary)
+        self.assertNotIn("\ufffd", summary)
 
     async def test_finite_total_budget_counts_all_nodes(self):
         calls = []

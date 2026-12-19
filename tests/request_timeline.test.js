@@ -53,6 +53,23 @@ test("narrow view hides repeated model names but keeps genuine route changes", a
   assert.equal(modelRoute({ model: "x", upstream_model: "y", upstream_response_model: "z" }), "→ y → z");
 });
 
+test("formats request and response body byte sizes without token units", async () => {
+  const { formatBytes } = await helpers;
+  assert.equal(formatBytes(null), "未记录");
+  assert.equal(formatBytes(0), "0 B");
+  assert.equal(formatBytes(1536), "1.5 KB");
+  assert.equal(formatBytes(2 * 1024 * 1024), "2.0 MB");
+});
+
+test("formats breakdown segments as shares of the total", async () => {
+  const { shareWidth, shareLabel } = await helpers;
+  assert.equal(shareWidth(62, 100), "62%");
+  assert.equal(shareLabel(62, 100), "62%");
+  assert.equal(shareLabel(1, 10000), "<0.1%");
+  assert.equal(shareLabel(0, 1000), "0%");
+  assert.equal(shareWidth(1, 0), "0%");
+});
+
 test("live rows place phase and attempt together without replacing the previous error", async () => {
   const { timing, errorName } = await helpers;
   const item = { state: "running", started_at: 0, retry_count: 3, phase: "connecting", error_kind: "http_503" };
@@ -66,4 +83,6 @@ test("live rows place phase and attempt together without replacing the previous 
   assert.equal(wait.stage, "3s 后重试");
   assert.equal(wait.attempt, "已失败 3 次");
   assert.equal(errorName("manual_stop"), "用户主动结束");
+  assert.equal(errorName("request_aborted"), "请求异常中止");
+  assert.equal(errorName("http_400"), "HTTP 400");
 });

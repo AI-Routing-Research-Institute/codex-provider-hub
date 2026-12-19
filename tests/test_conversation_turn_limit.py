@@ -188,7 +188,8 @@ class ConversationHistoryTests(unittest.TestCase):
 
 
 class ConversationForwardingTests(unittest.IsolatedAsyncioTestCase):
-    async def make_client(self, handler, *, settings=None, unified=False, debug=None, model_mappings=None, **kwargs):
+    async def make_client(self, handler, *, settings=None, unified=False, debug=None, model_mappings=None,
+                          retry_policy=None, **kwargs):
         upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         self.addAsyncCleanup(upstream.aclose)
         router = ProviderRouter((ProxyProvider("relay", "Relay", "https://relay.test/v1", True,
@@ -196,14 +197,16 @@ class ConversationForwardingTests(unittest.IsolatedAsyncioTestCase):
         settings = settings if settings is not None else {"conversation_turn_limit_enabled": True}
         if unified:
             codex = ProxyProfile(service_id="codex", service_name="codex-local-proxy", router=router,
-                                 upstream_client=upstream, runtime_settings_snapshot=lambda: dict(settings))
+                                 upstream_client=upstream, retry_policy=retry_policy,
+                                 runtime_settings_snapshot=lambda: dict(settings))
             claude = ProxyProfile(service_id="claude", service_name="claude-local-proxy", router=router,
-                                  upstream_client=upstream, runtime_settings_snapshot=lambda: dict(settings),
+                                  upstream_client=upstream, retry_policy=retry_policy,
+                                  runtime_settings_snapshot=lambda: dict(settings),
                                   allowed_proxy_paths=frozenset({"messages"}))
             app = create_proxy_app(codex_profile=codex, claude_profile=claude)
         else:
             app = create_proxy_app(router, client=upstream, runtime_settings_snapshot=lambda: dict(settings),
-                                   request_debug_store=debug, **kwargs)
+                                   request_debug_store=debug, retry_policy=retry_policy, **kwargs)
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
         self.addAsyncCleanup(client.aclose)
         return client
@@ -233,7 +236,7 @@ class ConversationForwardingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post("/v1/messages", content=raw)).status_code, 200)
                 self.assertEqual(captured[-1], raw)
 
-    async def test_compaction_105_turn_rejection_is_prevented_only_when_enabled(self):
+    async def test_compaction_105_turn_is_trimmed_only_when_enabled(self):
         cases = (
             ("/v1/responses/compact", {}, None),
             ("/v1/responses", {"x-codex-turn-metadata": '{"request_kind":"compaction"}'}, None),
@@ -253,7 +256,12 @@ class ConversationForwardingTests(unittest.IsolatedAsyncioTestCase):
                             return httpx.Response(400, json={"error": {
                                 "code": "session_turn_limit_exceeded", "message": f"reached {turns} model turns"}})
                         return httpx.Response(200, json={"object": "response.compaction", "output": []})
-                    client = await self.make_client(handle, settings=settings, unified=unified)
+                    client = await self.make_client(
+                        handle,
+                        settings=settings,
+                        unified=unified,
+                        retry_policy=RetryPolicy(max_attempts=1),
+                    )
                     body = history(105)
                     body["input"].insert(1, message("developer", "保留开发约束"))
                     body["instructions"] = "压缩保留工作进度与关键约束"
@@ -261,7 +269,7 @@ class ConversationForwardingTests(unittest.IsolatedAsyncioTestCase):
                         body["client_metadata"] = metadata
                     raw = encoded(body)
                     response = await client.post(path, content=raw, headers=headers)
-                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.status_code, 502)
                     self.assertEqual(captured[-1], body)
                     settings["conversation_turn_limit_enabled"] = True
                     response = await client.post(path, content=raw, headers=headers)
