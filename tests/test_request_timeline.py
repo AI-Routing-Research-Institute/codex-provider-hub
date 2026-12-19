@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from local_proxy.core import (
-    ProviderRouter, ProxyProvider, RecoveryHistoryStore, RetryPolicy, UpstreamResponseHeadersTimeout, UsageStore, create_proxy_app,
+    ProviderRouter, ProxyProvider, RecoveryHistoryStore, RetryPolicy, UpstreamResponseHeadersTimeout, UsageStore, _request_traffic_parts, create_proxy_app,
 )
 
 
@@ -36,6 +36,96 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
         self.addAsyncCleanup(client.aclose)
         return client
+
+    def test_request_body_breakdown_is_numeric_and_adds_to_raw_size(self):
+        body = (
+            b'{"model":"test","instructions":"system text",'
+            b'"tools":[{"name":"lookup"}],"input":[{"role":"user",'
+            b'"content":[{"type":"input_text","text":"hello"},'
+            b'{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}'
+        )
+        parts = _request_traffic_parts(body)
+        self.assertTrue(parts["parsed"])
+        self.assertEqual(sum(parts["components"].values()), len(body))
+        self.assertEqual(parts["history_items"], 1)
+        self.assertEqual(parts["user_messages"], 1)
+        self.assertEqual(parts["image_count"], 1)
+        self.assertNotIn("image_bytes_estimate", parts)
+        self.assertFalse(_request_traffic_parts(b"not-json")["parsed"])
+        chat = _request_traffic_parts(
+            b'{"model":"test","messages":[{"role":"system","content":"rules"},'
+            b'{"role":"user","content":"hello"}]}'
+        )
+        self.assertGreater(chat["components"]["system"], 0)
+        self.assertGreater(chat["components"]["conversation"], 0)
+
+    async def test_detail_sums_attempt_traffic_and_exposes_retry_sizes(self):
+        body = (
+            b'{"model":"test","instructions":"system text",'
+            b'"input":[{"role":"user","content":"hello"}]}'
+        )
+        attempts = []
+
+        async def handle(request):
+            attempts.append(request.content)
+            if len(attempts) == 1:
+                return httpx.Response(503, content=b"temporary")
+            return httpx.Response(200, content=b"ok")
+
+        client = self.client(handle, lambda _: asyncio.sleep(0), attempts=2)
+        response = await client.post(
+            "/v1/responses", content=body, headers={"content-type": "application/json"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(attempts, [body, body])
+
+        item, = self.store.request_history(status="succeeded")["items"]
+        detail = self.store.request_timeline(item["timeline_key"], self.router)
+        self.assertEqual(detail["current"]["request_body_bytes"], len(body))
+        self.assertEqual(
+            sum(detail["current"]["request_parts"]["components"].values()), len(body)
+        )
+        self.assertEqual(detail["traffic"]["attempt_send_bytes"], 2 * len(body))
+        self.assertEqual(detail["traffic"]["response_read_bytes"], len(b"temporaryok"))
+        self.assertEqual(detail["traffic"]["recorded_attempts"], 2)
+        retry, = detail["events"]
+        self.assertEqual(retry["attempt_request_bytes"], len(body))
+        self.assertEqual(retry["attempt_response_bytes"], len(b"temporary"))
+        self.assertTrue(retry["attempt_response_complete"])
+        self.assertEqual(detail["current"]["attempt_request_bytes"], len(body))
+        self.assertEqual(detail["current"]["attempt_response_bytes"], len(b"ok"))
+        with closing(sqlite3.connect(self.path)) as db:
+            stored = db.execute(
+                "SELECT request_body_bytes, request_parts_json FROM request_history"
+            ).fetchone()
+        self.assertEqual(stored[0], len(body))
+        self.assertNotIn("system text", stored[1])
+        self.assertNotIn("hello", stored[1])
+
+    def test_inflight_retry_reset_clears_previous_attempt_size(self):
+        started = time.time() - 2
+        self.store.start_inflight_request(
+            request_id=91, started_at=started, provider_id="a", thread_id=None,
+            request_body_bytes=160, attempt_request_bytes=100,
+        )
+        self.events.record(
+            request_id=91, request_started_at=started, provider_id="a", attempt=1,
+            max_attempts=-1, delay_seconds=0, kind="http_503", summary="busy",
+            stage="before_output", outcome="retrying", request_body_bytes=100,
+            response_body_bytes=24, response_complete=True,
+        )
+        self.store.update_inflight_request(91, attempt_request_bytes=None)
+        with closing(sqlite3.connect(self.path)) as db:
+            value = db.execute(
+                "SELECT attempt_request_bytes FROM inflight_requests WHERE request_id=91"
+            ).fetchone()[0]
+        self.assertIsNone(value)
+        recovered = UsageStore(self.path, run_id="next-run")
+        item, = recovered.request_history(status="failed")["items"]
+        detail = recovered.request_timeline(item["timeline_key"], self.router)
+        self.assertEqual(detail["traffic"]["attempt_send_bytes"], 100)
+        self.assertEqual(detail["traffic"]["response_read_bytes"], 24)
+        self.assertIsNone(detail["current"]["attempt_request_bytes"])
 
     async def test_waiting_to_active_to_success_without_debug_logging(self):
         waiting, resume, sending, finish = (asyncio.Event() for _ in range(4))
@@ -137,6 +227,8 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         key = row["timeline_key"]
         page = self.store.request_timeline(key, self.router)
         self.assertEqual(page["counts"], {"http_503": 92})
+        self.assertIsNone(page["current"]["request_body_bytes"])
+        self.assertIsNone(page["traffic"]["attempt_send_bytes"])
         self.assertEqual(len(page["events"]), 5)
         attempts = [e["attempt"] for e in page["events"]]
         while page["before"]:

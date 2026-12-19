@@ -494,7 +494,11 @@ class UsageTests(unittest.TestCase):
         self.assertIn("reasoning_effort", history_columns)
         self.assertIn("upstream_model", history_columns)
         self.assertIn("last_activity_at", history_columns)
+        self.assertIn("request_body_bytes", history_columns)
+        self.assertIn("request_parts_json", history_columns)
+        self.assertIn("attempt_response_complete", history_columns)
         self.assertIn("upstream_model", inflight_columns)
+        self.assertIn("attempt_request_bytes", inflight_columns)
         for columns in (history_columns, inflight_columns):
             self.assertIn("reasoning_effort_update", columns)
             self.assertIn("reasoning_mode", columns)
@@ -1631,6 +1635,9 @@ class RecoveryHistoryTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(stored_count, 2)
         self.assertIn("request_started_at", columns)
+        self.assertIn("request_body_bytes", columns)
+        self.assertIn("response_body_bytes", columns)
+        self.assertIn("response_complete", columns)
         self.assertNotIn("request_body", columns)
         self.assertNotIn("response_body", columns)
         self.assertNotIn("api_key", columns)
@@ -2414,6 +2421,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         app = create_proxy_app(
             ProviderRouter((provider("selected", current=True),)),
             client=upstream_client,
+            retry_policy=RetryPolicy(max_attempts=2, delay_seconds=0),
         )
         client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -2433,9 +2441,8 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"]["param"], "input[8].id")
-        self.assertEqual(attempts, 9)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(attempts, 10)
 
     async def test_item_id_error_is_not_repaired_outside_responses(self) -> None:
         attempts = 0
@@ -2456,6 +2463,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         app = create_proxy_app(
             ProviderRouter((provider("selected", current=True),)),
             client=upstream_client,
+            retry_policy=RetryPolicy(max_attempts=2, delay_seconds=0),
         )
         client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -2471,9 +2479,37 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json(), error)
-        self.assertEqual(attempts, 1)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(attempts, 2)
+
+    async def test_pre_response_exception_is_recorded_as_failure_with_stage_and_type(self) -> None:
+        router = ProviderRouter((provider("selected", current=True),))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = UsageStore(Path(temp_dir) / "usage.sqlite3")
+
+            def fail_client_selection(_provider: ProxyProvider):
+                raise ValueError("sensitive raw diagnostic")
+
+            app = create_proxy_app(
+                router,
+                usage_store=store,
+                client_selector=fail_client_selection,
+            )
+            client = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            )
+            self.addAsyncCleanup(client.aclose)
+
+            with self.assertRaisesRegex(ValueError, "sensitive raw diagnostic"):
+                await client.post("/v1/responses", json={"model": "test"})
+
+            item = store.request_history()["items"][0]
+            self.assertFalse(item["succeeded"])
+            self.assertEqual(item["outcome"], "failed")
+            self.assertEqual(item["error_kind"], "request_aborted")
+            self.assertIn("构建上游请求", item["error_summary"])
+            self.assertIn("ValueError", item["error_summary"])
+            self.assertNotIn("sensitive raw diagnostic", item["error_summary"])
 
     async def test_persistence_lock_does_not_block_following_upstream_request(self) -> None:
         class LockingUsageStore(UsageStore):
@@ -3990,6 +4026,49 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, 2)
         self.assertEqual(router.status().last_retry_kind, "upstream_error")
 
+    async def test_high_demand_http_400_is_retried(self) -> None:
+        attempts = 0
+        message = (
+            "We’re currently experiencing high demand, which may cause temporary errors."
+        )
+
+        async def upstream(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return httpx.Response(
+                    400,
+                    headers={"content-type": "text/plain; charset=utf-8"},
+                    content=message,
+                )
+            return httpx.Response(200, content=b"recovered")
+
+        async def no_wait(_: float) -> None:
+            return None
+
+        router = ProviderRouter((provider("selected", current=True),))
+        upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        app = create_proxy_app(
+            router,
+            client=upstream_client,
+            retry_policy=RetryPolicy(max_attempts=2),
+            retry_sleep=no_wait,
+        )
+        client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        )
+        self.addAsyncCleanup(client.aclose)
+        self.addAsyncCleanup(upstream_client.aclose)
+
+        response = await client.post("/v1/responses", json={"model": "test"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"recovered")
+        self.assertEqual(attempts, 2)
+        self.assertEqual(router.status().total_retries, 1)
+        self.assertEqual(router.status().last_retry_kind, "upstream_error")
+        self.assertIn(message, router.status().recent_retry_errors[0].summary)
+
     async def test_transient_top_level_http_400_message_is_retried(self) -> None:
         attempts = 0
 
@@ -4027,7 +4106,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, 2)
         self.assertEqual(router.status().last_retry_kind, "upstream_error")
 
-    async def test_permanent_http_400_is_passed_through_unchanged(self) -> None:
+    async def test_permanent_http_400_retries_until_configured_attempt_limit(self) -> None:
         attempts = 0
         body = (
             b'{"code":"context_length_exceeded",'
@@ -4056,7 +4135,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         app = create_proxy_app(
             router,
             client=upstream_client,
-            retry_policy=RetryPolicy(max_attempts=-1),
+            retry_policy=RetryPolicy(max_attempts=2),
             retry_sleep=no_wait,
         )
         client = httpx.AsyncClient(
@@ -4067,12 +4146,12 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         response = await client.post("/v1/responses", json={"model": "test"})
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.content, body)
-        self.assertEqual(attempts, 1)
-        self.assertEqual(router.status().total_retries, 0)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(router.status().total_retries, 1)
+        self.assertEqual(router.status().last_retry_kind, "http_400")
 
-    async def test_permanent_http_400_message_overrides_retry_hint(self) -> None:
+    async def test_permanent_http_400_message_retries_even_with_retry_hint(self) -> None:
         attempts = 0
         body = b"invalid parameter: reasoning_effort; please try again later"
 
@@ -4104,12 +4183,12 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         response = await client.post("/v1/responses", json={"model": "test"})
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.content, body)
-        self.assertEqual(attempts, 1)
-        self.assertEqual(router.status().total_retries, 0)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(router.status().total_retries, 1)
+        self.assertEqual(router.status().last_retry_kind, "http_400")
 
-    async def test_top_level_permanent_http_400_code_is_not_retried(self) -> None:
+    async def test_top_level_permanent_http_400_code_is_retried(self) -> None:
         attempts = 0
         body = (
             b'{"type":"error","code":"invalid_request_error",'
@@ -4144,12 +4223,12 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         response = await client.post("/v1/responses", json={"model": "test"})
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.content, body)
-        self.assertEqual(attempts, 1)
-        self.assertEqual(router.status().total_retries, 0)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(router.status().total_retries, 1)
+        self.assertEqual(router.status().last_retry_kind, "http_400")
 
-    async def test_unknown_http_400_is_passed_through_unchanged(self) -> None:
+    async def test_unknown_http_400_retries_until_configured_attempt_limit(self) -> None:
         attempts = 0
         body = b'{"error":{"message":"business rule rejected request"}}'
 
@@ -4170,7 +4249,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         app = create_proxy_app(
             router,
             client=upstream_client,
-            retry_policy=RetryPolicy(max_attempts=-1),
+            retry_policy=RetryPolicy(max_attempts=2),
             retry_sleep=no_wait,
         )
         client = httpx.AsyncClient(
@@ -4181,12 +4260,12 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         response = await client.post("/v1/responses", json={"model": "test"})
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.content, body)
-        self.assertEqual(attempts, 1)
-        self.assertEqual(router.status().total_retries, 0)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(router.status().total_retries, 1)
+        self.assertEqual(router.status().last_retry_kind, "http_400")
 
-    async def test_malformed_json_http_400_is_passed_through_unchanged(self) -> None:
+    async def test_malformed_json_http_400_retries_until_configured_attempt_limit(self) -> None:
         attempts = 0
         body = b'{"error":{"message":"No available channel"}} trailing'
 
@@ -4218,12 +4297,67 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         response = await client.post("/v1/responses", json={"model": "test"})
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.content, body)
-        self.assertEqual(attempts, 1)
-        self.assertEqual(router.status().total_retries, 0)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(router.status().total_retries, 1)
+        self.assertEqual(router.status().last_retry_kind, "http_400")
 
-    async def test_slow_permanent_http_400_is_passed_through_unchanged(self) -> None:
+    async def test_http_400_processing_exception_is_recorded_and_retried(self) -> None:
+        attempts = 0
+
+        class BrokenErrorBody(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                if False:
+                    yield b""
+                raise ValueError("raw diagnostic text must not be persisted")
+
+        async def upstream(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return httpx.Response(
+                    400,
+                    headers={"content-type": "application/json"},
+                    stream=BrokenErrorBody(),
+                )
+            return httpx.Response(200, content=b"recovered")
+
+        async def no_wait(_: float) -> None:
+            return None
+
+        temp_context = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_context.cleanup)
+        history_store = RecoveryHistoryStore(
+            Path(temp_context.name) / "recovery.sqlite3"
+        )
+        router = ProviderRouter((provider("selected", current=True),))
+        upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        app = create_proxy_app(
+            router,
+            client=upstream_client,
+            retry_policy=RetryPolicy(max_attempts=2),
+            retry_sleep=no_wait,
+            recovery_history_store=history_store,
+        )
+        client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        )
+        self.addAsyncCleanup(client.aclose)
+        self.addAsyncCleanup(upstream_client.aclose)
+
+        response = await client.post("/v1/responses", json={"model": "test"})
+        history = history_store.history()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"recovered")
+        self.assertEqual(attempts, 2)
+        self.assertEqual(history["total_count"], 1)
+        self.assertEqual(history["items"][0]["kind"], "http_400")
+        self.assertIn("读取上游首包", history["items"][0]["summary"])
+        self.assertIn("ValueError", history["items"][0]["summary"])
+        self.assertNotIn("raw diagnostic text", history["items"][0]["summary"])
+
+    async def test_slow_permanent_http_400_exhausts_without_retry(self) -> None:
         attempts = 0
         body = (
             b'{"code":"context_length_exceeded",'
@@ -4264,8 +4398,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         response = await client.post("/v1/responses", json={"model": "test"})
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.content, body)
+        self.assertEqual(response.status_code, 502)
         self.assertEqual(attempts, 1)
         self.assertEqual(router.status().total_retries, 0)
 
@@ -4316,7 +4449,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, 2)
         self.assertEqual(router.status().last_retry_kind, "upstream_error")
 
-    async def test_gzip_permanent_http_400_is_decoded_before_pass_through(self) -> None:
+    async def test_gzip_permanent_http_400_retries_until_limit(self) -> None:
         attempts = 0
         body = (
             b'{"code":"context_length_exceeded",'
@@ -4348,7 +4481,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         app = create_proxy_app(
             router,
             client=upstream_client,
-            retry_policy=RetryPolicy(max_attempts=-1),
+            retry_policy=RetryPolicy(max_attempts=2),
             retry_sleep=no_wait,
         )
         client = httpx.AsyncClient(
@@ -4359,11 +4492,10 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         response = await client.post("/v1/responses", json={"model": "test"})
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.content, body)
-        self.assertNotIn("content-encoding", response.headers)
-        self.assertEqual(attempts, 1)
-        self.assertEqual(router.status().total_retries, 0)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(router.status().total_retries, 1)
+        self.assertEqual(router.status().last_retry_kind, "http_400")
 
     async def test_gzip_http_403_is_decoded_when_retry_is_disabled(self) -> None:
         attempts = 0

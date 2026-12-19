@@ -19,6 +19,41 @@
           <span v-if="current.phase === 'receiving'">最近收包 {{ clock(current.last_activity_at) }}</span>
           <span v-if="data?.planned_delay_ms">计划等待合计 {{ elapsed(data.planned_delay_ms) }}</span>
         </div>
+        <section v-if="data" class="rt-traffic">
+          <h3>请求流量 <small>{{ trafficCaption }}</small></h3>
+          <div class="rt-traffic-summary">
+            <div><span>客户端请求体</span><strong>{{ byteLabel(current.request_body_bytes) }}</strong></div>
+            <div><span>累计尝试请求体</span><strong>{{ byteLabel(data.traffic?.attempt_send_bytes) }}</strong></div>
+            <div><span>上游响应已读取</span><strong>{{ byteLabel(data.traffic?.response_read_bytes) }}</strong></div>
+          </div>
+          <div v-if="current.request_parts?.parsed" class="rt-traffic-breakdown">
+            <div class="rt-traffic-caption">
+              <b>正文构成</b>
+              <span>按字节估算</span>
+              <span v-if="current.request_parts.history_items != null">{{ current.request_parts.history_items }} 个历史消息</span>
+              <span v-if="current.request_parts.user_messages != null">{{ current.request_parts.user_messages }} 条用户消息</span>
+            </div>
+            <div class="rt-breakdown-bar" role="img" :aria-label="breakdownLabel">
+              <i v-for="part in requestParts" :key="part.key" class="rt-breakdown-segment" :class="part.key"
+                :style="{ width: partWidth(part.value) }" :title="`${part.label} · ${byteLabel(part.value)} · ${partShare(part.value)}`" />
+            </div>
+            <div class="rt-traffic-legend">
+              <div v-for="part in requestParts" :key="part.key" class="rt-legend-item">
+                <i class="rt-legend-swatch" :class="part.key" />
+                <span>{{ part.label }}</span><b>{{ byteLabel(part.value) }}</b><small>{{ partShare(part.value) }}</small>
+              </div>
+            </div>
+            <p v-if="current.request_parts.image_count" class="rt-traffic-image-note">
+              {{ current.request_parts.image_count }} 项图片内容计入会话内容。
+            </p>
+          </div>
+          <p v-else-if="current.request_body_bytes == null" class="rt-traffic-empty">
+            {{ live ? '读取请求体后开始统计。' : '此历史记录没有流量元数据。' }}
+          </p>
+          <p v-else-if="current.request_body_bytes === 0" class="rt-traffic-empty">空请求体，没有可分类的正文构成。</p>
+          <p v-else-if="current.request_parts && !current.request_parts.parsed" class="rt-traffic-empty">请求体不是可解析的 JSON，未估算正文构成。</p>
+          <p class="rt-traffic-note">分项按 JSON 字段估算；累计请求体按每次尝试构建的正文计算，不保证完整到达上游。响应值是代理已读取的正文，中断时可能只有部分数据。</p>
+        </section>
         <p v-if="stopError" role="alert">{{ stopError }}</p>
         <p v-if="error" role="alert">{{ error }} <button @click="load()">重新读取</button></p>
         <p v-if="!data && !error">正在读取尝试记录…</p>
@@ -39,6 +74,7 @@
                 <strong>{{ result }}</strong>
               </div>
               <p>{{ current.provider_name }} · {{ view.waiting ? view.countdown : cancelledDuringWait ? '未发起下一次尝试' : '单次耗时 ' + view.current }}</p>
+              <p class="rt-attempt-traffic">{{ attemptTraffic(current) }}</p>
               <p v-if="!live && current.error_summary">{{ current.error_summary }}
                 <button @click="copy(current.error_summary, 'last')">{{ copyLabel('last') }}</button>
               </p>
@@ -50,6 +86,7 @@
                 <strong>{{ errorName(group.first.kind) }}</strong>
               </div>
               <p>{{ group.first.provider_name }} · {{ detail(group.first) }}</p>
+              <p class="rt-attempt-traffic">{{ attemptTraffic(group.first) }}</p>
               <p>{{ group.first.summary }} <button @click="copy(group.first.summary, group.first.id)">{{ copyLabel(group.first.id) }}</button></p>
               <details v-if="group.events.length > 1">
                 <summary>另有 {{ group.events.length - 1 }} 次相同错误</summary>
@@ -68,7 +105,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { controlFetch } from '../api.js'
 import { isStopping, stopRequest } from '../request-stop.js'
-import { clock, elapsed, errorName, groupEvents, timing } from '../request-timing.js'
+import { clock, elapsed, errorName, formatBytes, groupEvents, shareLabel, shareWidth, timing } from '../request-timing.js'
 const props = defineProps({ item: { type: Object, required: true } })
 const emit = defineEmits(['close', 'stopped'])
 const stopError = ref('')
@@ -83,6 +120,19 @@ const live = computed(() => current.value.state === 'running')
 const view = computed(() => timing(current.value, now.value))
 const groups = computed(() => groupEvents(data.value?.events || []))
 const failureCount = computed(() => Object.values(data.value?.counts || {}).reduce((a, b) => a + b, 0))
+const trafficCaption = computed(() => {
+  const attempts = Number(data.value?.traffic?.recorded_attempts || 0)
+  return attempts ? `流量已记录 ${attempts} 次尝试 · 不含请求头` : '仅统计正文，不含请求头'
+})
+const requestParts = computed(() => {
+  const labels = { system: '系统指令', tools: '工具定义', conversation: '会话内容', other: '其他字段' }
+  return Object.entries(current.value.request_parts?.components || {})
+    .filter(([key, value]) => key in labels && Number.isFinite(Number(value)))
+    .map(([key, value]) => ({ key, label: labels[key], value: Number(value) }))
+})
+const partsTotal = computed(() => requestParts.value.reduce((sum, part) => sum + part.value, 0))
+const breakdownLabel = computed(() => requestParts.value
+  .map(part => `${part.label} ${byteLabel(part.value)} ${partShare(part.value)}`).join('；'))
 const terminalEvent = computed(() => !live.value && current.value.outcome !== 'cancelled' && !current.value.succeeded && data.value?.events.length &&
   data.value.events[0].outcome !== 'retrying')
 const cancelledDuringWait = computed(() => !live.value && !current.value.attempt_started_at &&
@@ -97,6 +147,21 @@ function detail(event) {
   return status + duration + (event.delay_seconds > 0 && event.kind !== 'request_item_id_repair' ? ' · 计划等待 ' + elapsed(event.delay_seconds * 1000) : '')
 }
 function copyLabel(id) { return copied.value === id ? '已复制' : '复制' }
+function byteLabel(value) {
+  if (value == null && live.value) return '等待中'
+  return formatBytes(value)
+}
+function partWidth(value) { return shareWidth(value, partsTotal.value) }
+function partShare(value) { return shareLabel(value, partsTotal.value) }
+function attemptTraffic(attempt) {
+  const sent = attempt.attempt_request_bytes
+  const received = attempt.attempt_response_bytes
+  if (sent == null && received == null) return '流量未记录'
+  const receiveLabel = received == null
+    ? '响应未记录'
+    : `已读取 ${byteLabel(received)}${attempt.attempt_response_complete === false ? '（未完整）' : ''}`
+  return `请求体 ${byteLabel(sent)} · ${receiveLabel}`
+}
 async function copy(text, id) {
   try {
     await navigator.clipboard.writeText(text)

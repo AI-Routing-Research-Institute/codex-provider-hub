@@ -10,11 +10,35 @@ export function clock(ms) {
   return ms == null ? '—' : new Date(ms).toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+export function formatBytes(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '未记录'
+  const bytes = Math.max(0, Number(value))
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`
+}
+
+export function shareWidth(value, total) {
+  const part = Number(value)
+  const whole = Number(total)
+  if (!Number.isFinite(part) || !Number.isFinite(whole) || part <= 0 || whole <= 0) return '0%'
+  return `${Math.min(100, part / whole * 100)}%`
+}
+
+export function shareLabel(value, total) {
+  const part = Number(value)
+  const whole = Number(total)
+  if (!Number.isFinite(part) || !Number.isFinite(whole) || part <= 0 || whole <= 0) return '0%'
+  const percent = part / whole * 100
+  return percent < 0.1 ? '<0.1%' : `${percent.toFixed(percent >= 10 ? 0 : 1)}%`
+}
+
 export function errorName(kind) {
   if (/^http_\d+$/.test(kind)) return 'HTTP ' + kind.slice(5)
   return ({
     connection_timeout: '等待响应超时', connection: '连接异常', stream_idle_timeout: '上游长时间无数据',
     stream_interrupted: '响应中断', upstream_error: '上游报错', request_item_id_repair: '请求修复',
+    request_aborted: '请求异常中止',
     model_capacity: '模型繁忙', empty_response: '空响应', client_disconnected: '客户端取消',
     manual_stop: '用户主动结束', session_superseded: '同会话接管', process_restarted: '中转重启',
   })[kind] || kind || '请求失败'
