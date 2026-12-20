@@ -20,6 +20,7 @@ test("classic conversion setting sends the selected value when the API advertise
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
     timeoutSecondsFromEditor: () => 300,
+    runtimeShowMonitorManagementInput: { checked: true },
     runtimeDeepseekCompatibilityInput: { checked: false },
   });
   vm.runInContext(payloadFunction, context);
@@ -29,6 +30,7 @@ test("classic conversion setting sends the selected value when the API advertise
   }
   delete context.uiConfig.features.deepseek_compatibility;
   assert.equal(context.runtimePayloadFromForm().deepseek_compatibility_enabled, undefined);
+  assert.equal(context.runtimePayloadFromForm().show_monitor_management, true);
   assert.match(styles, /\.setting-row\[hidden\]\s*\{\s*display:\s*none;/);
 });
 
@@ -56,4 +58,37 @@ test("classic provider editor labels the model as a launch default", () => {
   assert.match(source, /querySelector\("#provider-editor-model"\)/);
   assert.match(source, /providerEditorModel\.value = provider\.model \|\| ""/);
   assert.match(source, /model: providerEditorModel\.value\.trim\(\)/);
+});
+
+test("classic provider management keeps edit and delete in the operation menu", () => {
+  assert.match(html, /id="provider-actions-menu"[^>]+aria-label="供应商操作"/);
+  assert.match(source, /addAction\("编辑供应商", \(\) => openProviderEditor\(provider\.provider_id\)\)/);
+  assert.match(source, /provider\.current \? "删除供应商（请先切换）" : "删除供应商"/);
+  assert.match(source, /addAction\([\s\S]*deleteProviderEditor\(provider\),[\s\S]*provider\.current,[\s\S]*"danger"/);
+  assert.match(source, /providerEditorDelete\.hidden = true/);
+});
+
+test("classic API key action menu floats and disables single-key ordering actions", () => {
+  assert.match(source, /tools\.className = "provider-key-menu"/);
+  assert.match(source, /row\.append\(tools\)/);
+  assert.doesNotMatch(source, /providerEditorKeyList\.append\(tools\)/);
+  assert.match(source, /singleKey \|\| index === 0/);
+  assert.match(source, /singleKey \|\| index === providerEditorKeys\.length - 1/);
+  assert.match(source, /role", "menuitem"/);
+  assert.match(source, /event\.key === "ArrowDown"/);
+  assert.match(source, /closeProviderKeyMenu\(true\)/);
+  assert.match(styles, /\.provider-key-menu\s*\{[^}]*position:\s*absolute/s);
+  assert.match(styles, /\.provider-key-menu\.opens-up/);
+  assert.match(styles, /\.provider-key-menu-option:disabled/);
+});
+
+test("classic provider editor provides masked multi key management and collapsible advanced settings", () => {
+  assert.match(html, /id="provider-editor-key-manager"/);
+  assert.match(html, /id="provider-editor-key-list"/);
+  assert.match(html, /id="provider-editor-new-keys"[^>]+placeholder="粘贴一条或多条 Key，每行一条"/);
+  assert.match(html, /<details class="provider-editor-advanced">/);
+  assert.match(source, /\/keys\/\$\{encodeURIComponent\(key\.id\)\}\/reveal/);
+  assert.match(source, /providerEditorKeys = provider\.api_keys \|\| \[\]/);
+  assert.match(source, /providerKeyEntry\.hidden = Boolean\(providerId\)/);
+  assert.match(styles, /\.provider-key-manager\s*\{/);
 });

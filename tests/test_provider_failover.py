@@ -92,6 +92,19 @@ class FailoverRouterTests(unittest.TestCase):
         self.assertEqual(routes.session_provider_override("fixed"), "b")
         self.assertEqual(routes.current_provider().provider_id, "d")
 
+    def test_session_cycle_preserves_membership_and_protocol_filter(self):
+        routes = router()
+        for bound, eligible, expected in (
+            ("b", ("a", "b", "c"), ("b", "c", "a")),
+            ("d", ("a", "b"), ("a", "b")),
+        ):
+            with self.subTest(bound=bound):
+                routes.set_session_provider_override("fixed", bound)
+                snapshot = routes.begin_request(thread_id="fixed", failover_enabled=True,
+                                                eligible_provider_ids=eligible)
+                self.assertEqual(snapshot.failover_provider_ids, expected)
+                routes.finish_request(snapshot, status_code=200)
+
     def test_pool_is_snapshotted_and_missing_or_uncredentialed_nodes_are_skipped(self):
         routes = router()
         snapshot = routes.begin_request(failover_enabled=True)
@@ -209,6 +222,28 @@ class FailoverForwardTests(unittest.IsolatedAsyncioTestCase):
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
         self.addAsyncCleanup(client.aclose)
         return client
+
+    async def test_session_bound_provider_rejoins_cycle_after_backups(self):
+        routes = router(selected="b", backups=("a", "b"))
+        routes.set_session_provider_override("fixed", "d")
+        calls = []
+
+        async def upstream(request):
+            calls.append(request.url.host.split(".")[0])
+            if len(calls) < 7:
+                return httpx.Response(503, json={"error": {"message": "busy"}})
+            return httpx.Response(200, content=b"recovered")
+
+        policy = RetryPolicy(failover_enabled=True, failover_attempts_per_provider=2,
+                             max_attempts=7, delay_seconds=0)
+        client = await self.client(routes, upstream, policy)
+        response = await client.post("/v1/responses", json={"model": "test"},
+                                     headers={"x-codex-turn-metadata": json.dumps({"thread_id": "fixed"})})
+        self.assertEqual(response.content, b"recovered")
+        self.assertEqual(calls, ["d", "d", "a", "a", "b", "b", "d"])
+        self.assertEqual(routes.current_provider().provider_id, "b")
+        self.assertEqual(routes.backup_provider_ids(), ("a", "b"))
+        self.assertEqual(routes.session_provider_override("fixed"), "d")
 
     async def test_every_upstream_http_error_can_switch(self):
         for status in (400, 401, 402, 403, 404, 409, 418, 422, 429, 500, 502, 503, 504, 529):

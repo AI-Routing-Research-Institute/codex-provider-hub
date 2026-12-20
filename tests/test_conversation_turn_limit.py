@@ -376,6 +376,7 @@ class ConversationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(old + "_enabled", codex.runtime_metadata())
                 self.assertNotIn("conversation_turn_limit", (await client.get("/control/claude/api/ui-config")).json()["features"])
                 self.assertFalse((await client.get("/control/codex/api/runtime-settings")).json()["conversation_turn_limit_enabled"])
+                self.assertTrue((await client.get("/control/codex/api/runtime-settings")).json()["show_monitor_management"])
                 payload = {"port": 17890, "database_path": str(source)}
                 for enabled in (True, False, True):
                     response = await client.post("/control/codex/api/runtime-settings",
@@ -386,6 +387,12 @@ class ConversationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     reloaded = build()
                     self.addCleanup(reloaded.request_debug_store.close)
                     self.assertIs(reloaded.runtime_metadata()["conversation_turn_limit_enabled"], enabled)
+                for visible in (False, True):
+                    response = await client.post("/control/codex/api/runtime-settings",
+                        json={**payload, "show_monitor_management": visible}, headers={"X-Local-Proxy-Control": "1"})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIs(response.json()["show_monitor_management"], visible)
+                    self.assertIs(load_protocol_settings(path)["show_monitor_management"], visible)
                 before = shared.snapshot(), path.read_bytes()
                 for invalid in (None, "true", "false", 0, 1, [], {}):
                     response = await client.post("/control/codex/api/runtime-settings",
@@ -395,6 +402,14 @@ class ConversationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((shared.snapshot(), path.read_bytes()), before)
                     with self.assertRaises(ValueError):
                         codex.apply_runtime_preferences({"conversation_turn_limit_enabled": invalid})
+                for invalid in (None, "true", 0, 1, [], {}):
+                    response = await client.post("/control/codex/api/runtime-settings",
+                        json={**payload, "show_monitor_management": invalid},
+                        headers={"X-Local-Proxy-Control": "1"})
+                    self.assertEqual(response.status_code, 422, invalid)
+                    self.assertEqual((shared.snapshot(), path.read_bytes()), before)
+                    with self.assertRaises(ValueError):
+                        codex.apply_runtime_preferences({"show_monitor_management": invalid})
                 coordinator.apply_runtime_settings("claude", {**payload, "conversation_turn_limit_enabled": False})
                 self.assertTrue(codex.runtime_metadata()["conversation_turn_limit_enabled"])
                 codex.apply_runtime_preferences({"reasoning_history_limit_enabled": True, "tool_history_limit_count": 1})

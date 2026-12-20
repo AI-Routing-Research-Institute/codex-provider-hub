@@ -35,15 +35,25 @@ class ClaudeLocalProxySettingsTests(unittest.TestCase):
                 )
 
                 self.assertTrue(profile.runtime_metadata()["show_status_upload"])
+                self.assertTrue(profile.runtime_metadata()["show_monitor_management"])
                 profile.apply_runtime_preferences({"show_status_upload": False})
                 self.assertFalse(profile.runtime_metadata()["show_status_upload"])
+                profile.apply_runtime_preferences({"show_monitor_management": False})
+                self.assertFalse(profile.runtime_metadata()["show_monitor_management"])
                 self.assertFalse(
                     claude_profile.load_settings(root / "claude-settings.json")[
                         "show_status_upload"
                     ]
                 )
+                self.assertFalse(
+                    claude_profile.load_settings(root / "claude-settings.json")[
+                        "show_monitor_management"
+                    ]
+                )
                 with self.assertRaisesRegex(ValueError, "上传检测"):
                     profile.apply_runtime_preferences({"show_status_upload": "no"})
+                with self.assertRaisesRegex(ValueError, "监控管理菜单"):
+                    profile.apply_runtime_preferences({"show_monitor_management": "no"})
 
     def test_ui_config_uses_unified_port_and_peer_console_path(self) -> None:
         config = claude_ui_config(19000, Path("C:/claude-local-proxy"))

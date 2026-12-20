@@ -16,7 +16,7 @@ test("classic full logging loads and saves both values and hides unsupported set
   const context = vm.createContext({
     uiConfig: { features: { full_request_logging: true } },
     document: { querySelector: selector => {
-      if (!nodes.has(selector)) nodes.set(selector, { classList: { toggle() {} }, lastChild: {} });
+      if (!nodes.has(selector)) nodes.set(selector, { classList: { toggle() {} }, lastChild: {}, toggleAttribute() {}, dataset: {} });
       return nodes.get(selector);
     } },
     latestStatus: null,
@@ -25,7 +25,7 @@ test("classic full logging loads and saves both values and hides unsupported set
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
     runtimeLanAccessInput: {}, runtimeDeepseekCompatibilityInput: {}, runtimeConversationTurnLimitInput: {}, runtimeFullRequestLoggingInput: {},
-    runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
+    runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {}, runtimeShowMonitorManagementInput: { checked: true },
     timeoutSecondsFromEditor: () => 300, setTimeoutEditor() {},
   });
   const functions = classic.slice(classic.indexOf("function runtimePayloadFromForm()"), classic.indexOf("async function responseDetail("));

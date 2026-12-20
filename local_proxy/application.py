@@ -381,6 +381,10 @@ def run_application(
         status_upload_manager=status_upload_manager,
     )
     mark("claude_profile_ready")
+    from local_proxy.masking import MaskingService
+    masking_service = MaskingService(data_directory())
+    codex_profile.masking_service = masking_service
+    claude_profile.masking_service = masking_service
     SharedRuntimeCoordinator(
         shared_store,
         (codex_profile, claude_profile),

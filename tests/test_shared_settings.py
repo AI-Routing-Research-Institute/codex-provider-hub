@@ -272,16 +272,21 @@ class RuntimeMigrationTests(unittest.TestCase):
 
             self.assertTrue(load_protocol_settings(path)["show_provider_launch_command"])
             self.assertTrue(load_protocol_settings(path)["show_status_upload"])
+            self.assertTrue(load_protocol_settings(path)["show_monitor_management"])
             save_protocol_settings(
                 {
                     "show_provider_launch_command": False,
                     "show_status_upload": False,
+                    "show_monitor_management": False,
                 },
                 path,
             )
 
             self.assertFalse(load_protocol_settings(path)["show_provider_launch_command"])
             self.assertFalse(load_protocol_settings(path)["show_status_upload"])
+            self.assertFalse(load_protocol_settings(path)["show_monitor_management"])
+            path.write_text('{"show_monitor_management": "false"}', encoding="utf-8")
+            self.assertTrue(load_protocol_settings(path)["show_monitor_management"])
 
     def test_migrates_both_protocols_with_codex_shared_precedence(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

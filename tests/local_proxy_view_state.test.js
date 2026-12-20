@@ -56,6 +56,7 @@ test("persists normalized switches and restores after UI config", () => {
   assert.match(switchSource, /function switchView\(viewName, \{ persist = true \} = \{\}\)/);
   assert.match(switchSource, /viewName = normalizeViewName\(/);
   assert.match(switchSource, /if \(persist\) persistView\(viewName\)/);
-  assert.match(initializeSource, /await readUiConfig\(\);\s*restoreView\(\);/);
-  assert.match(source, /switchView\(savedView, \{ persist: false \}\)/);
+  assert.match(initializeSource, /await readUiConfig\(\);\s*await readRuntimeSettings\(\{ quiet: true \}\);\s*restoreView\(\);/);
+  assert.match(source, /switchView\(view, \{ persist: false \}\)/);
+  assert.match(source, /viewName === "monitor" && latestRuntimeSettings\?\.show_monitor_management === false/);
 });

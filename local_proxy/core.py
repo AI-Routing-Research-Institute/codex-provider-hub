@@ -36,6 +36,7 @@ from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
 from local_proxy.request_reasoning import RequestReasoning, normalize_effort, reasoning_tooltip, request_reasoning
 from local_proxy.protocols.responses_history import limit_conversation_history
+from local_proxy.masking import MaskingService, restore_response
 from local_proxy.response_models import (
     MAX_UPSTREAM_RESPONSE_MODEL_CHARS,
     UpstreamResponseModelObserver,
@@ -615,6 +616,7 @@ class ProxyProvider:
     wire_api: str = "responses"
     transport: str = "httpx"
     api_key: str | None = field(default=None, repr=False)
+    api_keys: tuple[str, ...] = field(default_factory=tuple, repr=False)
     configured_headers: Mapping[str, str] = field(default_factory=dict, repr=False)
     default_query: Mapping[str, str] = field(default_factory=dict)
     model: str | None = None
@@ -622,7 +624,20 @@ class ProxyProvider:
 
     @property
     def has_credentials(self) -> bool:
-        return bool(self.api_key or self.configured_headers)
+        return bool(self.credentials or self.configured_headers)
+
+    @property
+    def credentials(self) -> tuple[str, ...]:
+        values = tuple(value for value in self.api_keys if isinstance(value, str) and value.strip())
+        if values:
+            return values
+        return (self.api_key,) if isinstance(self.api_key, str) and self.api_key.strip() else ()
+
+    def with_credential(self, index: int) -> "ProxyProvider":
+        values = self.credentials
+        if index < 0 or index >= len(values):
+            raise IndexError(index)
+        return replace(self, api_key=values[index], api_keys=values)
 
     @property
     def display_endpoint(self) -> str:
@@ -1853,6 +1868,24 @@ class UsageStore:
             (now - REQUEST_HISTORY_HOURS * 3600,),
         )
         self._last_request_history_cleanup_at = now
+
+    def historical_report_titles(self, items: list[dict]) -> dict[str, str]:
+        """Match legacy reports only within the lifetime of a single numbered request."""
+        rows = [(item["id"], int(item["request_id"]), item["at"]) for item in items
+                if not item.get("session_name") and str(item.get("request_id", "")).isdecimal()]
+        if not rows:
+            return {}
+        values = ",".join("(?,?,?)" for _ in rows)
+        with closing(self._connect()) as connection:
+            matches = connection.execute(f"""
+                WITH reports(id, request_id, at) AS (VALUES {values})
+                SELECT r.id, MIN(h.session_name)
+                FROM reports r JOIN request_history h
+                  ON h.started_at BETWEEN r.at - 3600 AND r.at
+                 AND h.origin_request_id = r.request_id AND h.finished_at >= r.at
+                GROUP BY r.id HAVING COUNT(*) = 1
+            """, [value for row in rows for value in row])
+            return {key: name for key, name in matches if name and name != "未知会话"}
 
     def thread_id_for_session_key(self, session_key: str) -> str | None:
         with self._lock, closing(self._connect()) as connection:
@@ -3250,6 +3283,7 @@ class RouteSnapshot:
     failover_provider_ids: tuple[str, ...] = ()
     failover_cursor: int = -1
     failover_enabled: bool = False
+    credential_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -3449,6 +3483,7 @@ class RetryProgress:
     delay_seconds: float
     kind: str
     summary: str
+    credential_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -3686,6 +3721,14 @@ class ProviderRouter:
         }
         self.replace_providers(providers, preferred_id=current_provider_id)
 
+    @staticmethod
+    def _credential_state_key(provider_id: str, credential_index: int = 0) -> str:
+        return f"{provider_id}:{max(0, credential_index)}"
+
+    @classmethod
+    def _provider_state_key(cls, snapshot: RouteSnapshot) -> str:
+        return cls._credential_state_key(snapshot.provider.provider_id, snapshot.credential_index)
+
     def set_request_session_context(self, snapshot: RouteSnapshot, context: Mapping[str, Any]) -> None:
         with self._lock:
             if snapshot.request_id in self._active_request_details:
@@ -3821,8 +3864,9 @@ class ProviderRouter:
                     configured_backups[selected_index:]
                     + configured_backups[:selected_index]
                 )
-            # The selected provider is an initial route, not implicitly a backup.
-            # Once D falls into A/B/C, subsequent cycles stay inside A/B/C.
+            elif configured_backups and selected_provider.provider_id == override_id:
+                # Only an explicit session binding rejoins the cycle after the backups.
+                configured_backups = (override_id,) + configured_backups
             failover_provider_ids = configured_backups if failover_enabled else ()
             provider = selected_provider
             failover_cursor = (
@@ -3842,7 +3886,10 @@ class ProviderRouter:
                     candidate = self._providers.get(provider_id)
                     if candidate is None or not candidate.has_credentials:
                         continue
-                    open_until = self._circuit_open_until.get(provider_id, 0.0)
+                    open_until = self._circuit_open_until.get(
+                        self._credential_state_key(provider_id, 0),
+                        0.0,
+                    )
                     if open_until > now:
                         open_delays.append(open_until - now)
                         continue
@@ -3853,7 +3900,10 @@ class ProviderRouter:
                     raise ProviderConfigurationError("备用供应商中没有可用的认证配置")
                 failover_cursor, provider = available[0]
             else:
-                open_until = self._circuit_open_until.get(provider.provider_id, 0.0)
+                open_until = self._circuit_open_until.get(
+                    self._credential_state_key(provider.provider_id, 0),
+                    0.0,
+                )
                 if open_until > now:
                     raise ProviderCircuitOpenError(open_until - now)
             self._active[provider.provider_id] = self._active.get(provider.provider_id, 0) + 1
@@ -3868,6 +3918,7 @@ class ProviderRouter:
                 failover_provider_ids=failover_provider_ids,
                 failover_cursor=failover_cursor,
                 failover_enabled=failover_enabled,
+                credential_index=0,
             )
             if lifecycle is not None:
                 lifecycle.snapshot = snapshot
@@ -4043,17 +4094,47 @@ class ProviderRouter:
                 return snapshot, False
 
             if provider.provider_id == snapshot.provider.provider_id:
+                next_index = snapshot.credential_index + 1
+                if next_index < len(provider.credentials):
+                    credential_key = self._credential_state_key(provider.provider_id, next_index)
+                    if self._circuit_open_until.get(credential_key, 0.0) <= time.monotonic():
+                        return (
+                            replace(
+                                snapshot,
+                                provider=provider.with_credential(next_index),
+                                credential_index=next_index,
+                                session_provider_id=override_id,
+                            ),
+                            True,
+                        )
                 return (
-                    replace(snapshot, provider=provider, session_provider_id=override_id),
+                    replace(
+                        snapshot,
+                        provider=(
+                            provider.with_credential(
+                                snapshot.credential_index
+                                if snapshot.credential_index < len(provider.credentials)
+                                else 0
+                            )
+                            if provider.credentials
+                            else provider
+                        ),
+                        session_provider_id=override_id,
+                    ),
                     False,
                 )
 
             routed = self._move_request_provider(
                 snapshot,
-                provider,
+                provider.with_credential(0) if provider.credentials else provider,
                 session_provider_id=override_id,
             )
-            return replace(routed, session_provider_id=override_id), True
+            return replace(
+                routed,
+                credential_index=0,
+                provider=provider.with_credential(0) if provider.credentials else provider,
+                session_provider_id=override_id,
+            ), True
 
     def route_retry_to_backup(
         self,
@@ -4062,13 +4143,26 @@ class ProviderRouter:
         attempts_on_provider: int,
         max_attempts_per_provider: int,
     ) -> tuple[RouteSnapshot, bool]:
-        if (
-            not snapshot.failover_enabled
-            or not snapshot.failover_provider_ids
-            or attempts_on_provider < max_attempts_per_provider
-        ):
+        if attempts_on_provider < max_attempts_per_provider:
             return snapshot, False
         with self._lock:
+            next_index = snapshot.credential_index + 1
+            if next_index < len(snapshot.provider.credentials):
+                credential_key = self._credential_state_key(
+                    snapshot.provider.provider_id,
+                    next_index,
+                )
+                if self._circuit_open_until.get(credential_key, 0.0) <= time.monotonic():
+                    return (
+                        replace(
+                            snapshot,
+                            provider=snapshot.provider.with_credential(next_index),
+                            credential_index=next_index,
+                        ),
+                        True,
+                    )
+            if not snapshot.failover_enabled or not snapshot.failover_provider_ids:
+                return snapshot, False
             count = len(snapshot.failover_provider_ids)
             now = time.monotonic()
             for offset in range(1, count + 1):
@@ -4079,11 +4173,14 @@ class ProviderRouter:
                 provider = self._providers.get(provider_id)
                 if provider is None or not provider.has_credentials:
                     continue
-                if self._circuit_open_until.get(provider_id, 0.0) > now:
+                if self._circuit_open_until.get(
+                    self._credential_state_key(provider_id, 0),
+                    0.0,
+                ) > now:
                     continue
                 return self._move_request_provider(
                     snapshot,
-                    provider,
+                    provider.with_credential(0) if provider.credentials else provider,
                     failover_cursor=cursor,
                 ), True
             return snapshot, False
@@ -4119,6 +4216,7 @@ class ProviderRouter:
                     delay_seconds=progress.delay_seconds,
                     kind=progress.kind,
                     summary=progress.summary,
+                    credential_index=0,
                 )
         return replace(
             snapshot,
@@ -4132,6 +4230,11 @@ class ProviderRouter:
                 snapshot.failover_cursor
                 if failover_cursor is None
                 else failover_cursor
+            ),
+            credential_index=(
+                0
+                if provider.provider_id != previous_id
+                else snapshot.credential_index
             ),
         )
 
@@ -4179,6 +4282,7 @@ class ProviderRouter:
                 delay_seconds=delay_seconds,
                 kind=kind,
                 summary=summary,
+                credential_index=snapshot.credential_index,
             )
             detail = self._active_request_details.get(snapshot.request_id)
             if detail is not None:
@@ -4209,7 +4313,7 @@ class ProviderRouter:
         policy: RetryPolicy,
     ) -> None:
         with self._lock:
-            provider_id = snapshot.provider.provider_id
+            provider_id = self._provider_state_key(snapshot)
             if not transient_failure:
                 self._consecutive_failures.pop(provider_id, None)
                 self._circuit_open_until.pop(provider_id, None)
@@ -4224,6 +4328,16 @@ class ProviderRouter:
 
     def status(self) -> ProxyStatus:
         with self._lock:
+            circuit_open_by_provider: dict[str, float] = {}
+            now = time.monotonic()
+            for state_key, open_until in self._circuit_open_until.items():
+                if open_until <= now:
+                    continue
+                provider_id = state_key.rsplit(":", 1)[0]
+                circuit_open_by_provider[provider_id] = max(
+                    circuit_open_by_provider.get(provider_id, 0.0),
+                    open_until - now,
+                )
             return ProxyStatus(
                 current_provider_id=self._current_provider_id,
                 active_by_provider=dict(self._active),
@@ -4237,11 +4351,7 @@ class ProviderRouter:
                 last_retry_kind=self._last_retry_kind,
                 last_retry_attempt=self._last_retry_attempt,
                 recent_retry_errors=tuple(self._recent_retry_errors),
-                circuit_open_by_provider={
-                    provider_id: max(0.0, open_until - time.monotonic())
-                    for provider_id, open_until in self._circuit_open_until.items()
-                    if open_until > time.monotonic()
-                },
+                circuit_open_by_provider=circuit_open_by_provider,
             )
 
 
@@ -5295,6 +5405,7 @@ def _public_control_status(
                     "delay_seconds": progress.delay_seconds,
                     "kind": progress.kind,
                     "summary": progress.summary,
+                    "credential_index": progress.credential_index,
                 }
                 for request_id, progress in status.retrying_by_request.items()
             ],
@@ -5697,9 +5808,9 @@ def _start_inflight_request(
     thread_id: str | None,
     session_name_resolver: Callable[[Iterable[str]], Mapping[str, str]] | None,
     session_context: Mapping[str, Any] | None = None,
-) -> None:
+) -> str:
     if store is None:
-        return
+        return ""
     session_name = "未知会话"
     if thread_id is not None and session_name_resolver is not None:
         try:
@@ -5720,6 +5831,7 @@ def _start_inflight_request(
         )
     except (OSError, sqlite3.Error):
         pass
+    return session_name
 
 
 def _update_inflight_request(
@@ -5816,14 +5928,14 @@ async def _record_recovery_event_async(
 async def _start_inflight_request_async(
     store: UsageStore | None,
     **event: Any,
-) -> None:
+) -> str:
     if store is None:
-        return
+        return ""
     task = asyncio.create_task(
         asyncio.to_thread(_start_inflight_request, store, **event)
     )
     try:
-        await asyncio.shield(task)
+        return await asyncio.shield(task)
     except asyncio.CancelledError:
         with suppress(Exception):
             await task
@@ -6030,6 +6142,8 @@ async def _forward_request(
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     eligible_provider_ids: Iterable[str] | None = None,
+    masking_service: MaskingService | None = None,
+    masking_service_id: str = "codex",
 ):
     thread_id = _codex_thread_id(request.headers)
     coordinator = session_request_coordinator or SessionRequestCoordinator()
@@ -6070,6 +6184,8 @@ async def _forward_request(
             stream_idle_timeout_seconds=stream_idle_timeout_seconds,
             upstream_response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
             eligible_provider_ids=eligible_provider_ids,
+            masking_service=masking_service,
+            masking_service_id=masking_service_id,
         )
         response = await asyncio.create_task(forward)
     except PreResponseClientDisconnected:
@@ -6107,6 +6223,17 @@ async def _forward_request(
         await disconnect_monitor.stop()
     if not isinstance(response, DisconnectAwareStreamingResponse):
         await lease.release()
+    masking_context = getattr(request.state, "masking_context", None)
+    if masking_service is not None and masking_context is not None:
+        try:
+            response = restore_response(response, masking_context, masking_service)
+        except Exception:
+            with suppress(Exception):
+                await asyncio.to_thread(
+                    masking_service.warning,
+                    masking_context,
+                    "回复还原处理异常，已继续转发上游响应，请检查内容",
+                )
     return response
 
 
@@ -6134,6 +6261,8 @@ async def _forward_request_with_lease(
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     eligible_provider_ids: Iterable[str] | None = None,
+    masking_service: MaskingService | None = None,
+    masking_service_id: str = "codex",
 ):
     try:
         snapshot = router.begin_request(
@@ -6180,7 +6309,7 @@ async def _forward_request_with_lease(
             )
         except Exception:
             lifecycle.request_debug = None
-    await _start_inflight_request_async(
+    report_session_name = await _start_inflight_request_async(
         usage_store,
         snapshot=snapshot,
         thread_id=thread_id,
@@ -6337,6 +6466,21 @@ async def _forward_request_with_lease(
         trimmed = await asyncio.to_thread(limit_conversation_history, request_body, request.headers)
         if trimmed is not None:
             upstream_request_body = trimmed
+    if masking_service is not None and masking_service.enabled and request.method == "POST":
+        try:
+            upstream_request_body, request.state.masking_context = await asyncio.to_thread(
+                masking_service.prepare, upstream_request_body, session_name=report_session_name,
+                path=upstream_path, service=masking_service_id,
+                request_id=snapshot.request_id,
+                client=context.get("source_name") or context.get("name") or request.headers.get("originator") or "未识别客户端",
+                provider=provider.name,
+            )
+        except Exception:
+            with suppress(Exception):
+                request.state.masking_context = await asyncio.to_thread(
+                    masking_service.failure, service=masking_service_id, session_name=report_session_name,
+                    request_id=snapshot.request_id, provider=provider.name,
+                )
     reroute_before_attempt = True
     attempts_on_provider = 0
     recorded_model = model

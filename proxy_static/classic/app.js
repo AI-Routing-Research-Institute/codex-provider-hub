@@ -156,6 +156,17 @@ const providerActionsMenu = document.querySelector("#provider-actions-menu");
 const providerFailoverToggle = document.querySelector("#provider-failover-toggle");
 let providerActionsAnchor = null;
 let providerActionsId = null;
+let providerListRenderPending = false;
+let flushingProviderListRender = false;
+let providerEditorKeys = [];
+let providerEditorRevealedKeyId = "";
+let providerEditorRevealedKeyValue = "";
+let editorGeneration = 0;
+let revealGeneration = 0;
+let originalKeyIds = [];
+let expandedKeyId = "";
+let providerKeyMenuListenersActive = false;
+const providerKeyEntry = document.querySelector("#provider-key-entry");
 let failoverSaving = false;
 const footerMessage = document.querySelector("#footer-message");
 const retryForm = document.querySelector("#retry-form");
@@ -171,6 +182,7 @@ const runtimeStreamIdleTimeoutMinutesInput = document.querySelector("#runtime-st
 const runtimeConsoleUiInputs = [...document.querySelectorAll('input[name="runtime-console-ui"]')];
 const runtimeShowLaunchCommandInput = document.querySelector("#runtime-show-launch-command");
 const runtimeShowStatusUploadInput = document.querySelector("#runtime-show-status-upload");
+const runtimeShowMonitorManagementInput = document.querySelector("#runtime-show-monitor-management");
 const runtimeDeepseekCompatibilityInput = document.querySelector("#runtime-deepseek-compatibility");
 const runtimeConversationTurnLimitInput = document.querySelector("#runtime-conversation-turn-limit");
 const runtimeFullRequestLoggingInput = document.querySelector("#runtime-full-request-logging");
@@ -201,8 +213,10 @@ const providerEditorBaseUrl = document.querySelector("#provider-editor-base-url"
 const providerEditorWireApi = document.querySelector("#provider-editor-wire-api");
 const providerEditorTransport = document.querySelector("#provider-editor-transport");
 const providerEditorModel = document.querySelector("#provider-editor-model");
-const providerEditorApiKey = document.querySelector("#provider-editor-api-key");
-const providerEditorClearKey = document.querySelector("#provider-editor-clear-key");
+const providerEditorKeyCount = document.querySelector("#provider-editor-key-count");
+const providerEditorKeyList = document.querySelector("#provider-editor-key-list");
+const providerEditorNewKeys = document.querySelector("#provider-editor-new-keys");
+const providerEditorAddKeys = document.querySelector("#provider-editor-add-keys");
 const providerEditorHeaders = document.querySelector("#provider-editor-headers");
 const providerEditorQuery = document.querySelector("#provider-editor-query");
 const providerEditorError = document.querySelector("#provider-editor-error");
@@ -364,9 +378,11 @@ function viewStorageKey(serviceId = uiConfig.service_id || "local") {
 }
 
 function normalizeViewName(viewName, requestsEnabled = true) {
-  const allowed = ["providers", "sources", "requests", "usage", "settings", "runtime", "monitor"];
+  const allowed = ["providers", "sources", "requests", "masking", "usage", "settings", "runtime", "monitor"];
   if (!allowed.includes(viewName)) return "providers";
-  return ["requests", "usage"].includes(viewName) && !requestsEnabled ? "providers" : viewName;
+  if (["requests", "usage"].includes(viewName) && !requestsEnabled) return "providers";
+  if (viewName === "monitor" && latestRuntimeSettings?.show_monitor_management === false) return "providers";
+  return viewName;
 }
 
 function renderProviderManagementState() {
@@ -479,7 +495,9 @@ function restoreView() {
   try {
     savedView = localStorage.getItem(viewStorageKey()) || "providers";
   } catch (error) {}
-  switchView(savedView, { persist: false });
+  const view = normalizeViewName(savedView, requestsViewEnabled());
+  switchView(view, { persist: false });
+  if (view !== savedView) persistView(view);
 }
 
 function padTimePart(value) {
@@ -1297,6 +1315,7 @@ function runtimePayloadFromForm() {
     ...(uiConfig.features.status_upload === true
       ? { show_status_upload: runtimeShowStatusUploadInput.checked }
       : {}),
+    show_monitor_management: runtimeShowMonitorManagementInput.checked,
     ...(uiConfig.features.deepseek_compatibility === true
       ? { deepseek_compatibility_enabled: runtimeDeepseekCompatibilityInput.checked }
       : {}),
@@ -1327,6 +1346,15 @@ function renderRuntimeSettings(settings) {
   const lanAddresses = document.querySelector("#runtime-lan-addresses");
   if (lanAddresses) lanAddresses.textContent = (settings.lan_proxy_urls || []).join(" · ");
   latestRuntimeSettings = settings;
+  runtimeShowMonitorManagementInput.checked = settings.show_monitor_management !== false;
+  document.querySelector('[data-view="monitor"]')?.toggleAttribute(
+    "hidden",
+    settings.show_monitor_management === false,
+  );
+  if (settings.show_monitor_management === false
+    && document.querySelector(".view-tab.active")?.dataset.view === "monitor") {
+    switchView("providers");
+  }
   runtimePortInput.value = String(settings.configured_port ?? settings.active_port ?? "");
   runtimeDatabaseInput.value = settings.database_path || "~/.cc-switch/cc-switch.db";
   runtimeHealthUrlInput.value = settings.health_status_url || "";
@@ -1384,6 +1412,10 @@ async function readRuntimeSettings({ quiet = false } = {}) {
     if (!response.ok) throw new Error(await responseDetail(response, `HTTP ${response.status}`));
     renderRuntimeSettings(await response.json());
   } catch (error) {
+    if (latestRuntimeSettings === null) {
+      runtimeShowMonitorManagementInput.checked = true;
+      document.querySelector('[data-view="monitor"]')?.removeAttribute("hidden");
+    }
     if (!quiet) showToast("读取设置失败", error?.message || "无法读取运行设置。", "error");
   }
 }
@@ -2002,6 +2034,7 @@ function switchView(viewName, { persist = true } = {}) {
     button.setAttribute("aria-selected", String(active));
   }
   document.querySelector("#sources-view")?.toggleAttribute("hidden", viewName !== "sources");
+  document.querySelector("#classic-masking-view")?.toggleAttribute("hidden", viewName !== "masking");
   document.querySelector("#providers-view").hidden = viewName !== "providers";
   document.querySelector("#requests-view").hidden = viewName !== "requests";
   document.querySelector("#classic-usage-view").hidden = viewName !== "usage";
@@ -2925,12 +2958,23 @@ function renderUsageSummary() {
 }
 
 function closeProviderActions(restoreFocus = false) {
+  const wasOpen = Boolean(providerActionsId && providerActionsAnchor?.isConnected);
   const anchor = providerActionsAnchor;
   anchor?.setAttribute("aria-expanded", "false");
   providerActionsMenu.hidden = true;
   providerActionsAnchor = null;
   providerActionsId = null;
   if (restoreFocus && anchor?.isConnected) anchor.focus();
+  if (wasOpen && providerListRenderPending && !flushingProviderListRender) {
+    providerListRenderPending = false;
+    renderedListSignature = null;
+    flushingProviderListRender = true;
+    try {
+      renderProviderList();
+    } finally {
+      flushingProviderListRender = false;
+    }
+  }
 }
 
 function positionProviderActions() {
@@ -2964,10 +3008,10 @@ function openProviderActions(provider, anchor) {
   close.addEventListener("click", () => closeProviderActions(true));
   heading.append(close);
   providerActionsMenu.replaceChildren(heading);
-  const addAction = (label, action, disabled = false) => {
+  const addAction = (label, action, disabled = false, extraClass = "") => {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "provider-action-option";
+    button.className = `provider-action-option${extraClass ? ` ${extraClass}` : ""}`;
     button.textContent = label;
     button.disabled = disabled;
     button.setAttribute("role", "menuitem");
@@ -2979,6 +3023,14 @@ function openProviderActions(provider, anchor) {
   if (uiConfig.features.provider_catalog === true) {
     addAction("编辑供应商", () => openProviderEditor(provider.provider_id));
     addAction("模型映射", () => openModelMappingEditor(provider));
+    // Keep the destructive entry visible in every menu so its location is predictable.
+    // The active route is protected by both the disabled UI and the backend guard.
+    addAction(
+      provider.current ? "删除供应商（请先切换）" : "删除供应商",
+      () => deleteProviderEditor(provider),
+      provider.current,
+      "danger",
+    );
   }
   addAction(provider.hidden ? "恢复显示" : "隐藏供应商", () => setProviderHidden(provider, !provider.hidden), provider.current);
   providerActionsMenu.hidden = false;
@@ -3032,6 +3084,12 @@ async function toggleProviderFailover() {
 
 function renderProviderList() {
   if (!latestStatus || draggedProviderId) return;
+  // Keep the open menu and its anchor stable while passive status polling updates
+  // request counters. Apply the newest card data after the user closes the menu.
+  if (providerActionsId && providerActionsAnchor?.isConnected && manageProvidersMode && !flushingProviderListRender) {
+    providerListRenderPending = true;
+    return;
+  }
   const query = searchInput.value.trim().toLocaleLowerCase();
   const signature = JSON.stringify([
     query,
@@ -3082,7 +3140,8 @@ function renderProviderList() {
     row.setAttribute("aria-label", "供应商 " + provider.name);
     row.draggable = manageProvidersMode && query === "";
 
-    const state = document.createElement("span");
+    const running = provider.active_requests > 0;
+    const state = document.createElement(running ? "button" : "span");
     state.className = `provider-card-state${provider.current ? " current" : ""}${provider.hidden ? " concealed" : ""}${!provider.has_credentials ? " missing" : ""}`;
     if (manageProvidersMode) {
       const handle = document.createElement("span");
@@ -3092,7 +3151,31 @@ function renderProviderList() {
       row.append(handle);
     }
     state.append(Object.assign(document.createElement("span"), { className: "dot" }));
-    state.append(provider.current ? "当前使用" : provider.hidden ? "已隐藏" : provider.has_credentials ? "已配置" : "缺少认证");
+    const statusLabel = provider.current ? "当前使用" : provider.hidden ? "已隐藏" : !provider.has_credentials ? "缺少认证" : "";
+    if (running) {
+      state.type = "button";
+      state.classList.add("active-badge");
+      const activity = "运行中 " + provider.active_requests;
+      state.append(statusLabel ? statusLabel + " · " + activity : activity);
+      state.setAttribute("aria-label", provider.name + "，" + activity + " 个请求");
+      state.setAttribute("aria-controls", "active-sessions-popover");
+      state.setAttribute("aria-expanded", String(openActiveProviderId === provider.provider_id));
+      state.disabled = manageProvidersMode;
+      if (!manageProvidersMode) {
+        state.addEventListener("mouseenter", () => openActiveSessionsPopover(state, provider));
+        state.addEventListener("mouseleave", scheduleActiveSessionsPopoverClose);
+        state.addEventListener("focus", () => openActiveSessionsPopover(state, provider));
+        state.addEventListener("blur", scheduleActiveSessionsPopoverClose);
+        state.addEventListener("click", (event) => {
+          event.stopPropagation();
+          closeActiveSessionsPopover();
+          openAllRequests();
+        });
+        if (openActiveProviderId === provider.provider_id) activeSessionsButton = state;
+      }
+    } else {
+      state.append(statusLabel || "已配置");
+    }
 
     const copy = document.createElement("div");
     copy.className = "provider-card-copy";
@@ -3172,44 +3255,20 @@ function renderProviderList() {
 
     const requestCell = document.createElement("span");
     requestCell.className = "provider-card-stat provider-request-cell";
+    requestCell.append(Object.assign(document.createElement("span"), { textContent: "请求次数" }));
     if (uiConfig.features.usage_history !== false) {
       const requestCount = document.createElement("strong");
       requestCount.className = "provider-request-count";
-      requestCount.textContent = `${Number(usage.request_count || 0).toLocaleString("zh-CN")} 次`;
+      requestCount.textContent = Number(usage.request_count || 0).toLocaleString("zh-CN");
+      requestCount.append(Object.assign(document.createElement("small"), { textContent: " 次" }));
       requestCount.title = `${usageWindowLabel(appliedTimeWindows.usage)}已记录请求次数；活动请求单独显示`;
       requestCell.append(requestCount);
+    } else {
+      requestCell.append(Object.assign(document.createElement("strong"), { textContent: "—" }));
     }
-    if (provider.active_requests > 0) {
-      const active = document.createElement("button");
-      active.type = "button";
-      active.className = "active-badge";
-      active.textContent = `${provider.active_requests} 个请求`;
-      active.setAttribute("aria-label", `查看 ${provider.name} 正在运行的请求`);
-      active.setAttribute("aria-controls", "active-sessions-popover");
-      active.setAttribute("aria-expanded", String(openActiveProviderId === provider.provider_id));
-      active.disabled = manageProvidersMode;
-      if (!manageProvidersMode) {
-        active.addEventListener("mouseenter", () => openActiveSessionsPopover(active, provider));
-        active.addEventListener("mouseleave", scheduleActiveSessionsPopoverClose);
-        active.addEventListener("focus", () => openActiveSessionsPopover(active, provider));
-        active.addEventListener("blur", scheduleActiveSessionsPopoverClose);
-        active.addEventListener("click", (event) => {
-          event.stopPropagation();
-          closeActiveSessionsPopover();
-          openAllRequests();
-        });
-        if (openActiveProviderId === provider.provider_id) activeSessionsButton = active;
-      }
-      requestCell.append(active);
-    }
-    requestCell.append(Object.assign(document.createElement("span"), { textContent: "请求" }));
-
-    // Kept as a local boundary for the classic usage feature test and monitor-only health code.
-    const providerHealth = null;
-
     const tokenCell = document.createElement("button");
     tokenCell.className = "provider-card-stat provider-token-cell";
-    tokenCell.append(Object.assign(document.createElement("span"), { textContent: "Token" }));
+    tokenCell.append(Object.assign(document.createElement("span"), { textContent: "Token 用量" }));
     {
       tokenCell.type = "button";
       tokenCell.disabled = Number(usage.request_count || 0) === 0;
@@ -3230,7 +3289,7 @@ function renderProviderList() {
     tokenValue.textContent = formatTokenCount(usage.total_tokens || 0);
     tokenCell.append(tokenValue);
     const recentCell = document.createElement("div");
-    recentCell.className = "provider-card-stat";
+    recentCell.className = "provider-card-stat provider-recent-cell";
     const lastRequest = usage.last_request_at || usage.last_success_at;
     recentCell.append(
       Object.assign(document.createElement("span"), { textContent: "最近调用" }),
@@ -3252,7 +3311,7 @@ function renderProviderList() {
       const menuButton = document.createElement("button");
       menuButton.type = "button";
       menuButton.className = "provider-more-button";
-      menuButton.textContent = "···";
+      menuButton.textContent = "⋯";
       menuButton.setAttribute("aria-label", `打开 ${provider.name} 操作菜单`);
       menuButton.setAttribute("aria-haspopup", "menu");
       menuButton.setAttribute("aria-controls", "provider-actions-menu");
@@ -3312,7 +3371,7 @@ function renderProviderList() {
       saveProviderOrder([...providerList.children].map((item) => item.dataset.providerId));
     });
     providerList.append(row);
-    if (openActionsId === provider.provider_id && manageProvidersMode) openProviderActions(provider, topActions.querySelector("button"));
+    if (openActionsId === provider.provider_id && manageProvidersMode) openProviderActions(provider, topActions.querySelector(".provider-more-button"));
   }
   if (activeSessionsPopover.classList.contains("show")) {
     const activeProvider = latestStatus.providers.find(
@@ -3608,6 +3667,175 @@ async function saveProviderOrder(providerIds) {
   }
 }
 
+function syncProviderKeyMenuListeners() {
+  if (expandedKeyId && !providerKeyMenuListenersActive) {
+    document.addEventListener("click", handleProviderKeyMenuClick);
+    document.addEventListener("keydown", handleProviderKeyMenuKeydown);
+    providerKeyMenuListenersActive = true;
+  } else if (!expandedKeyId && providerKeyMenuListenersActive) {
+    document.removeEventListener("click", handleProviderKeyMenuClick);
+    document.removeEventListener("keydown", handleProviderKeyMenuKeydown);
+    providerKeyMenuListenersActive = false;
+  }
+}
+
+function closeProviderKeyMenu(restoreFocus = false) {
+  const keyId = expandedKeyId;
+  if (!keyId) return;
+  expandedKeyId = "";
+  renderProviderEditorKeys();
+  if (restoreFocus) {
+    const trigger = [...providerEditorKeyList.querySelectorAll("[data-provider-key-menu-trigger]")]
+      .find((button) => button.dataset.keyId === keyId);
+    trigger?.focus();
+  }
+}
+
+function handleProviderKeyMenuClick(event) {
+  const targetRow = event.target.closest?.(".provider-key-row");
+  if (targetRow?.dataset.keyId === expandedKeyId) return;
+  closeProviderKeyMenu();
+}
+
+function handleProviderKeyMenuKeydown(event) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeProviderKeyMenu(true);
+    return;
+  }
+  const trigger = event.target.closest?.("[data-provider-key-menu-trigger]");
+  if (trigger && event.key === "ArrowDown") {
+    event.preventDefault();
+    if (expandedKeyId !== trigger.dataset.keyId) trigger.click();
+    const row = [...providerEditorKeyList.querySelectorAll(".provider-key-row")]
+      .find((item) => item.dataset.keyId === trigger.dataset.keyId);
+    row?.querySelector(".provider-key-menu [role=menuitem]:not(:disabled)")?.focus();
+    return;
+  }
+  const menuItem = event.target.closest?.(".provider-key-menu [role=menuitem]");
+  if (!menuItem) return;
+  const items = [...menuItem.parentElement.querySelectorAll("[role=menuitem]:not(:disabled)")];
+  const index = items.indexOf(menuItem);
+  let nextIndex = index;
+  if (event.key === "ArrowDown") nextIndex = (index + 1) % items.length;
+  else if (event.key === "ArrowUp") nextIndex = (index + items.length - 1) % items.length;
+  else if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = items.length - 1;
+  else return;
+  event.preventDefault();
+  items[nextIndex]?.focus();
+}
+
+function renderProviderEditorKeys() {
+  providerEditorKeyList.replaceChildren();
+  providerEditorKeyCount.textContent = providerEditorKeys.length + " 条";
+  for (const [index, key] of providerEditorKeys.entries()) {
+    const row = document.createElement("div");
+    row.className = "provider-key-row";
+    row.dataset.keyId = key.id;
+    if (expandedKeyId === key.id) row.classList.add("menu-open");
+    const value = document.createElement("code");
+    value.textContent = providerEditorRevealedKeyId === key.id ? providerEditorRevealedKeyValue : key.masked;
+    row.append(value);
+    const actions = document.createElement("div");
+    actions.className = "provider-key-actions";
+    function addButton(parent, label, handler) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "text-button";
+      button.textContent = label;
+      button.addEventListener("click", handler);
+      parent.append(button);
+      return button;
+    }
+    if (index === 0 && providerEditorKeys.length > 1) {
+      actions.append(Object.assign(document.createElement("small"), { textContent: "首选" }));
+    }
+    addButton(actions, providerEditorRevealedKeyId === key.id ? "隐藏" : "查看", () => revealProviderEditorKey(key));
+    const more = addButton(actions, "⋯", () => {
+      expandedKeyId = expandedKeyId === key.id ? "" : key.id;
+      renderProviderEditorKeys();
+      const trigger = [...providerEditorKeyList.querySelectorAll("[data-provider-key-menu-trigger]")]
+        .find((button) => button.dataset.keyId === key.id);
+      trigger?.focus();
+      if (expandedKeyId) {
+        const activeRow = trigger?.closest(".provider-key-row");
+        const menu = activeRow?.querySelector(".provider-key-menu");
+        const rowBounds = activeRow?.getBoundingClientRect();
+        const editorBounds = providerEditor.getBoundingClientRect();
+        if (menu && rowBounds) {
+          menu.classList.toggle("opens-up", rowBounds.bottom + menu.offsetHeight + 4 > editorBounds.bottom - 8);
+        }
+      }
+    });
+    more.dataset.providerKeyMenuTrigger = "";
+    more.dataset.keyId = key.id;
+    more.setAttribute("aria-label", "第 " + (index + 1) + " 条 Key 的操作");
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", String(expandedKeyId === key.id));
+    row.append(actions);
+    providerEditorKeyList.append(row);
+    if (expandedKeyId !== key.id) continue;
+    const tools = document.createElement("div");
+    tools.className = "provider-key-menu";
+    tools.setAttribute("role", "menu");
+    tools.setAttribute("aria-label", "API Key 操作");
+    function move(target) {
+      providerEditorKeys.splice(index, 1);
+      if (target !== null) providerEditorKeys.splice(target, 0, key);
+      revealGeneration++;
+      providerEditorRevealedKeyId = providerEditorRevealedKeyValue = expandedKeyId = "";
+      renderProviderEditorKeys();
+    }
+    function addMenuAction(label, handler, disabled = false, danger = false) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `provider-key-menu-option${danger ? " danger" : ""}`;
+      button.textContent = label;
+      button.disabled = disabled;
+      button.setAttribute("role", "menuitem");
+      button.addEventListener("click", handler);
+      tools.append(button);
+    }
+    const singleKey = providerEditorKeys.length === 1;
+    addMenuAction("设为首选", () => move(0), singleKey || index === 0);
+    addMenuAction("上移", () => move(index - 1), singleKey || index === 0);
+    addMenuAction("下移", () => move(index + 1), singleKey || index === providerEditorKeys.length - 1);
+    addMenuAction("移除", () => move(null), false, true);
+    row.append(tools);
+  }
+  syncProviderKeyMenuListeners();
+}
+
+async function providerEditorKeyRequest(path, options = {}) {
+  const response = await fetch(controlUrl(path), {
+    ...options,
+    headers: { ...CONTROL_HEADER, ...(options.headers || {}) },
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error(await responseDetail(response, "API Key 操作失败"));
+  return response.json();
+}
+
+async function revealProviderEditorKey(key) {
+  const sequence = ++revealGeneration;
+  if (providerEditorRevealedKeyId === key.id) {
+    providerEditorRevealedKeyId = "";
+    providerEditorRevealedKeyValue = "";
+    renderProviderEditorKeys();
+    return;
+  }
+  try {
+    const payload = await providerEditorKeyRequest(`/api/providers/${encodeURIComponent(providerEditorId.value)}/keys/${encodeURIComponent(key.id)}/reveal`, { method: "POST" });
+    if (sequence !== revealGeneration) return;
+    providerEditorRevealedKeyId = key.id;
+    providerEditorRevealedKeyValue = payload.value || "";
+    renderProviderEditorKeys();
+  } catch (error) {
+    if (sequence === revealGeneration) setProviderEditorError(error?.message || "无法查看 API Key");
+  }
+}
+
 function setProviderEditorError(message = "") {
   providerEditorError.textContent = message;
   providerEditorError.hidden = !message;
@@ -3627,6 +3855,13 @@ function parseProviderEditorObject(value, fieldName) {
 }
 
 function closeProviderEditor() {
+  editorGeneration++;
+  expandedKeyId = "";
+  syncProviderKeyMenuListeners();
+  revealGeneration++;
+  providerEditorRevealedKeyValue = providerEditorRevealedKeyId = "";
+  providerEditorNewKeys.value = "";
+  providerEditorKeyList.replaceChildren();
   setProviderEditorError();
   if (providerEditor.open && typeof providerEditor.close === "function") {
     providerEditor.close();
@@ -3637,6 +3872,8 @@ function closeProviderEditor() {
 
 async function openProviderEditor(providerId = "") {
   if (uiConfig.features.provider_catalog !== true) return;
+  const sequence = ++editorGeneration;
+  revealGeneration++;
   providerEditorId.value = providerId;
   providerEditorTitle.textContent = providerId ? "编辑供应商" : "新增供应商";
   providerEditorMode.textContent = providerId ? "修改本地副本" : "新增本地供应商";
@@ -3645,14 +3882,19 @@ async function openProviderEditor(providerId = "") {
   providerEditorWireApi.value = "responses";
   providerEditorTransport.value = "httpx";
   providerEditorModel.value = "";
-  providerEditorApiKey.value = "";
-  providerEditorClearKey.checked = false;
-  providerEditorClearKey.disabled = !providerId;
+  providerEditorKeys = [];
+  originalKeyIds = [];
+  providerEditorRevealedKeyId = providerEditorRevealedKeyValue = expandedKeyId = "";
+  providerEditorNewKeys.value = "";
+  providerKeyEntry.hidden = Boolean(providerId);
+  providerEditorAddKeys.hidden = !providerKeyEntry.hidden;
+  providerEditor.querySelector("details").open = false;
+  renderProviderEditorKeys();
   providerEditorHeaders.value = "{}";
   providerEditorQuery.value = "{}";
   setProviderEditorError();
   providerEditorSave.disabled = true;
-  providerEditorDelete.hidden = !providerId;
+  providerEditorDelete.hidden = true;
   providerEditorDelete.disabled = true;
   if (providerId) {
     try {
@@ -3662,6 +3904,7 @@ async function openProviderEditor(providerId = "") {
       );
       if (!response.ok) throw new Error(await responseDetail(response, "无法读取供应商"));
       const provider = await response.json();
+      if (sequence !== editorGeneration) return;
       providerEditorName.value = provider.name || "";
       providerEditorBaseUrl.value = provider.base_url || "";
       providerEditorWireApi.value = provider.wire_api || "responses";
@@ -3669,16 +3912,16 @@ async function openProviderEditor(providerId = "") {
       providerEditorModel.value = provider.model || "";
       providerEditorHeaders.value = JSON.stringify(provider.headers || {}, null, 2);
       providerEditorQuery.value = JSON.stringify(provider.query_params || {}, null, 2);
+      providerEditorKeys = provider.api_keys || [];
+      originalKeyIds = providerEditorKeys.map(key => key.id);
+      renderProviderEditorKeys();
     } catch (error) {
+      if (sequence !== editorGeneration) return;
       showToast("无法打开供应商", error?.message || "无法读取本地供应商配置", "error");
       return;
     }
   }
   providerEditorSave.disabled = false;
-  providerEditorDelete.disabled = providerId === latestStatus.current_provider_id;
-  providerEditorDelete.title = providerEditorDelete.disabled
-    ? "当前供应商不能删除，请先切换"
-    : "永久删除本地供应商";
   if (typeof providerEditor.showModal === "function") {
     providerEditor.showModal();
   } else {
@@ -3707,15 +3950,20 @@ async function saveProviderEditor(event) {
     model: providerEditorModel.value.trim(),
     headers,
     query_params: queryParams,
-    clear_api_key: providerEditorClearKey.checked,
+    key_draft: {
+      original: originalKeyIds,
+      keep: providerEditorKeys.map(key => key.id),
+      add: providerEditorNewKeys.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean),
+    },
   };
-  const apiKey = providerEditorApiKey.value.trim();
-  if (apiKey) payload.api_key = apiKey;
+  if (originalKeyIds.length && !payload.key_draft.keep.length && !payload.key_draft.add.length
+      && !window.confirm("保存后此供应商将没有 Key。继续保存？")) return;
   if (!payload.name || !payload.base_url) {
     setProviderEditorError("名称和 Base URL 不能为空");
     return;
   }
   const providerId = providerEditorId.value;
+  const sequence = editorGeneration;
   providerEditorSave.disabled = true;
   try {
     const response = await fetch(
@@ -3731,19 +3979,20 @@ async function saveProviderEditor(event) {
     const status = await response.json();
     renderedListSignature = null;
     renderStatus(status);
+    if (sequence !== editorGeneration) return;
     closeProviderEditor();
     showToast(providerId ? "供应商已更新" : "供应商已新增", "本地供应商目录已保存，路由已立即刷新");
   } catch (error) {
-    setProviderEditorError(error?.message || "保存供应商失败");
+    if (sequence === editorGeneration) setProviderEditorError(error?.message || "保存供应商失败");
   } finally {
-    providerEditorSave.disabled = false;
+    if (sequence === editorGeneration) providerEditorSave.disabled = false;
   }
 }
 
-async function deleteProviderEditor() {
-  const providerId = providerEditorId.value;
+async function deleteProviderEditor(provider = null) {
+  const providerId = provider?.provider_id || providerEditorId.value;
   if (!providerId || uiConfig.features.provider_catalog !== true) return;
-  const providerName = providerEditorName.value.trim() || "该供应商";
+  const providerName = provider?.name || providerEditorName.value.trim() || "该供应商";
   if (!window.confirm(`删除“${providerName}”吗？此操作无法撤销。`)) return;
   setProviderEditorError();
   providerEditorDelete.disabled = true;
@@ -4345,6 +4594,12 @@ addProviderButton?.addEventListener("click", () => void openProviderEditor());
 importProvidersButton?.addEventListener("click", () => void importProvidersFromCcSwitch());
 providerEditorForm?.addEventListener("submit", saveProviderEditor);
 providerEditorDelete?.addEventListener("click", () => void deleteProviderEditor());
+providerEditorAddKeys?.addEventListener("click", () => {
+  providerKeyEntry.hidden = false;
+  providerEditorAddKeys.hidden = true;
+  providerEditorNewKeys.focus();
+});
+providerEditor?.addEventListener("cancel", event => { event.preventDefault(); closeProviderEditor(); });
 providerEditorClose?.addEventListener("click", closeProviderEditor);
 providerEditorCancel?.addEventListener("click", closeProviderEditor);
 modelMappingForm?.addEventListener("submit", saveModelMappingEditor);
@@ -4607,11 +4862,11 @@ themeMedia.addEventListener("change", () => {
 
 async function initialize() {
   await readUiConfig();
+  await readRuntimeSettings({ quiet: true });
   restoreView();
   if (!uiConfig.proxy_url) text("#proxy-url", `${window.location.origin}/v1`);
   applyTheme(themePreference());
   readStatus({ force: true });
-  readRuntimeSettings({ quiet: true });
   loadUpdateStatus();
   window.setInterval(() => {
     if (document.hidden || !requestActiveItems.length || document.querySelector("#requests-view").hidden) return;

@@ -290,7 +290,7 @@ test("provider action visibility follows the saved runtime settings", () => {
   assert.match(app, /<ProvidersView[^>]*:show-status-upload="showStatusUpload"/);
   assert.match(app, /<RuntimeView[^>]*@launch-command-visibility-change="showProviderLaunchCommand = \$event"/);
   assert.match(app, /<RuntimeView[^>]*@status-upload-visibility-change="showStatusUpload = \$event"/);
-  assert.match(runtime, /defineEmits\(\['launch-command-visibility-change', 'status-upload-visibility-change'\]\)/);
+  assert.match(runtime, /defineEmits\(\['launch-command-visibility-change', 'status-upload-visibility-change', 'monitor-menu-visibility-change'\]\)/);
   assert.match(runtime, /emit\('launch-command-visibility-change', settings\.value\.show_provider_launch_command !== false\)/);
   assert.match(runtime, /emit\('status-upload-visibility-change', settings\.value\.show_status_upload !== false\)/);
   assert.match(providers, /provider_launch_command !== false && props\.showLaunchCommand/);
@@ -663,8 +663,8 @@ test("modern toasts open at the top center without moving classic toasts", () =>
   assert.match(classicSource, /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "svg"\)/);
   assert.match(classicSource, /tone === "error" \? "M12 7v6m0 4h\.01" : "m6\.5 12\.5 3\.5 3\.5 7\.5-8"/);
   assert.doesNotMatch(classicSource, /icon\.textContent = tone === "error"/);
-  assert.match(classicHtml, /styles\.css\?v=33/);
-  assert.match(classicHtml, /app\.js\?v=39/);
+  assert.match(classicHtml, /styles\.css\?v=36/);
+  assert.match(classicHtml, /app\.js\?v=42/);
   assert.doesNotMatch(classicStyles, /\.toast-region\s*\{[^}]*top:/s);
 });
 
@@ -705,4 +705,42 @@ test("provider editor labels the model as a launch default", () => {
   assert.match(providers, /v-model\.trim="form\.model"/);
   assert.match(providers, /model: detail\.model \|\| ''/);
   assert.match(providers, /model: form\.value\.model/);
+});
+
+test("provider operation menus keep deletion visible and protect the active supplier", () => {
+  const providers = fs.readFileSync(path.join(root, "components", "ProvidersView.vue"), "utf8");
+  const classic = fs.readFileSync(path.join(root, "..", "classic", "app.js"), "utf8");
+  const styles = fs.readFileSync(path.join(root, "styles.css"), "utf8");
+  const classicStyles = fs.readFileSync(path.join(root, "..", "classic", "styles.css"), "utf8");
+
+  assert.match(providers, /actionMenuProvider\.current \? '删除供应商（请先切换）' : '删除供应商'/);
+  assert.match(providers, /:disabled="actionMenuProvider\.current"/);
+  assert.match(classic, /provider\.current \? "删除供应商（请先切换）" : "删除供应商"/);
+  assert.match(classic, /provider\.current,[\s\S]*"danger"/);
+  assert.match(styles, /\.provider-action-option\.danger \{[^}]*border-top: 1px solid var\(--line\)/s);
+  assert.match(classicStyles, /#provider-actions-menu \.danger:disabled \{[^}]*color: var\(--muted\)/s);
+});
+
+test("provider action menu keeps a stable supplier identity during status refresh", () => {
+  const providers = fs.readFileSync(path.join(root, "components", "ProvidersView.vue"), "utf8");
+  const classic = fs.readFileSync(path.join(root, "..", "classic", "app.js"), "utf8");
+  assert.match(providers, /const actionMenuProviderId = ref\(''\)/);
+  assert.match(providers, /const actionMenuProvider = computed\(\(\) => actionMenuProviderId\.value/);
+  assert.match(providers, /actionMenuProviderId\.value = provider\.provider_id/);
+  assert.match(classic, /let providerListRenderPending = false/);
+  assert.match(classic, /Keep the open menu and its anchor stable while passive status polling updates/);
+  assert.match(classic, /providerListRenderPending = true/);
+});
+
+test("provider key editor keeps entry actions in one row", () => {
+  const providers = fs.readFileSync(path.join(root, "components", "ProvidersView.vue"), "utf8");
+  const classicHtml = fs.readFileSync(path.join(root, "..", "classic", "index.html"), "utf8");
+  const classic = fs.readFileSync(path.join(root, "..", "classic", "app.js"), "utf8");
+  const styles = fs.readFileSync(path.join(root, "styles.css"), "utf8");
+  assert.match(providers, /class="provider-key-actions"/);
+  assert.match(providers, /class="provider-key-entry"/);
+  assert.match(providers, /class="provider-editor-check provider-clear-key"/);
+  assert.match(classicHtml, /id="provider-key-entry"[^>]+hidden/);
+  assert.match(classic, /actions\.className = "provider-key-actions"/);
+  assert.match(styles, /\.provider-key-entry \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto/);
 });

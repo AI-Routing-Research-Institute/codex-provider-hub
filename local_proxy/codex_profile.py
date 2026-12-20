@@ -267,6 +267,7 @@ def build_codex_profile(
         with settings_lock:
             show_launch_command = settings.get("show_provider_launch_command", True)
             show_status_upload = settings.get("show_status_upload", True)
+            show_monitor_management = settings.get("show_monitor_management", True)
             compatibility = settings.get("deepseek_compatibility_enabled", False)
             turn_limit = settings.get("conversation_turn_limit_enabled", False)
             full_logging = settings.get("full_request_logging_enabled", False)
@@ -280,6 +281,7 @@ def build_codex_profile(
             "codex_config_file": "~/.codex/config.toml",
             "show_provider_launch_command": bool(show_launch_command),
             "show_status_upload": bool(show_status_upload),
+            "show_monitor_management": bool(show_monitor_management),
             "deepseek_compatibility_enabled": bool(compatibility),
             "conversation_turn_limit_enabled": turn_limit is True,
             "full_request_logging_enabled": bool(full_logging),
@@ -313,6 +315,11 @@ def build_codex_profile(
             if not isinstance(show_status_upload, bool):
                 raise ValueError("上传检测显示设置必须是布尔值")
             changes["show_status_upload"] = show_status_upload
+        if "show_monitor_management" in payload:
+            show_monitor_management = payload["show_monitor_management"]
+            if not isinstance(show_monitor_management, bool):
+                raise ValueError("监控管理菜单显示设置必须是布尔值")
+            changes["show_monitor_management"] = show_monitor_management
         if changes:
             persist(**changes)
 
@@ -391,6 +398,7 @@ def build_codex_profile(
                 "没有可上传的标准 API Key" if not provider.api_key else ""
             ),
             "credential_kind": str(getattr(provider, "credential_kind", "api_key")),
+            "api_key_count": len(provider.credentials),
             "model_mapping_count": len(provider.model_mappings),
         },
         session_name_resolver=session_name_index.resolve,
