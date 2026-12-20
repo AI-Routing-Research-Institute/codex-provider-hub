@@ -45,4 +45,4 @@ node --test tests/local_proxy_console_ui.test.js tests/local_proxy_vue_ui.test.j
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

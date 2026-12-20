@@ -52,4 +52,4 @@ masking.css 继承控制台主题并使用主题颜色绘制卡片、选中行�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

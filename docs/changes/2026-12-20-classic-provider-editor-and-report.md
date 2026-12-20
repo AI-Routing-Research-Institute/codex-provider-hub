@@ -52,4 +52,4 @@ classic/app.js、index.html 和 styles.css 调整供应商编辑弹窗，使多�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

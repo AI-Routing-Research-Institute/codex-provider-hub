@@ -52,4 +52,4 @@ MaskingView.vue、masking.css 和 UiIcon.vue 实现浅色面板、命中分布�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

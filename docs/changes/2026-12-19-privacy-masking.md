@@ -75,4 +75,4 @@ Python 单测覆盖规则、结构字段保留、异常放行、设置持久化�
 
 ## PR
 
-本次仅本地实现，待用户验证后交付。
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

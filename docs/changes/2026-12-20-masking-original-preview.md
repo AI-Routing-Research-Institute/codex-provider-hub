@@ -45,4 +45,4 @@ python -m unittest discover -s tests -p "test_*.py" 通过 821 项。node --test
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

@@ -49,4 +49,4 @@ classic/app.js、styles.css、index.html 更新卡片布局、活动按钮及资
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

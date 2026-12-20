@@ -51,4 +51,4 @@ MaskingView.vue、masking.css 拆分概览和列表，详情按需打开。local
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

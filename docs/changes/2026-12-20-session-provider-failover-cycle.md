@@ -49,4 +49,4 @@ python -m unittest tests.test_provider_failover tests.test_provider_key_pool 通
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123

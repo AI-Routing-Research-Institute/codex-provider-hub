@@ -51,4 +51,4 @@ MaskingView.vue 默认进入记录并派生当前详情；masking.css 设定常�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/123
