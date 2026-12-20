@@ -124,6 +124,7 @@ def default_protocol_settings() -> dict[str, Any]:
         "session_provider_overrides": {},
         "show_provider_launch_command": True,
         "show_status_upload": True,
+        "show_monitor_management": True,
         "deepseek_compatibility_enabled": False,
         "conversation_turn_limit_enabled": False,
         "full_request_logging_enabled": False,
@@ -269,6 +270,9 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
     show_status_upload = payload.get("show_status_upload")
     if isinstance(show_status_upload, bool):
         settings["show_status_upload"] = show_status_upload
+    show_monitor_management = payload.get("show_monitor_management")
+    if isinstance(show_monitor_management, bool):
+        settings["show_monitor_management"] = show_monitor_management
     compatibility = payload.get("deepseek_compatibility_enabled")
     if isinstance(compatibility, bool):
         settings["deepseek_compatibility_enabled"] = compatibility
@@ -312,6 +316,9 @@ def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
     show_status_upload = settings.get("show_status_upload")
     if isinstance(show_status_upload, bool):
         normalized["show_status_upload"] = show_status_upload
+    show_monitor_management = settings.get("show_monitor_management")
+    if isinstance(show_monitor_management, bool):
+        normalized["show_monitor_management"] = show_monitor_management
     compatibility = settings.get("deepseek_compatibility_enabled")
     if isinstance(compatibility, bool):
         normalized["deepseek_compatibility_enabled"] = compatibility
@@ -545,6 +552,12 @@ class SharedRuntimeCoordinator:
             and not isinstance(payload["show_status_upload"], bool)
         ):
             raise ValueError("上传检测显示设置必须是布尔值")
+        if (
+            getattr(profile, "apply_runtime_preferences", None) is not None
+            and "show_monitor_management" in payload
+            and not isinstance(payload["show_monitor_management"], bool)
+        ):
+            raise ValueError("监控管理菜单显示设置必须是布尔值")
         if (
             service_id == "codex"
             and "deepseek_compatibility_enabled" in payload

@@ -16,7 +16,7 @@ test("classic conversation limit loads and saves both values and hides unsupport
   const context = vm.createContext({
     uiConfig: { features: { conversation_turn_limit: true } },
     document: { querySelector: selector => {
-      if (!nodes.has(selector)) nodes.set(selector, { classList: { toggle() {} }, lastChild: {} });
+      if (!nodes.has(selector)) nodes.set(selector, { classList: { toggle() {} }, lastChild: {}, toggleAttribute() {}, dataset: {} });
       return nodes.get(selector);
     } },
     latestStatus: null,
@@ -25,7 +25,7 @@ test("classic conversation limit loads and saves both values and hides unsupport
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
     runtimeLanAccessInput: {}, runtimeDeepseekCompatibilityInput: {}, runtimeConversationTurnLimitInput: {}, runtimeFullRequestLoggingInput: {},
-    runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
+    runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {}, runtimeShowMonitorManagementInput: { checked: true },
     timeoutSecondsFromEditor: () => 300, setTimeoutEditor() {},
   });
   const functions = classic.slice(classic.indexOf("function runtimePayloadFromForm()"), classic.indexOf("async function responseDetail("));

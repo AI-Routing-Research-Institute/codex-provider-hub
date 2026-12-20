@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import sqlite3
@@ -163,6 +164,10 @@ class ProviderCatalog:
             existing_model=str(current_root.get("model") or "") or None,
         )
         with self._lock, closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            latest = connection.execute("SELECT * FROM providers WHERE provider_id = ?", (provider_id,)).fetchone()
+            if latest is None or self._row_to_record(latest) != existing:
+                raise ValueError("供应商已变化，请重新打开编辑窗口")
             self._replace_record(
                 connection,
                 record,
@@ -274,8 +279,127 @@ class ProviderCatalog:
             "query_params": _redact_mapping(_string_mapping(config.get("query_params"))),
             "model": str(root.get("model") or ""),
             "has_api_key": bool(self._api_key(provider, str(config.get("env_key") or "OPENAI_API_KEY"))),
+            "api_keys": _api_key_descriptors(provider.auth),
             "managed_locally": True,
         }
+
+    def list_api_keys(self, provider_id: str) -> list[dict[str, Any]]:
+        provider = self.get_record(provider_id)
+        if provider is None:
+            raise KeyError(provider_id)
+        return _api_key_descriptors(provider.auth)
+
+    def reveal_api_key(self, provider_id: str, key_id: str) -> str:
+        provider = self.get_record(provider_id)
+        if provider is None:
+            raise KeyError(provider_id)
+        for entry in normalized_api_key_entries(provider.auth):
+            if entry["id"] == key_id:
+                return str(entry["value"])
+        raise KeyError(key_id)
+
+    def add_api_keys(
+        self,
+        provider_id: str,
+        values: list[Mapping[str, Any] | str],
+    ) -> list[dict[str, Any]]:
+        provider = self.get_record(provider_id)
+        if provider is None:
+            raise KeyError(provider_id)
+        entries = normalized_api_key_entries(provider.auth)
+        existing_values = {str(item["value"]) for item in entries}
+        now = time.time()
+        for value in values:
+            if isinstance(value, str):
+                raw_value, label = value, ""
+            elif isinstance(value, Mapping):
+                raw_value = value.get("value")
+                label = value.get("label", "")
+            else:
+                raise ValueError("api keys must be strings or objects")
+            if not isinstance(raw_value, str) or not raw_value.strip():
+                raise ValueError("api key must be a non-empty string")
+            if not isinstance(label, str):
+                raise ValueError("api key label must be a string")
+            raw_value = raw_value.strip()
+            if raw_value in existing_values:
+                continue
+            entries.append({
+                "id": _api_key_id(raw_value, len(entries)),
+                "value": raw_value,
+                "label": label.strip()[:120],
+                "enabled": True,
+                "created_at": now,
+            })
+            existing_values.add(raw_value)
+        self._save_api_key_entries(provider, entries)
+        return _api_key_descriptors({"OPENAI_API_KEYS": entries})
+
+    def remove_api_key(self, provider_id: str, key_id: str) -> list[dict[str, Any]]:
+        provider = self.get_record(provider_id)
+        if provider is None:
+            raise KeyError(provider_id)
+        entries = [item for item in normalized_api_key_entries(provider.auth) if item["id"] != key_id]
+        if len(entries) == len(normalized_api_key_entries(provider.auth)):
+            raise KeyError(key_id)
+        self._save_api_key_entries(provider, entries)
+        return _api_key_descriptors({"OPENAI_API_KEYS": entries})
+
+    def reorder_api_keys(self, provider_id: str, key_ids: list[str]) -> list[dict[str, Any]]:
+        provider = self.get_record(provider_id)
+        if provider is None:
+            raise KeyError(provider_id)
+        entries = normalized_api_key_entries(provider.auth)
+        by_id = {str(item["id"]): item for item in entries}
+        if len(key_ids) != len(entries) or len(set(key_ids)) != len(key_ids) or set(key_ids) != set(by_id):
+            raise ValueError("api key order must include every key exactly once")
+        ordered = [by_id[key_id] for key_id in key_ids]
+        self._save_api_key_entries(provider, ordered)
+        return _api_key_descriptors({"OPENAI_API_KEYS": ordered})
+
+    def set_primary_api_key(self, provider_id: str, key_id: str) -> list[dict[str, Any]]:
+        provider = self.get_record(provider_id)
+        if provider is None:
+            raise KeyError(provider_id)
+        entries = normalized_api_key_entries(provider.auth)
+        for index, item in enumerate(entries):
+            if item["id"] == key_id:
+                ordered = [item, *entries[:index], *entries[index + 1:]]
+                self._save_api_key_entries(provider, ordered)
+                return _api_key_descriptors({"OPENAI_API_KEYS": ordered})
+        raise KeyError(key_id)
+
+    def _save_api_key_entries(
+        self,
+        provider: CatalogProvider,
+        entries: list[dict[str, Any]],
+    ) -> None:
+        auth: dict[str, Any] = dict(provider.auth)
+        if entries:
+            auth["OPENAI_API_KEY"] = str(entries[0]["value"])
+            auth["OPENAI_API_KEYS"] = entries
+        else:
+            auth.pop("OPENAI_API_KEY", None)
+            auth.pop("OPENAI_API_KEYS", None)
+        updated = CatalogProvider(
+            provider_id=provider.provider_id,
+            name=provider.name,
+            is_current=provider.is_current,
+            endpoint_url=provider.endpoint_url,
+            common_config_enabled=provider.common_config_enabled,
+            raw_config=provider.raw_config,
+            auth=auth,
+            meta=provider.meta,
+            sort_index=provider.sort_index,
+            created_at=provider.created_at,
+        )
+        with self._lock, closing(self._connect()) as connection, connection:
+            self._replace_record(
+                connection,
+                updated,
+                sort_index=provider.sort_index,
+                created_at=provider.created_at,
+            )
 
     def _import_records(
         self,
@@ -360,8 +484,48 @@ class ProviderCatalog:
         elif api_key is None:
             auth = dict(existing_auth)
         else:
-            auth = {"OPENAI_API_KEY": api_key}
+            entries = normalized_api_key_entries(existing_auth)
+            entries = [item for item in entries if item["value"] != api_key]
+            entries.insert(0, {
+                "id": _api_key_id(api_key),
+                "value": api_key,
+                "label": "",
+                "enabled": True,
+                "created_at": time.time(),
+            })
+            auth = {
+                "OPENAI_API_KEY": api_key,
+                "OPENAI_API_KEYS": entries,
+            }
         env_key = "OPENAI_API_KEY" if api_key is not None else existing_env_key
+        draft = values.get("key_draft")
+        if draft is not None:
+            entries = normalized_api_key_entries(existing_auth)
+            if not isinstance(draft, Mapping) or draft.get("original") != [item["id"] for item in entries]:
+                raise ValueError("API Key 列表已变化，请重新打开编辑窗口")
+            by_id = {item["id"]: item for item in entries}
+            keep, additions = draft.get("keep"), draft.get("add")
+            if not isinstance(keep, list) or not all(isinstance(k, str) and k in by_id for k in keep) or len(set(keep)) != len(keep):
+                raise ValueError("无效的 API Key 顺序")
+            if not isinstance(additions, list) or not all(isinstance(k, str) and k.strip() for k in additions):
+                raise ValueError("新增 Key 必须为非空字符串")
+            ordered = [by_id[k] for k in keep]
+            seen = {item["value"] for item in ordered}
+            for raw in additions:
+                value = raw.strip()
+                if value not in seen:
+                    ordered.append({"id": _api_key_id(value), "value": value, "enabled": True,
+                                    "label": "", "created_at": time.time()})
+                    seen.add(value)
+            if ordered != entries:
+                auth = dict(existing_auth)
+                auth.pop(existing_env_key, None)
+                auth.pop("OPENAI_API_KEY", None)
+                auth.pop("OPENAI_API_KEYS", None)
+                if ordered:
+                    auth["OPENAI_API_KEYS"] = ordered
+                    auth["OPENAI_API_KEY"] = ordered[0]["value"]
+                env_key = "OPENAI_API_KEY"
         headers = dict(values["headers"])
         query_params = dict(values["query_params"])
         if existing_config is not None:
@@ -432,6 +596,7 @@ class ProviderCatalog:
             "headers": headers,
             "query_params": query_params,
             "api_key": api_key.strip() if isinstance(api_key, str) else None,
+            "key_draft": payload.get("key_draft"),
             "clear_api_key": payload.get("clear_api_key") is True,
             "model": model.strip()[:240] if isinstance(model, str) else None,
         }
@@ -460,6 +625,9 @@ class ProviderCatalog:
 
     @staticmethod
     def _api_key(provider: CatalogProvider, env_key: str) -> str | None:
+        values = api_key_values(provider.auth)
+        if values:
+            return values[0]
         value = provider.auth.get(env_key)
         if isinstance(value, str) and value.strip():
             return value.strip()
@@ -664,6 +832,77 @@ def _build_raw_config(
         lines.extend(("", "[model_providers.custom.query_params]"))
         lines.extend(f"{_toml_key(key)} = {_toml_string(value)}" for key, value in query_params.items())
     return "\n".join(lines) + "\n"
+
+
+def _api_key_id(value: str, index: int = 0) -> str:
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+    return f"key-{digest}-{index}"
+
+
+def normalized_api_key_entries(auth: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw_entries = auth.get("OPENAI_API_KEYS")
+    entries: list[dict[str, Any]] = []
+    if isinstance(raw_entries, list):
+        for index, raw in enumerate(raw_entries):
+            if isinstance(raw, str):
+                value, label, enabled, created_at, key_id = raw, "", True, 0.0, None
+            elif isinstance(raw, Mapping):
+                value = raw.get("value")
+                label = raw.get("label", "")
+                enabled = raw.get("enabled", True)
+                created_at = raw.get("created_at", 0.0)
+                key_id = raw.get("id")
+            else:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                continue
+            value = value.strip()
+            if not isinstance(label, str):
+                label = ""
+            try:
+                created = float(created_at)
+            except (TypeError, ValueError):
+                created = 0.0
+            entries.append({
+                "id": str(key_id).strip() if isinstance(key_id, str) and key_id.strip() else _api_key_id(value, index),
+                "value": value,
+                "label": label.strip()[:120],
+                "enabled": bool(enabled),
+                "created_at": created,
+            })
+    legacy = auth.get("OPENAI_API_KEY")
+    if isinstance(legacy, str) and legacy.strip() and not any(item["value"] == legacy.strip() for item in entries):
+        entries.insert(0, {
+            "id": _api_key_id(legacy.strip()),
+            "value": legacy.strip(),
+            "label": "",
+            "enabled": True,
+            "created_at": 0.0,
+        })
+    return entries
+
+
+def api_key_values(auth: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        str(item["value"])
+        for item in normalized_api_key_entries(auth)
+        if item.get("enabled", True)
+    )
+
+
+def _api_key_descriptors(auth: Mapping[str, Any]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for index, item in enumerate(normalized_api_key_entries(auth)):
+        value = str(item["value"])
+        result.append({
+            "id": str(item["id"]),
+            "label": str(item.get("label") or ""),
+            "enabled": bool(item.get("enabled", True)),
+            "created_at": float(item.get("created_at") or 0),
+            "masked": f"••••••••{value[-4:]}" if len(value) >= 4 else "••••",
+            "primary": index == 0,
+        })
+    return result
 
 
 def _load_ccs_records(path: Path) -> list[cc_switch.ProviderRecord]:

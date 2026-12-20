@@ -2,14 +2,15 @@
   <main class="stage">
     <section class="app-window" aria-label="本地中转控制台">
       <Titlebar :config="config" />
-      <ViewTabs :active-view="activeView" :request-count="requestCount" :requests-enabled="config.features?.usage_history !== false" :usage-enabled="config.features?.usage_history !== false" @change-view="changeView" />
+      <ViewTabs :active-view="activeView" :request-count="requestCount" :requests-enabled="config.features?.usage_history !== false" :usage-enabled="config.features?.usage_history !== false" :monitor-enabled="showMonitorManagement" @change-view="changeView" />
 
       <ProvidersView :active="activeView === 'providers'" v-show="activeView === 'providers'" :show-launch-command="showProviderLaunchCommand" :show-status-upload="showStatusUpload" @navigate-requests="navigateToProviderRequests" @notify="showProviderToast" />
       <SourcesView v-if="activeView === 'sources'" />
+      <MaskingView v-if="activeView === 'masking'" />
       <RequestsView :active="activeView === 'requests'" v-if="config.features?.usage_history !== false" v-show="activeView === 'requests'" :config="config" :navigation-provider-id="requestProviderId" @count="requestCount = $event" />
       <UsageTrendView :active="activeView === 'usage'" v-if="config.features?.usage_history !== false" v-show="activeView === 'usage'" />
       <SettingsView v-show="activeView === 'settings'" />
-      <RuntimeView v-show="activeView === 'runtime'" :config="config" @launch-command-visibility-change="showProviderLaunchCommand = $event" @status-upload-visibility-change="showStatusUpload = $event" />
+      <RuntimeView v-show="activeView === 'runtime'" :config="config" @launch-command-visibility-change="showProviderLaunchCommand = $event" @status-upload-visibility-change="showStatusUpload = $event" @monitor-menu-visibility-change="setMonitorManagementVisibility" />
       <MonitorView v-show="activeView === 'monitor'" />
 
       <footer class="footer">
@@ -38,6 +39,7 @@ import ConnectionStrip from './components/ConnectionStrip.vue'
 import ViewTabs from './components/ViewTabs.vue'
 import ProvidersView from './components/ProvidersView.vue'
 import SourcesView from './components/SourcesView.vue'
+import MaskingView from './components/MaskingView.vue'
 import RequestsView from './components/RequestsView.vue'
 import UsageTrendView from './components/UsageTrendView.vue'
 import SettingsView from './components/SettingsView.vue'
@@ -52,14 +54,21 @@ const toast = ref(null)
 const config = ref({ display_name: '本地中转', brand_mark: 'CX', protocol_label: '从 CC Switch 读取供应商，切换后无需重启客户端', features: {} })
 const showProviderLaunchCommand = ref(true)
 const showStatusUpload = ref(true)
+const showMonitorManagement = ref(true)
 
 function viewStorageKey() {
   return `local-proxy-active-view-${config.value.service_id || 'local'}`
 }
 
 function changeView(view) {
+  if (view === 'monitor' && !showMonitorManagement.value) view = 'providers'
   activeView.value = view
   localStorage.setItem(viewStorageKey(), view)
+}
+
+function setMonitorManagementVisibility(visible) {
+  showMonitorManagement.value = visible !== false
+  if (!showMonitorManagement.value && activeView.value === 'monitor') changeView('providers')
 }
 
 function navigateToProviderRequests(providerId) {
@@ -112,8 +121,16 @@ onMounted(async () => {
   applyTheme(localStorage.getItem('local-proxy-theme') || 'system')
   try {
     config.value = { ...config.value, ...(await controlFetch('/api/ui-config')) }
+    try {
+      const runtimeSettings = await controlFetch('/api/runtime-settings')
+      showMonitorManagement.value = runtimeSettings.show_monitor_management !== false
+    } catch {}
     const storedView = localStorage.getItem(viewStorageKey()) || 'providers'
-    activeView.value = ['requests', 'usage'].includes(storedView) && config.value.features?.usage_history === false ? 'providers' : storedView
+    activeView.value = ['requests', 'usage'].includes(storedView) && config.value.features?.usage_history === false
+      || storedView === 'monitor' && !showMonitorManagement.value
+      ? 'providers'
+      : storedView
+    if (activeView.value !== storedView) localStorage.setItem(viewStorageKey(), activeView.value)
     document.title = config.value.display_name || '本地中转'
   } catch (error) {
     showToast('界面配置读取失败', error.message, 'error')

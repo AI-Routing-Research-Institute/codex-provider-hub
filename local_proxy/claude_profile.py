@@ -200,6 +200,7 @@ def build_claude_profile(
     def runtime_metadata() -> dict[str, Any]:
         with settings_lock:
             show_status_upload = settings.get("show_status_upload", True)
+            show_monitor_management = settings.get("show_monitor_management", True)
             full_logging = settings.get("full_request_logging_enabled", False)
         return {
             "data_directory": display_path(root),
@@ -208,13 +209,18 @@ def build_claude_profile(
             "request_debug_database": display_path(request_debug_store.path),
             "claude_config_file": "~/.claude/settings.json",
             "show_status_upload": bool(show_status_upload),
+            "show_monitor_management": bool(show_monitor_management),
             "full_request_logging_enabled": bool(full_logging),
             "request_debug_status": request_debug_store.status(),
         }
 
     def apply_runtime_preferences(payload: Mapping[str, Any]) -> None:
         changes = {}
-        for field, label in (("show_status_upload", "上传检测显示"), ("full_request_logging_enabled", "完整请求日志")):
+        for field, label in (
+            ("show_status_upload", "上传检测显示"),
+            ("show_monitor_management", "监控管理菜单显示"),
+            ("full_request_logging_enabled", "完整请求日志"),
+        ):
             if field in payload:
                 if not isinstance(payload[field], bool):
                     raise ValueError(label + "设置必须是布尔值")

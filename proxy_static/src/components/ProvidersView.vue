@@ -55,7 +55,7 @@
             </div>
             <div class="provider-card-top-actions">
               <span class="provider-card-state" :class="{ current: provider.current, concealed: provider.hidden, missing: !provider.has_credentials }"><i class="dot" />{{ provider.current ? '当前使用' : provider.hidden ? '已隐藏' : provider.has_credentials ? '已配置' : '缺少认证' }}</span>
-              <button v-if="manageMode" class="provider-more-button" type="button" aria-haspopup="menu" aria-controls="provider-actions-menu" :aria-expanded="actionMenuProvider?.provider_id === provider.provider_id" :aria-label="`打开 ${provider.name} 操作菜单`" @click.stop="toggleProviderActions(provider, $event.currentTarget)">···</button>
+              <button v-if="manageMode" class="provider-more-button" type="button" aria-haspopup="menu" aria-controls="provider-actions-menu" :aria-expanded="actionMenuProvider?.provider_id === provider.provider_id" :aria-label="`打开 ${provider.name} 操作菜单`" @click.stop="toggleProviderActions(provider, $event.currentTarget)">⋯</button>
             </div>
           </div>
 
@@ -108,6 +108,7 @@
         <button v-if="catalogEnabled" class="provider-action-option" type="button" role="menuitem" @click="runProviderAction('edit')">编辑供应商</button>
         <button v-if="catalogEnabled" class="provider-action-option" type="button" role="menuitem" @click="runProviderAction('mapping')">模型映射{{ actionMenuProvider.model_mapping_count ? `（${actionMenuProvider.model_mapping_count}）` : '' }}</button>
         <button class="provider-action-option" type="button" role="menuitem" :disabled="actionMenuProvider.current" @click="runProviderAction('hide')">{{ actionMenuProvider.hidden ? '恢复显示' : '隐藏供应商' }}</button>
+        <button v-if="catalogEnabled" class="provider-action-option danger" type="button" role="menuitem" :disabled="actionMenuProvider.current" :title="actionMenuProvider.current ? '请先切换到其他供应商' : '永久删除本地供应商'" @click="runProviderAction('delete')">{{ actionMenuProvider.current ? '删除供应商（请先切换）' : '删除供应商' }}</button>
       </div>
     </Teleport>
     <dialog class="provider-editor" :open="editorOpen" aria-labelledby="provider-editor-title">
@@ -115,15 +116,38 @@
         <div class="provider-editor-heading"><div><strong id="provider-editor-title">{{ editingId ? '编辑供应商' : '供应商' }}</strong><span>{{ editingId ? '修改本地供应商' : '新增本地供应商' }}</span></div><button class="usage-history-close" type="button" aria-label="关闭供应商编辑" @click="closeEditor"><UiIcon name="close" /></button></div>
         <label class="provider-editor-field"><span>名称</span><input v-model.trim="form.name" type="text" maxlength="240" required autocomplete="off" /></label>
         <label class="provider-editor-field"><span>Base URL</span><input v-model.trim="form.base_url" type="url" required spellcheck="false" autocomplete="off" placeholder="https://api.example.com/v1" /></label>
-        <label class="provider-editor-field"><span>Wire API</span><UiSelect v-model="form.wire_api" aria-label="Wire API" :options="wireApiOptions" /></label>
-        <label class="provider-editor-field"><span>请求传输方式</span><UiSelect v-model="form.transport" aria-label="请求传输方式" :options="transportOptions" /></label>
-        <label class="provider-editor-field"><span>启动默认模型 <small>转发时不覆盖客户端模型</small></span><input v-model.trim="form.model" type="text" maxlength="240" spellcheck="false" autocomplete="off" placeholder="例如 deepseek-v4-pro" /></label>
-        <label class="provider-editor-field"><span>API Key</span><input v-model="form.api_key" type="password" autocomplete="new-password" placeholder="新增时填写，编辑时留空表示保留" /></label>
-        <label v-if="editingId" class="provider-editor-check"><input v-model="form.clear_api_key" type="checkbox" /><span>清除已保存的 API Key</span></label>
-        <label class="provider-editor-field"><span>HTTP Headers <small>JSON 对象</small></span><textarea v-model="form.headers" rows="3" spellcheck="false" /></label>
-        <label class="provider-editor-field"><span>Query Params <small>JSON 对象</small></span><textarea v-model="form.query_params" rows="3" spellcheck="false" /></label>
+        <div v-if="editingId" class="provider-key-manager">
+          <div class="provider-key-heading"><span>API Key</span><small>{{ editingId ? `${keyEntries.length} 条，默认隐藏` : '新增时填写首条 Key' }}</small></div>
+          <div v-if="editingId && keyEntries.length" class="provider-key-list">
+            <div v-for="key in keyEntries" :key="key.id" class="provider-key-row">
+              <span class="provider-key-mask"><strong v-if="key.label">{{ key.label }}</strong><code>{{ revealedKeyId === key.id ? revealedKeyValue : key.masked }}</code></span>
+              <span v-if="key.primary" class="provider-key-primary">优先</span>
+              <span class="provider-key-actions">
+                <button v-if="revealedKeyId !== key.id" class="text-button" type="button" @click="revealKey(key)">查看</button>
+                <button v-else class="text-button" type="button" @click="revealedKeyId = ''; revealedKeyValue = ''">隐藏</button>
+                <button v-if="!key.primary" class="text-button" type="button" @click="setPrimaryKey(key)">设为优先</button>
+                <button class="provider-key-order" type="button" :disabled="keyEntries[0]?.id === key.id || keySaving" title="上移" @click="moveKey(key, -1)">↑</button>
+                <button class="provider-key-order" type="button" :disabled="keyEntries[keyEntries.length - 1]?.id === key.id || keySaving" title="下移" @click="moveKey(key, 1)">↓</button>
+                <button class="icon-button provider-key-remove" type="button" title="移除 API Key" aria-label="移除 API Key" @click="removeKey(key)"><UiIcon name="close" /></button>
+              </span>
+            </div>
+          </div>
+          <div class="provider-key-entry">
+            <label class="provider-editor-field provider-key-input"><span>添加 API Key</span><textarea v-model="newKeys" rows="2" spellcheck="false" placeholder="粘贴一条或多条 Key，每行一条" /></label>
+            <button v-if="editingId" class="secondary-button provider-key-add" type="button" :disabled="keySaving || !newKeys.trim()" @click="addKeys">{{ keySaving ? '保存中...' : '添加 Key' }}</button>
+          </div>
+          <label class="provider-editor-check provider-clear-key"><input v-model="form.clear_api_key" type="checkbox" /><span><strong>清空已保存的 API Key</strong><small>保存后会删除当前供应商的全部 Key</small></span></label>
+        </div>
+        <label v-else class="provider-editor-field provider-editor-field-wide"><span>API Key</span><input v-model="form.api_key" type="password" autocomplete="new-password" placeholder="新增时填写 API Key" /></label>
+        <details class="provider-editor-advanced"><summary>高级设置</summary>
+          <label class="provider-editor-field"><span>Wire API</span><UiSelect v-model="form.wire_api" aria-label="Wire API" :options="wireApiOptions" /></label>
+          <label class="provider-editor-field"><span>请求传输方式</span><UiSelect v-model="form.transport" aria-label="请求传输方式" :options="transportOptions" /></label>
+          <label class="provider-editor-field"><span>启动默认模型 <small>转发时不覆盖客户端模型</small></span><input v-model.trim="form.model" type="text" maxlength="240" spellcheck="false" autocomplete="off" placeholder="例如 deepseek-v4-pro" /></label>
+          <label class="provider-editor-field"><span>HTTP Headers <small>JSON 对象</small></span><textarea v-model="form.headers" rows="3" spellcheck="false" /></label>
+          <label class="provider-editor-field"><span>Query Params <small>JSON 对象</small></span><textarea v-model="form.query_params" rows="3" spellcheck="false" /></label>
+        </details>
         <p v-if="formError" class="provider-editor-error" role="alert">{{ formError }}</p>
-        <div class="provider-editor-actions"><button v-if="editingId" class="danger-button" type="button" :disabled="editingId === currentProvider?.provider_id" @click="deleteProvider">删除供应商</button><span v-else /><div class="provider-editor-primary-actions"><button class="secondary-button" type="button" @click="closeEditor">取消</button><button class="primary-button" type="submit" :disabled="saving">{{ saving ? '保存中...' : '保存' }}</button></div></div>
+        <div class="provider-editor-actions"><span /><div class="provider-editor-primary-actions"><button class="secondary-button" type="button" @click="closeEditor">取消</button><button class="primary-button" type="submit" :disabled="saving">{{ saving ? '保存中...' : '保存' }}</button></div></div>
       </form>
     </dialog>
 
@@ -197,7 +221,7 @@ const importMode = ref('skip')
 const failoverSaving = ref(false)
 const switchingId = ref('')
 const draggedId = ref('')
-const actionMenuProvider = ref(null)
+const actionMenuProviderId = ref('')
 const providerActionsPopover = ref(null)
 const providerActionsButton = ref(null)
 const providerActionsStyle = ref({})
@@ -205,6 +229,11 @@ const editorOpen = ref(false)
 const editingId = ref('')
 const saving = ref(false)
 const formError = ref('')
+const keyEntries = ref([])
+const newKeys = ref('')
+const keySaving = ref(false)
+const revealedKeyId = ref('')
+const revealedKeyValue = ref('')
 const modelMappingProvider = ref(null)
 const modelMappings = ref([])
 const modelMappingSaving = ref(false)
@@ -244,6 +273,9 @@ const shareCardOpen = ref(false)
 const emptyForm = () => ({ name: '', base_url: '', api_key: '', clear_api_key: false, transport: 'httpx', wire_api: 'responses', model: '', headers: '{}', query_params: '{}' })
 const form = ref(emptyForm())
 const providers = computed(() => status.value.providers || [])
+const actionMenuProvider = computed(() => actionMenuProviderId.value
+  ? providers.value.find(item => item.provider_id === actionMenuProviderId.value) || null
+  : null)
 const catalogEnabled = computed(() => uiConfig.value.features?.provider_catalog === true)
 const showLaunchCommand = computed(() => uiConfig.value.features?.provider_launch_command !== false && props.showLaunchCommand)
 const showStatusUpload = computed(() => uiConfig.value.features?.status_upload !== false && props.showStatusUpload)
@@ -385,18 +417,18 @@ function positionProviderActions() {
   }
 }
 async function toggleProviderActions(provider, button) {
-  if (actionMenuProvider.value?.provider_id === provider.provider_id) {
+  if (actionMenuProviderId.value === provider.provider_id) {
     closeProviderActions()
     return
   }
-  actionMenuProvider.value = provider
+  actionMenuProviderId.value = provider.provider_id
   providerActionsButton.value = button
   await nextTick()
   positionProviderActions()
 }
 function closeProviderActions(restoreFocus = false) {
   const button = providerActionsButton.value
-  actionMenuProvider.value = null
+  actionMenuProviderId.value = ''
   providerActionsButton.value = null
   providerActionsStyle.value = {}
   if (restoreFocus && button?.isConnected) nextTick(() => button.focus())
@@ -421,6 +453,7 @@ async function runProviderAction(action) {
   else if (action === 'edit') await openEdit(provider)
   else if (action === 'mapping') await openModelMappings(provider)
   else if (action === 'hide') await setProviderHidden(provider, !provider.hidden)
+  else if (action === 'delete') await deleteProvider(provider)
 }
 function toggleManagement() {
   manageMode.value = !manageMode.value
@@ -439,12 +472,63 @@ async function dropProvider(target) {
   status.value = await controlFetch(`/api/providers/order?usage_window=${encodeURIComponent(usageWindow.value)}`, jsonOptions('POST', { provider_ids: ordered.map(item => item.provider_id) }))
 }
 async function importProviders() { await controlFetch('/api/providers/import/cc-switch', jsonOptions('POST', { overwrite: importMode.value === 'overwrite' })); await loadStatus() }
-function openCreate() { editingId.value = ''; form.value = emptyForm(); formError.value = ''; editorOpen.value = true }
-async function openEdit(provider) { const detail = await controlFetch(`/api/providers/${encodeURIComponent(provider.provider_id)}`); editingId.value = provider.provider_id; form.value = { name: detail.name || '', base_url: detail.base_url || '', api_key: '', clear_api_key: false, transport: detail.transport || 'httpx', wire_api: detail.wire_api || 'responses', model: detail.model || '', headers: JSON.stringify(detail.headers || {}, null, 2), query_params: JSON.stringify(detail.query_params || {}, null, 2) }; editorOpen.value = true }
-function closeEditor() { if (!saving.value) editorOpen.value = false }
+function openCreate() { editingId.value = ''; form.value = emptyForm(); keyEntries.value = []; newKeys.value = ''; revealedKeyId.value = ''; revealedKeyValue.value = ''; formError.value = ''; editorOpen.value = true }
+async function openEdit(provider) { const detail = await controlFetch(`/api/providers/${encodeURIComponent(provider.provider_id)}`); editingId.value = provider.provider_id; keyEntries.value = detail.api_keys || []; newKeys.value = ''; revealedKeyId.value = ''; revealedKeyValue.value = ''; form.value = { name: detail.name || '', base_url: detail.base_url || '', api_key: '', clear_api_key: false, transport: detail.transport || 'httpx', wire_api: detail.wire_api || 'responses', model: detail.model || '', headers: JSON.stringify(detail.headers || {}, null, 2), query_params: JSON.stringify(detail.query_params || {}, null, 2) }; editorOpen.value = true }
+function closeEditor() { if (!saving.value && !keySaving.value) editorOpen.value = false }
 function parseObject(value, label) { const parsed = JSON.parse(value || '{}'); if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error(`${label} 必须是 JSON 对象`); return parsed }
 async function saveProvider() { saving.value = true; formError.value = ''; try { const payload = { name: form.value.name, base_url: form.value.base_url, api_key: form.value.api_key || null, clear_api_key: form.value.clear_api_key, transport: form.value.transport, wire_api: form.value.wire_api, model: form.value.model, headers: parseObject(form.value.headers, 'Headers'), query_params: parseObject(form.value.query_params, 'Query Params') }; await controlFetch(editingId.value ? `/api/providers/${encodeURIComponent(editingId.value)}` : '/api/providers', jsonOptions(editingId.value ? 'PUT' : 'POST', payload)); editorOpen.value = false; await loadStatus() } catch (error) { formError.value = error.message } finally { saving.value = false } }
-async function deleteProvider() { await controlFetch(`/api/providers/${encodeURIComponent(editingId.value)}`, { method: 'DELETE' }); editorOpen.value = false; await loadStatus() }
+async function deleteProvider(provider = null) { const target = provider || providers.value.find(item => item.provider_id === editingId.value); if (!target || target.current) return; if (!window.confirm(`确定删除供应商“${target.name}”吗？`)) return; await controlFetch(`/api/providers/${encodeURIComponent(target.provider_id)}`, { method: 'DELETE' }); editorOpen.value = false; await loadStatus() }
+async function addKeys() {
+  const values = newKeys.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
+  if (!editingId.value || !values.length || keySaving.value) return
+  keySaving.value = true
+  try {
+    const payload = await controlFetch(`/api/providers/${encodeURIComponent(editingId.value)}/keys`, jsonOptions('POST', { keys: values }))
+    keyEntries.value = payload.keys || []
+    newKeys.value = ''
+    await loadStatus()
+  } catch (error) { formError.value = error.message || '添加 API Key 失败' } finally { keySaving.value = false }
+}
+async function revealKey(key) {
+  if (!editingId.value) return
+  try {
+    const payload = await controlFetch(`/api/providers/${encodeURIComponent(editingId.value)}/keys/${encodeURIComponent(key.id)}/reveal`, { method: 'POST' })
+    revealedKeyId.value = key.id
+    revealedKeyValue.value = payload.value || ''
+  } catch (error) { formError.value = error.message || '无法查看 API Key' }
+}
+async function removeKey(key) {
+  if (!editingId.value || !window.confirm('移除这条 API Key？')) return
+  try {
+    const payload = await controlFetch(`/api/providers/${encodeURIComponent(editingId.value)}/keys/${encodeURIComponent(key.id)}`, { method: 'DELETE' })
+    keyEntries.value = payload.keys || []
+    if (revealedKeyId.value === key.id) { revealedKeyId.value = ''; revealedKeyValue.value = '' }
+    await loadStatus()
+  } catch (error) { formError.value = error.message || '移除 API Key 失败' }
+}
+async function setPrimaryKey(key) {
+  if (!editingId.value) return
+  try {
+    const payload = await controlFetch(`/api/providers/${encodeURIComponent(editingId.value)}/keys/${encodeURIComponent(key.id)}/primary`, { method: 'POST' })
+    keyEntries.value = payload.keys || []
+    await loadStatus()
+  } catch (error) { formError.value = error.message || '设置优先 Key 失败' }
+}
+async function moveKey(key, offset) {
+  if (!editingId.value || keySaving.value) return
+  const current = keyEntries.value.findIndex(item => item.id === key.id)
+  const target = current + offset
+  if (current < 0 || target < 0 || target >= keyEntries.value.length) return
+  const ordered = keyEntries.value.slice()
+  const [moved] = ordered.splice(current, 1)
+  ordered.splice(target, 0, moved)
+  keySaving.value = true
+  try {
+    const payload = await controlFetch(`/api/providers/${encodeURIComponent(editingId.value)}/keys/order`, jsonOptions('POST', { key_ids: ordered.map(item => item.id) }))
+    keyEntries.value = payload.keys || []
+    await loadStatus()
+  } catch (error) { formError.value = error.message || '调整 Key 顺序失败' } finally { keySaving.value = false }
+}
 async function copyLaunchCommand(provider) {
   try {
     const payload = await controlFetch(`/api/providers/${encodeURIComponent(provider.provider_id)}/launch-command`, { method: 'POST' })

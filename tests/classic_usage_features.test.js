@@ -43,7 +43,7 @@ function fixture({ enabled = true, active = false, hostExists = true } = {}) {
     ref: value => ({ value }),
     onMounted: callback => mounted.push(callback),
     onBeforeUnmount: callback => unmounted.push(callback),
-    Teleport: "Teleport", UsageTrendView: "UsageTrendView", ShareCardDialog: "ShareCardDialog", SourcesView: "SourcesView",
+    Teleport: "Teleport", UsageTrendView: "UsageTrendView", ShareCardDialog: "ShareCardDialog", SourcesView: "SourcesView", MaskingView: "MaskingView",
   });
   vm.runInContext(entry.slice(entry.indexOf("export function")).replaceAll("export function", "function").replace(/\nmountClassicFeatures\(\)\s*$/, ""), context);
   return { nodes, document, events, context, getRender: () => render() };
@@ -121,9 +121,24 @@ test("source management mounts in the classic peer menu and unmounts on exit", (
   assert.equal(f.getRender()[2], null);
 });
 
+test("masking mounts only in its peer menu and unmounts on exit", () => {
+  assert.ok(html.indexOf('data-view="requests"') < html.indexOf('data-view="masking"'));
+  assert.ok(html.indexOf('data-view="masking"') < html.indexOf('data-view="usage"'));
+  const f = fixture();
+  f.nodes["#classic-masking-view"] = { hidden: true };
+  f.context.mountClassicFeatures(f.document, f.events);
+  assert.equal(f.getRender()[3], null);
+  f.nodes["#classic-masking-view"].hidden = false;
+  f.events.fire("local-proxy:classic-view-change");
+  assert.equal(f.getRender()[3].children[0].type, "MaskingView");
+  f.nodes["#classic-masking-view"].hidden = true;
+  f.events.fire("local-proxy:classic-view-change");
+  assert.equal(f.getRender()[3], null);
+});
+
 test("request count follows the selected usage range without changing active request actions", () => {
   const start = source.indexOf('const requestCell = document.createElement("span");');
-  const end = source.indexOf("const providerHealth = null;", start);
+  const end = source.indexOf("const tokenCell =", start);
   const block = source.slice(start, end);
   function renderCell(count, active, enabled = true) {
     const context = vm.createContext({
@@ -139,13 +154,16 @@ test("request count follows the selected usage range without changing active req
     return context.cell.children;
   }
   const active = renderCell(1234, 2);
-  assert.equal(active[0].textContent, "1,234 次");
-  assert.match(active[0].title, /7d/);
-  assert.equal(active[1].textContent, "2 个请求");
-  assert.equal(renderCell(0, 0)[0].textContent, "0 次");
-  assert.equal(renderCell(12, 0, false).length, 1);
-  assert.match(block, /mouseenter[^\n]+openActiveSessionsPopover/);
-  assert.match(block, /openAllRequests\(\)/);
+  assert.equal(active.length, 2);
+  assert.equal(active[0].textContent, "请求次数");
+  assert.equal(active[1].textContent, "1,234");
+  assert.equal(active[1].children[0].textContent, " 次");
+  assert.match(active[1].title, /7d/);
+  assert.equal(renderCell(0, 0)[1].textContent, "0");
+  assert.equal(renderCell(12, 0, false)[1].textContent, "—");
+  const header = source.slice(source.indexOf("const running = provider.active_requests"), start);
+  assert.match(header, /mouseenter[^\n]+openActiveSessionsPopover/);
+  assert.match(header, /openAllRequests\(\)/);
   assert.match(source, /\[data-view="usage"\][^\n]+usage_history === false/);
 });
 
@@ -153,6 +171,7 @@ test("feature CSS is isolated and built as an explicit packaged entry", () => {
   const config = fs.readFileSync(path.join(root, "vite.config.js"), "utf8");
   const application = fs.readFileSync(path.join(root, "..", "local_proxy", "application.py"), "utf8");
   assert.match(config, /'classic-features': resolve\(__dirname, 'src\/classic-features\.js'\)/);
+  assert.match(css, /@import "\.\/masking\.css"/);
   assert.match(application, /dist\/static\/assets\/classic-features\.js/);
   assert.match(application, /dist\/static\/assets\/classic-features\.css/);
   assert.match(css, /\.classic-feature-surface \.usage-summary \{/);

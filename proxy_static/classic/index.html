@@ -18,7 +18,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=33">
+  <link rel="stylesheet" href="./static/styles.css?v=36">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -60,11 +60,12 @@
       <nav class="view-tabs" aria-label="控制台页面">
         <button class="view-tab active" type="button" data-view="providers" aria-selected="true">供应商</button>
         <button class="view-tab" type="button" data-view="requests" aria-selected="false">请求 <span id="request-tab-count" class="view-tab-count" hidden>0</span></button>
+        <button class="view-tab" type="button" data-view="masking" aria-selected="false">脱敏</button>
         <button class="view-tab" type="button" data-view="usage" aria-selected="false">用量趋势</button>
         <button class="view-tab" type="button" data-view="sources" aria-selected="false">调用来源</button>
         <button class="view-tab" type="button" data-view="settings" aria-selected="false">重试设置</button>
         <button class="view-tab" type="button" data-view="runtime" aria-selected="false">运行设置</button>
-        <button class="view-tab" type="button" data-view="monitor" aria-selected="false">监控管理</button>
+        <button class="view-tab" type="button" data-view="monitor" aria-selected="false" hidden>监控管理</button>
       </nav>
 
       <div id="providers-view" class="workspace view-panel provider-workspace">
@@ -160,6 +161,7 @@
       </div>
 
       <div id="sources-view" class="classic-feature-surface view-panel" hidden></div>
+      <div id="classic-masking-view" class="classic-feature-surface view-panel" hidden></div>
       <section id="classic-usage-view" class="classic-feature-surface view-panel" aria-label="用量趋势" hidden><p class="classic-feature-loading" role="status">正在加载用量趋势…若长时间未显示，请确认已执行前端构建后刷新页面。</p></section>
 
       <section id="requests-view" class="requests-view view-panel" aria-labelledby="requests-title" hidden>
@@ -336,6 +338,10 @@
               <label><input type="radio" name="runtime-console-ui" value="modern"><span>新版界面</span></label>
             </div>
           </div>
+          <label class="setting-row setting-toggle">
+            <span><strong>显示监控管理</strong><small>控制顶部菜单入口；关闭后监控数据和后台检测仍会保留</small></span>
+            <input id="runtime-show-monitor-management" type="checkbox" checked>
+          </label>
           <label id="runtime-launch-command-row" class="setting-row setting-toggle" hidden>
             <span><strong>供应商临时启动命令</strong><small>在供应商卡片中显示“复制临时启动命令”按钮</small></span>
             <input id="runtime-show-launch-command" type="checkbox" checked>
@@ -465,13 +471,20 @@
       <input id="provider-editor-id" type="hidden">
       <label class="provider-editor-field"><span>名称</span><input id="provider-editor-name" type="text" maxlength="240" required autocomplete="off"></label>
       <label class="provider-editor-field"><span>Base URL</span><input id="provider-editor-base-url" type="url" required spellcheck="false" autocomplete="off" placeholder="https://api.example.com/v1"></label>
-      <label class="provider-editor-field"><span>Wire API</span><select id="provider-editor-wire-api"><option value="responses">responses</option></select></label>
-      <label class="provider-editor-field"><span>请求传输方式</span><select id="provider-editor-transport"><option value="httpx">标准模式（httpx）</option><option value="curl_cffi">兼容模式（curl_cffi）</option></select></label>
-      <label class="provider-editor-field"><span>启动默认模型 <small>转发时不覆盖客户端模型</small></span><input id="provider-editor-model" type="text" maxlength="240" spellcheck="false" autocomplete="off" placeholder="例如 deepseek-v4-pro"></label>
-      <label class="provider-editor-field"><span>API Key</span><input id="provider-editor-api-key" type="password" autocomplete="new-password" placeholder="新增时填写，编辑时留空表示保留"></label>
-      <label class="provider-editor-check"><input id="provider-editor-clear-key" type="checkbox"><span>清除已保存的 API Key</span></label>
-      <label class="provider-editor-field"><span>HTTP Headers <small>JSON 对象</small></span><textarea id="provider-editor-headers" rows="3" spellcheck="false">{}</textarea></label>
-      <label class="provider-editor-field"><span>Query Params <small>JSON 对象</small></span><textarea id="provider-editor-query" rows="3" spellcheck="false">{}</textarea></label>
+      <section id="provider-editor-key-manager" class="provider-key-manager">
+        <div class="provider-key-heading"><strong>API Key <small id="provider-editor-key-count"></small></strong><button type="button" id="provider-editor-add-keys" class="secondary-button">＋ 添加</button></div>
+        <div id="provider-editor-key-list" class="provider-key-list"></div>
+        <label id="provider-key-entry" class="provider-editor-field" hidden><span>待添加的 Key</span><textarea id="provider-editor-new-keys" rows="2" spellcheck="false" autocomplete="off" placeholder="粘贴一条或多条 Key，每行一条"></textarea></label>
+        <small>保存后生效，多条 Key 按列表顺序参与重试。</small>
+      </section>
+      <details class="provider-editor-advanced">
+        <summary>高级设置</summary>
+        <label class="provider-editor-field"><span>Wire API</span><select id="provider-editor-wire-api"><option value="responses">responses</option></select></label>
+        <label class="provider-editor-field"><span>请求传输方式</span><select id="provider-editor-transport"><option value="httpx">标准模式（httpx）</option><option value="curl_cffi">兼容模式（curl_cffi）</option></select></label>
+        <label class="provider-editor-field"><span>启动默认模型 <small>转发时不覆盖客户端模型</small></span><input id="provider-editor-model" type="text" maxlength="240" spellcheck="false" autocomplete="off" placeholder="例如 deepseek-v4-pro"></label>
+        <label class="provider-editor-field"><span>HTTP Headers <small>JSON 对象</small></span><textarea id="provider-editor-headers" rows="3" spellcheck="false">{}</textarea></label>
+        <label class="provider-editor-field"><span>Query Params <small>JSON 对象</small></span><textarea id="provider-editor-query" rows="3" spellcheck="false">{}</textarea></label>
+      </details>
       <p id="provider-editor-error" class="provider-editor-error" role="alert" hidden></p>
       <div class="provider-editor-actions">
         <button id="provider-editor-delete" class="danger-button" type="button" hidden>删除供应商</button>
@@ -515,7 +528,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=39" defer></script>
+  <script src="./static/app.js?v=42" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

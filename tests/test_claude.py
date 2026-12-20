@@ -828,20 +828,23 @@ class ClaudeProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("本地中转", page.text)
         script_match = re.search(r'src="\./static/(assets/[^"]+\.js)"', page.text)
-        style_match = re.search(r'href="\./static/(assets/[^"]+\.css)"', page.text)
+        style_matches = re.findall(r'href="\./static/(assets/[^"]+\.css)"', page.text)
         self.assertIsNotNone(script_match)
-        self.assertIsNotNone(style_match)
+        self.assertTrue(style_matches)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
         ) as asset_client:
             script = await asset_client.get(f"/control/static/{script_match.group(1)}")
-            styles = await asset_client.get(f"/control/static/{style_match.group(1)}")
+            style_responses = []
+            for asset in style_matches:
+                style_responses.append(await asset_client.get(f"/control/static/{asset}"))
         self.assertEqual(script.status_code, 200)
-        self.assertEqual(styles.status_code, 200)
+        self.assertTrue(all(response.status_code == 200 for response in style_responses))
         self.assertIn("/api/ui-config", script.text)
         self.assertIn("/api/requests", script.text)
-        self.assertIn(".request-table-shell", styles.text)
-        self.assertIn(".app-window", styles.text)
+        styles_text = "\n".join(response.text for response in style_responses)
+        self.assertIn(".request-table-shell", styles_text)
+        self.assertIn(".app-window", styles_text)
         self.assertEqual(ui_config.json()["service_id"], "claude")
         self.assertEqual(ui_config.json()["proxy_url"], "http://127.0.0.1:17890")
         self.assertEqual(

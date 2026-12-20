@@ -1,5 +1,6 @@
 import { createApp, h, onBeforeUnmount, onMounted, ref, Teleport } from 'vue'
 import SourcesView from './components/SourcesView.vue'
+import MaskingView from './components/MaskingView.vue'
 import UsageTrendView from './components/UsageTrendView.vue'
 import ShareCardDialog from './components/ShareCardDialog.vue'
 import './classic-features.css'
@@ -23,6 +24,7 @@ export function mountClassicFeatures(root = document, events = window) {
     setup() {
       const active = ref(false)
       const sourcesActive = ref(false)
+      const maskingActive = ref(false)
       const shareOpen = ref(false)
       const selectedRequest = ref(null)
       function showRequest(event) { selectedRequest.value = event.detail }
@@ -36,6 +38,8 @@ export function mountClassicFeatures(root = document, events = window) {
         active.value = state.active
         const sourcesPanel = root.querySelector('#sources-view')
         sourcesActive.value = Boolean(sourcesPanel && !sourcesPanel.hidden)
+        const maskingPanel = root.querySelector('#classic-masking-view')
+        maskingActive.value = Boolean(maskingPanel && !maskingPanel.hidden)
         if (!state.enabled || !root.querySelector('#providers-view') || root.querySelector('#providers-view').hidden) closeShare()
       }
       function openShare() {
@@ -62,6 +66,7 @@ export function mountClassicFeatures(root = document, events = window) {
         active.value ? h(Teleport, { to: '#classic-usage-view' }, [h(UsageTrendView)]) : null,
         shareOpen.value ? h(ShareCardDialog, { onClose: closeShare }) : null,
         sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView)]) : null,
+        maskingActive.value ? h(Teleport, { to: '#classic-masking-view' }, [h(MaskingView)]) : null,
         selectedRequest.value ? h(RequestTimeline, {
           item: selectedRequest.value,
           onStopped: () => events.dispatchEvent(new CustomEvent('local-proxy:request-stopped')),

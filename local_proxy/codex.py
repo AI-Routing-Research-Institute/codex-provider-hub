@@ -19,7 +19,7 @@ from local_proxy.core import (
     ProxyProvider,
     _normalize_base_url,
 )
-from local_proxy.provider_catalog import ProviderCatalog
+from local_proxy.provider_catalog import ProviderCatalog, api_key_values
 
 
 def load_proxy_providers(db_path: Path = DEFAULT_DATABASE) -> tuple[ProxyProvider, ...]:
@@ -204,7 +204,10 @@ def _proxy_provider(
     env_key = provider_config.get("env_key", "OPENAI_API_KEY")
     if not isinstance(env_key, str) or not env_key.strip():
         raise ProviderConfigurationError("env_key 格式无效")
+    api_keys = api_key_values(record.auth)
     api_key = _nonempty_string(record.auth.get(env_key))
+    if api_key is None and api_keys:
+        api_key = api_keys[0]
     if api_key is None and env_key != "OPENAI_API_KEY":
         api_key = _nonempty_string(record.auth.get("OPENAI_API_KEY"))
 
@@ -236,6 +239,7 @@ def _proxy_provider(
         wire_api=wire_api,
         transport=transport,
         api_key=api_key,
+        api_keys=api_keys,
         configured_headers=resolved_headers,
         default_query=query,
         model=model,

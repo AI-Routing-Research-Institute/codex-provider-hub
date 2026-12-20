@@ -24,6 +24,7 @@ from local_proxy.control_ui import (
 from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
 from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
+from local_proxy.masking import MaskingService, safe_label
 from local_proxy.core import (
     CONTROL_ASSET_DIR,
     RECOVERY_HISTORY_API_LIMIT,
@@ -110,6 +111,7 @@ class ProxyProfile:
     service_name: str
     router: ProviderRouter
     upstream_client: Any
+    masking_service: MaskingService | None = None
     client_selector: Callable[[ProxyProvider], Any] | None = None
     additional_owned_clients: tuple[Any, ...] = ()
     protocol_adapter: Any | None = None
@@ -384,6 +386,8 @@ def create_unified_proxy_app(
             ),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
+            masking_service=profile.masking_service,
+            masking_service_id=profile.service_id,
             eligible_provider_ids=(
                 tuple(
                     provider.provider_id
@@ -634,6 +638,65 @@ def _register_control_routes(
 
     async def control_stop_request(key: str, request: Request):
         return stop_request_response(request, profile.router, key)
+
+    async def control_masking_settings():
+        if profile.masking_service is None:
+            return JSONResponse(status_code=503, content={"detail": "脱敏服务不可用"})
+        return JSONResponse(content=profile.masking_service.settings(), headers={"Cache-Control": "no-store"})
+
+    async def control_masking_update(request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if profile.masking_service is None:
+            return JSONResponse(status_code=503, content={"detail": "脱敏服务不可用"})
+        try:
+            payload = await request.json()
+            fields = {"enabled", "retain_originals"}
+            if not isinstance(payload, dict) or not payload or not payload.keys() <= fields or any(type(value) is not bool for value in payload.values()):
+                raise ValueError("脱敏开关必须为布尔值")
+            result = await asyncio.to_thread(profile.masking_service.configure, **payload)
+        except (ValueError, UnicodeDecodeError):
+            return JSONResponse(status_code=422, content={"detail": "脱敏开关必须为布尔值"})
+        except OSError:
+            return JSONResponse(status_code=503, content={"detail": "无法保存脱敏设置"})
+        return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
+    async def control_masking_original(record_id: str, token: str, request: Request):
+        headers = {"Cache-Control": "no-store"}
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"}, headers=headers)
+        service = profile.masking_service
+        value = service.original(profile.service_id, record_id, token) if service else None
+        if value is None:
+            return JSONResponse(status_code=404, content={"detail": "原值未保留或已过期"}, headers=headers)
+        return JSONResponse(content={"value": value}, headers=headers)
+
+    async def control_masking_report(request: Request):
+        if profile.masking_service is None:
+            return JSONResponse(status_code=503, content={"detail": "脱敏服务不可用"})
+        try:
+            before = request.query_params.get("before")
+            before = float(before) if before else None
+            if before is not None and (not 0 < before < 1e12):
+                raise ValueError("cursor")
+            result = await asyncio.to_thread(
+                profile.masking_service.report, profile.service_id,
+                window=request.query_params.get("window", "24h"),
+                state=request.query_params.get("state", "all"), before=before,
+            )
+        except (TypeError, ValueError):
+            return JSONResponse(status_code=422, content={"detail": "脱敏报告筛选条件无效"})
+        except (OSError, sqlite3.Error):
+            return JSONResponse(status_code=503, content={"detail": "无法读取脱敏报告，请检查本地磁盘"})
+        if profile.usage_store is not None:
+            try:
+                titles = await asyncio.to_thread(profile.usage_store.historical_report_titles, result["items"])
+            except (OSError, sqlite3.Error):
+                titles = {}
+            for item in result["items"]:
+                if item["id"] in titles:
+                    item["session_name"] = safe_label(titles[item["id"]])
+        return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
     async def control_request_attempts(key: str, before: int | None = None):
         return await request_attempts_response(profile.usage_store, profile.router, key, before)
@@ -959,6 +1022,98 @@ def _register_control_routes(
             content=await asyncio.to_thread(profile.provider_catalog.editable_fields, provider),
             headers={"Cache-Control": "no-store"},
         )
+
+    async def control_provider_keys(provider_id: str, request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if profile.provider_catalog is None:
+            return JSONResponse(status_code=404, content={"detail": "Provider catalog unavailable"})
+        try:
+            keys = await asyncio.to_thread(profile.provider_catalog.list_api_keys, provider_id)
+        except KeyError:
+            return JSONResponse(status_code=404, content={"detail": "Provider or key not found"})
+        return JSONResponse(content={"provider_id": provider_id, "keys": keys}, headers={"Cache-Control": "no-store"})
+
+    async def control_provider_keys_add(provider_id: str, request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if profile.provider_catalog is None:
+            return JSONResponse(status_code=503, content={"detail": "Provider catalog unavailable"})
+        try:
+            payload = await request.json()
+            raw_keys = payload.get("keys", payload.get("api_keys")) if isinstance(payload, dict) else None
+            if isinstance(raw_keys, str):
+                raw_keys = [raw_keys]
+            if not isinstance(raw_keys, list) or not raw_keys:
+                raise ValueError("keys must be a non-empty array")
+            keys = await asyncio.to_thread(profile.provider_catalog.add_api_keys, provider_id, raw_keys)
+            await reload_catalog_providers()
+        except KeyError:
+            return JSONResponse(status_code=404, content={"detail": "Provider not found"})
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            return JSONResponse(status_code=422, content={"detail": str(exc)})
+        except (OSError, sqlite3.Error, ProviderConfigurationError) as exc:
+            return JSONResponse(status_code=503, content={"detail": str(exc)})
+        return JSONResponse(content={"provider_id": provider_id, "keys": keys}, headers={"Cache-Control": "no-store"})
+
+    async def control_provider_key_reveal(provider_id: str, key_id: str, request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if profile.provider_catalog is None:
+            return JSONResponse(status_code=503, content={"detail": "Provider catalog unavailable"})
+        try:
+            value = await asyncio.to_thread(profile.provider_catalog.reveal_api_key, provider_id, key_id)
+        except KeyError:
+            return JSONResponse(status_code=404, content={"detail": "Provider or key not found"})
+        return JSONResponse(content={"provider_id": provider_id, "key_id": key_id, "value": value}, headers={"Cache-Control": "no-store"})
+
+    async def control_provider_key_delete(provider_id: str, key_id: str, request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if profile.provider_catalog is None:
+            return JSONResponse(status_code=503, content={"detail": "Provider catalog unavailable"})
+        try:
+            keys = await asyncio.to_thread(profile.provider_catalog.remove_api_key, provider_id, key_id)
+            await reload_catalog_providers()
+        except KeyError:
+            return JSONResponse(status_code=404, content={"detail": "Provider or key not found"})
+        except (OSError, sqlite3.Error, ProviderConfigurationError) as exc:
+            return JSONResponse(status_code=503, content={"detail": str(exc)})
+        return JSONResponse(content={"provider_id": provider_id, "keys": keys}, headers={"Cache-Control": "no-store"})
+
+    async def control_provider_keys_order(provider_id: str, request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if profile.provider_catalog is None:
+            return JSONResponse(status_code=503, content={"detail": "Provider catalog unavailable"})
+        try:
+            payload = await request.json()
+            key_ids = payload.get("key_ids") if isinstance(payload, dict) else None
+            if not isinstance(key_ids, list) or any(not isinstance(item, str) for item in key_ids):
+                raise ValueError("key_ids must be an array of strings")
+            keys = await asyncio.to_thread(profile.provider_catalog.reorder_api_keys, provider_id, key_ids)
+            await reload_catalog_providers()
+        except KeyError:
+            return JSONResponse(status_code=404, content={"detail": "Provider not found"})
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            return JSONResponse(status_code=422, content={"detail": str(exc)})
+        except (OSError, sqlite3.Error, ProviderConfigurationError) as exc:
+            return JSONResponse(status_code=503, content={"detail": str(exc)})
+        return JSONResponse(content={"provider_id": provider_id, "keys": keys}, headers={"Cache-Control": "no-store"})
+
+    async def control_provider_key_primary(provider_id: str, key_id: str, request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if profile.provider_catalog is None:
+            return JSONResponse(status_code=503, content={"detail": "Provider catalog unavailable"})
+        try:
+            keys = await asyncio.to_thread(profile.provider_catalog.set_primary_api_key, provider_id, key_id)
+            await reload_catalog_providers()
+        except KeyError:
+            return JSONResponse(status_code=404, content={"detail": "Provider or key not found"})
+        except (OSError, sqlite3.Error, ProviderConfigurationError) as exc:
+            return JSONResponse(status_code=503, content={"detail": str(exc)})
+        return JSONResponse(content={"provider_id": provider_id, "keys": keys}, headers={"Cache-Control": "no-store"})
 
     async def control_provider_model_mappings(provider_id: str):
         if profile.provider_catalog is None:
@@ -1394,6 +1549,10 @@ def _register_control_routes(
         include_in_schema=False,
     )
     app.add_api_route(f"{prefix}/api/retry-policy", control_retry_policy, methods=["POST"], include_in_schema=False)
+    app.add_api_route(f"{prefix}/api/masking/settings", control_masking_settings, methods=["GET"], include_in_schema=False)
+    app.add_api_route(f"{prefix}/api/masking/settings", control_masking_update, methods=["PUT"], include_in_schema=False)
+    app.add_api_route(f"{prefix}/api/masking/original/{{record_id}}/{{token}}", control_masking_original, methods=["POST"], include_in_schema=False)
+    app.add_api_route(f"{prefix}/api/masking/report", control_masking_report, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/runtime-settings", control_runtime_settings, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/runtime-settings", control_update_runtime_settings, methods=["POST"], include_in_schema=False)
     app.add_api_route(
@@ -1430,6 +1589,42 @@ def _register_control_routes(
         f"{prefix}/api/providers/{{provider_id}}",
         control_provider_detail,
         methods=["GET"],
+        include_in_schema=False,
+    )
+    app.add_api_route(
+        f"{prefix}/api/providers/{{provider_id}}/keys",
+        control_provider_keys,
+        methods=["GET"],
+        include_in_schema=False,
+    )
+    app.add_api_route(
+        f"{prefix}/api/providers/{{provider_id}}/keys",
+        control_provider_keys_add,
+        methods=["POST"],
+        include_in_schema=False,
+    )
+    app.add_api_route(
+        f"{prefix}/api/providers/{{provider_id}}/keys/order",
+        control_provider_keys_order,
+        methods=["POST"],
+        include_in_schema=False,
+    )
+    app.add_api_route(
+        f"{prefix}/api/providers/{{provider_id}}/keys/{{key_id}}/reveal",
+        control_provider_key_reveal,
+        methods=["POST"],
+        include_in_schema=False,
+    )
+    app.add_api_route(
+        f"{prefix}/api/providers/{{provider_id}}/keys/{{key_id}}/primary",
+        control_provider_key_primary,
+        methods=["POST"],
+        include_in_schema=False,
+    )
+    app.add_api_route(
+        f"{prefix}/api/providers/{{provider_id}}/keys/{{key_id}}",
+        control_provider_key_delete,
+        methods=["DELETE"],
         include_in_schema=False,
     )
     app.add_api_route(
