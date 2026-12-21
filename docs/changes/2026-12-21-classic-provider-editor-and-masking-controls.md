@@ -57,7 +57,7 @@ status = "verified"
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/124
 
 ## 版本选择理由
 
