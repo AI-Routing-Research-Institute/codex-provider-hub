@@ -1,6 +1,6 @@
 +++
 id = "2026-12-21-masking-filter-detail-preview"
-type = "bugfix"
+type = "fix"
 release_bump = "patch"
 status = "verified"
 +++

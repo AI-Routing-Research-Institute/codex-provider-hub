@@ -1,6 +1,6 @@
 +++
 id = "2026-12-21-classic-provider-card-row-layout"
-type = "bugfix"
+type = "fix"
 release_bump = "patch"
 status = "verified"
 +++
