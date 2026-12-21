@@ -125,7 +125,6 @@
             <div class="usage-estimate-wrap"><span id="usage-range-label" class="time-range-label" hidden></span><span id="usage-estimated-note" hidden>含估算请求</span><button id="usage-share-button" class="secondary-button usage-share-button" type="button" title="生成今日 00:00 至现在的 Token 战报，不跟随当前统计范围" aria-haspopup="dialog" disabled>今日战报</button></div>
           </div>
           <div class="provider-list-shell">
-            <div class="manage-hint" id="manage-hint" hidden>拖动左侧手柄调整顺序；备用节点按此顺序尝试。隐藏的供应商仅在管理模式显示。</div>
             <div class="provider-grid-heading"><strong id="provider-meta-header">供应商目录</strong><span id="provider-grid-hint">点击卡片或名称切换当前供应商</span></div>
             <div id="provider-list" class="provider-list provider-cards" aria-live="polite"></div>
             <div id="empty-state" class="empty-state" hidden>没有匹配的供应商</div>
@@ -250,19 +249,18 @@
             </select>
           </label>
           <label class="setting-row">
-            <span><strong>熔断阈值</strong><small>连续失败多少个请求后暂停接收</small></span>
+            <span><strong>节点失败阈值</strong><small>连续失败多少次后暂时跳过该节点</small></span>
             <select id="circuit-threshold">
-              <option value="1">1 个</option><option value="2">2 个</option>
-              <option value="3">3 个</option><option value="5">5 个</option>
-              <option value="10">10 个</option>
+              <option value="1">1 次</option><option value="2">2 次</option>
+              <option value="3">3 次</option><option value="5">5 次</option>
+              <option value="10">10 次</option>
             </select>
           </label>
           <label class="setting-row">
-            <span><strong>熔断时间</strong><small>暂停后自动恢复</small></span>
+            <span><strong>基础冷却时间</strong><small>达到失败阈值后按所选时间冷却；连续再次触发会逐步延长，最长 30 分钟</small></span>
             <select id="circuit-cooldown">
-              <option value="10">10 秒</option><option value="30">30 秒</option>
-              <option value="60">60 秒</option><option value="120">120 秒</option>
-              <option value="300">5 分钟</option>
+              <option value="300">5 分钟</option><option value="900">15 分钟</option>
+              <option value="1800">30 分钟</option>
             </select>
           </label>
           <div class="settings-actions">
@@ -469,23 +467,31 @@
         <button id="provider-editor-close" class="usage-history-close" type="button" title="关闭供应商编辑" aria-label="关闭供应商编辑">×</button>
       </div>
       <input id="provider-editor-id" type="hidden">
-      <label class="provider-editor-field"><span>名称</span><input id="provider-editor-name" type="text" maxlength="240" required autocomplete="off"></label>
-      <label class="provider-editor-field"><span>Base URL</span><input id="provider-editor-base-url" type="url" required spellcheck="false" autocomplete="off" placeholder="https://api.example.com/v1"></label>
-      <section id="provider-editor-key-manager" class="provider-key-manager">
-        <div class="provider-key-heading"><strong>API Key <small id="provider-editor-key-count"></small></strong><button type="button" id="provider-editor-add-keys" class="secondary-button">＋ 添加</button></div>
-        <div id="provider-editor-key-list" class="provider-key-list"></div>
-        <label id="provider-key-entry" class="provider-editor-field" hidden><span>待添加的 Key</span><textarea id="provider-editor-new-keys" rows="2" spellcheck="false" autocomplete="off" placeholder="粘贴一条或多条 Key，每行一条"></textarea></label>
-        <small>保存后生效，多条 Key 按列表顺序参与重试。</small>
-      </section>
-      <details class="provider-editor-advanced">
-        <summary>高级设置</summary>
-        <label class="provider-editor-field"><span>Wire API</span><select id="provider-editor-wire-api"><option value="responses">responses</option></select></label>
-        <label class="provider-editor-field"><span>请求传输方式</span><select id="provider-editor-transport"><option value="httpx">标准模式（httpx）</option><option value="curl_cffi">兼容模式（curl_cffi）</option></select></label>
-        <label class="provider-editor-field"><span>启动默认模型 <small>转发时不覆盖客户端模型</small></span><input id="provider-editor-model" type="text" maxlength="240" spellcheck="false" autocomplete="off" placeholder="例如 deepseek-v4-pro"></label>
-        <label class="provider-editor-field"><span>HTTP Headers <small>JSON 对象</small></span><textarea id="provider-editor-headers" rows="3" spellcheck="false">{}</textarea></label>
-        <label class="provider-editor-field"><span>Query Params <small>JSON 对象</small></span><textarea id="provider-editor-query" rows="3" spellcheck="false">{}</textarea></label>
-      </details>
-      <p id="provider-editor-error" class="provider-editor-error" role="alert" hidden></p>
+      <div class="provider-editor-content">
+        <label class="provider-editor-field"><span>名称</span><input id="provider-editor-name" type="text" maxlength="240" required autocomplete="off"></label>
+        <label class="provider-editor-field"><span>Base URL</span><input id="provider-editor-base-url" type="url" required spellcheck="false" autocomplete="off" placeholder="https://api.example.com/v1"></label>
+        <section id="provider-editor-key-manager" class="provider-key-manager">
+          <div class="provider-key-heading">
+            <strong>API Key <small id="provider-editor-key-count"></small></strong>
+            <div class="provider-key-utilities">
+              <button type="button" id="provider-editor-add-keys" class="secondary-button">＋ 添加</button>
+              <details class="provider-key-more"><summary aria-label="更多 API Key 操作" title="更多 API Key 操作">⋯</summary><button type="button" id="provider-editor-clear-keys" class="provider-key-clear">清空所有 Key</button></details>
+            </div>
+          </div>
+          <div id="provider-editor-key-list" class="provider-key-list"></div>
+          <label id="provider-key-entry" class="provider-editor-field" hidden><span>待添加的 Key</span><textarea id="provider-editor-new-keys" rows="2" spellcheck="false" autocomplete="off" placeholder="粘贴一条或多条 Key，每行一条"></textarea></label>
+          <small>保存后生效，多条 Key 按列表顺序参与重试。</small>
+        </section>
+        <details class="provider-editor-advanced">
+          <summary>高级设置</summary>
+          <label class="provider-editor-field"><span>Wire API</span><select id="provider-editor-wire-api"><option value="responses">responses</option></select></label>
+          <label class="provider-editor-field"><span>请求传输方式</span><select id="provider-editor-transport"><option value="httpx">标准模式（httpx）</option><option value="curl_cffi">兼容模式（curl_cffi）</option></select></label>
+          <label class="provider-editor-field"><span>启动默认模型 <small>转发时不覆盖客户端模型</small></span><input id="provider-editor-model" type="text" maxlength="240" spellcheck="false" autocomplete="off" placeholder="例如 deepseek-v4-pro"></label>
+          <label class="provider-editor-field"><span>HTTP Headers <small>JSON 对象</small></span><textarea id="provider-editor-headers" rows="3" spellcheck="false">{}</textarea></label>
+          <label class="provider-editor-field"><span>Query Params <small>JSON 对象</small></span><textarea id="provider-editor-query" rows="3" spellcheck="false">{}</textarea></label>
+        </details>
+        <p id="provider-editor-error" class="provider-editor-error" role="alert" hidden></p>
+      </div>
       <div class="provider-editor-actions">
         <button id="provider-editor-delete" class="danger-button" type="button" hidden>删除供应商</button>
         <div class="provider-editor-primary-actions"><button id="provider-editor-cancel" class="secondary-button" type="button">取消</button><button id="provider-editor-save" class="primary-button" type="submit">保存</button></div>

@@ -6,7 +6,7 @@
     <button v-if="available" class="mr-link mp-text-button" type="button" :title="action" :aria-label="action + '（' + group.label + '）'" :aria-pressed="value !== null" :disabled="busy" @click="toggle">
       <UiIcon :name="value === null ? 'eye' : 'eyeOff'" :size="15" />
     </button>
-    <small v-else>{{ expired ? '原值已过期' : '原值未保留' }}</small>
+    <small v-else>{{ unavailableReason }}</small>
     <small v-if="error" role="status">{{ error }}</small>
   </div>
 </template>
@@ -22,6 +22,11 @@ const busy = ref(false)
 const error = ref('')
 const expired = ref(false)
 const available = computed(() => props.record.originals_available && !expired.value)
+const unavailableReason = computed(() => {
+  if (expired.value) return '原值已过期'
+  if (props.record.preview_until) return '原值缓存已清除'
+  return '记录时未建立缓存'
+})
 const action = computed(() => value.value === null ? '查看原值' : '隐藏原值')
 let sequence = 0
 let timer

@@ -383,7 +383,7 @@ async function toggleFailover() {
     strategy: current.strategy || 'exponential',
     max_delay_seconds: Number(current.max_delay_seconds ?? 30),
     circuit_failure_threshold: Number(current.circuit_failure_threshold ?? 3),
-    circuit_cooldown_seconds: Number(current.circuit_cooldown_seconds ?? 30)
+    circuit_cooldown_seconds: Number(current.circuit_cooldown_seconds ?? 300)
   }
   const params = usageWindow.value === 'custom' && customRange.value
     ? `start_at=${customRange.value.startAt}&end_at=${customRange.value.endAt}`

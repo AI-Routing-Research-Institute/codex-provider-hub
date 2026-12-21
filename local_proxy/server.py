@@ -682,7 +682,8 @@ def _register_control_routes(
             result = await asyncio.to_thread(
                 profile.masking_service.report, profile.service_id,
                 window=request.query_params.get("window", "24h"),
-                state=request.query_params.get("state", "all"), before=before,
+                state=request.query_params.get("state", "all"),
+                kind=request.query_params.get("kind", "all"), before=before,
             )
         except (TypeError, ValueError):
             return JSONResponse(status_code=422, content={"detail": "脱敏报告筛选条件无效"})

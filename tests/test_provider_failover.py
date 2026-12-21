@@ -130,16 +130,90 @@ class FailoverRouterTests(unittest.TestCase):
         snapshot, _ = advance(routes, snapshot)
         self.assertEqual(snapshot.provider.provider_id, "c")
 
-    def test_all_open_circuits_reject_before_sending(self):
+    def test_cooled_current_node_is_skipped_before_per_node_attempt_limit(self):
         routes = router(backups=("a",))
         policy = RetryPolicy(circuit_failure_threshold=1)
-        for name in ("d", "a"):
-            routes.select(name)
-            snapshot = routes.begin_request()
-            routes.record_outcome(snapshot, transient_failure=True, policy=policy)
-            routes.finish_request(snapshot, status_code=502)
-        with self.assertRaises(ProviderCircuitOpenError):
-            routes.begin_request(failover_enabled=True)
+        snapshot = routes.begin_request(failover_enabled=True)
+        routes.record_retry_failure(snapshot, policy=policy)
+        snapshot, changed = routes.route_retry_to_backup(
+            snapshot,
+            attempts_on_provider=1,
+            max_attempts_per_provider=5,
+        )
+        self.assertTrue(changed)
+        self.assertEqual(snapshot.provider.provider_id, "a")
+
+    def test_available_current_node_retries_when_all_backups_are_cooling(self):
+        routes = router(backups=("a",))
+        policy = RetryPolicy(circuit_failure_threshold=1)
+        routes.select("a")
+        backup = routes.begin_request()
+        routes.record_outcome(backup, transient_failure=True, policy=policy)
+        routes.finish_request(backup, status_code=503)
+
+        routes.select("d")
+        snapshot = routes.begin_request(failover_enabled=True)
+        snapshot, changed = routes.route_retry_to_backup(
+            snapshot,
+            attempts_on_provider=2,
+            max_attempts_per_provider=2,
+        )
+        self.assertFalse(changed)
+        self.assertEqual(snapshot.provider.provider_id, "d")
+        self.assertEqual(snapshot.cooldown_wait_seconds, 0)
+
+    def test_all_open_circuits_wait_instead_of_ending_retry_cycle(self):
+        routes = router(backups=("a",))
+        policy = RetryPolicy(circuit_failure_threshold=1, circuit_cooldown_seconds=300)
+        now = [1000.0]
+        with patch("local_proxy.core.time.monotonic", side_effect=lambda: now[0]):
+            for name in ("d", "a"):
+                routes.select(name)
+                snapshot = routes.begin_request()
+                routes.record_outcome(snapshot, transient_failure=True, policy=policy)
+                routes.finish_request(snapshot, status_code=502)
+            snapshot = routes.begin_request(failover_enabled=True)
+            self.assertGreater(snapshot.cooldown_wait_seconds, 0)
+            now[0] += snapshot.cooldown_wait_seconds + 1
+            resumed, changed = routes.route_retry_to_backup(
+                snapshot,
+                attempts_on_provider=2,
+                max_attempts_per_provider=2,
+                allow_current_after_cooldown=True,
+            )
+            self.assertFalse(changed)
+            self.assertEqual(resumed.provider.provider_id, "a")
+
+    def test_retry_failures_progress_cooldown_until_provider_succeeds(self):
+        routes = router(backups=("a",))
+        now = [1000.0]
+        policy = RetryPolicy(circuit_failure_threshold=1, circuit_cooldown_seconds=300)
+        with patch("local_proxy.core.time.monotonic", side_effect=lambda: now[0]):
+            first = routes.begin_request(failover_enabled=True)
+            routes.record_retry_failure(first, policy=policy)
+            routes.finish_request(first, status_code=502)
+            self.assertEqual(routes.status().circuit_open_by_provider["d"], 300)
+
+            now[0] += 301
+            second = routes.begin_request(failover_enabled=True)
+            self.assertEqual(second.provider.provider_id, "d")
+            routes.record_retry_failure(second, policy=policy)
+            routes.finish_request(second, status_code=502)
+            self.assertEqual(routes.status().circuit_open_by_provider["d"], 900)
+
+            now[0] += 901
+            third = routes.begin_request(failover_enabled=True)
+            self.assertEqual(third.provider.provider_id, "d")
+            routes.record_retry_failure(third, policy=policy)
+            routes.finish_request(third, status_code=502)
+            self.assertEqual(routes.status().circuit_open_by_provider["d"], 1800)
+
+            now[0] += 1801
+            recovered = routes.begin_request(failover_enabled=True)
+            routes.record_outcome(recovered, transient_failure=False, policy=policy)
+            routes.finish_request(recovered, status_code=200)
+            self.assertNotIn("d", routes.status().circuit_open_by_provider)
+            self.assertNotIn("d:0", routes._circuit_cooldown_levels)
 
     def test_protocol_eligibility_filters_start_and_backups(self):
         routes = router()
@@ -183,8 +257,11 @@ class FailoverRouterTests(unittest.TestCase):
 class FailoverSettingsTests(unittest.TestCase):
     def test_defaults_roundtrip_and_validation(self):
         self.assertFalse(retry_policy_from_mapping({}).failover_enabled)
-        policy = RetryPolicy(failover_enabled=True, failover_attempts_per_provider=3)
+        policy = RetryPolicy(failover_enabled=True, failover_attempts_per_provider=3, circuit_cooldown_seconds=300)
         self.assertEqual(retry_policy_from_mapping(policy.as_public_dict()), policy)
+        self.assertEqual(retry_policy_from_mapping({"circuit_cooldown_seconds": 10}).circuit_cooldown_seconds, 300)
+        self.assertEqual(retry_policy_from_mapping({"circuit_cooldown_seconds": 3600}).circuit_cooldown_seconds, 1800)
+        self.assertEqual(retry_policy_from_mapping({"circuit_failure_threshold": 10}).circuit_failure_threshold, 10)
         for value in (0, 21, True, "2", None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 retry_policy_from_mapping({"failover_attempts_per_provider": value})
@@ -280,6 +357,7 @@ class FailoverForwardTests(unittest.IsolatedAsyncioTestCase):
             failover_attempts_per_provider=2,
             max_attempts=5,
             delay_seconds=0,
+            circuit_failure_threshold=10,
         )
         client = await self.client(routes, upstream, policy)
         first = await client.post("/v1/responses", json={"model": "test"})
@@ -456,6 +534,32 @@ class FailoverForwardTests(unittest.IsolatedAsyncioTestCase):
         response = await client.post("/v1/responses", json={})
         self.assertEqual(response.content, b"done")
         self.assertEqual(calls, [("primary", "d.example.test"), ("backup", "a.example.test")])
+
+    async def test_retryable_failure_cools_node_and_next_request_uses_backup(self):
+        routes = router(backups=("a",))
+        calls = []
+
+        async def upstream(request):
+            node = request.url.host.split(".")[0]
+            calls.append(node)
+            return httpx.Response(503) if node == "d" else httpx.Response(200, content=b"ok")
+
+        policy = RetryPolicy(
+            enabled=True,
+            failover_enabled=True,
+            failover_attempts_per_provider=1,
+            max_attempts=4,
+            delay_seconds=0.1,
+            circuit_failure_threshold=1,
+            circuit_cooldown_seconds=300,
+        )
+        client = await self.client(routes, upstream, policy)
+        first = await client.post("/v1/responses", json={"model": "test"})
+        self.assertEqual(first.content, b"ok")
+        self.assertIn("d", routes.status().circuit_open_by_provider)
+        second = await client.post("/v1/responses", json={"model": "test"})
+        self.assertEqual(second.content, b"ok")
+        self.assertEqual(calls, ["d", "a", "a"])
 
     async def test_connection_failure_switches(self):
         calls = []

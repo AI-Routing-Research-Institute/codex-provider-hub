@@ -120,6 +120,8 @@ CODEX_TURN_METADATA_HEADER = "x-codex-turn-metadata"
 MAX_CODEX_TURN_METADATA_CHARS = 32 * 1024
 RESPONSE_HEADERS_TO_DROP = HOP_BY_HOP_HEADERS | {"content-length"}
 RETRYABLE_STATUS_CODES = {402, 403, 500, 502, 503, 504}
+DEFAULT_CIRCUIT_COOLDOWN_SECONDS = 300.0
+MAX_CIRCUIT_COOLDOWN_SECONDS = 1800.0
 SENSITIVE_ASSIGNMENT_RE = re.compile(
     r"(?i)\b(authorization|api[-_ ]?key|access[-_ ]?token|token|secret)\b"
     r"[\"']?(\s*[:=]\s*)[\"']?(?:bearer\s+)?[^\s,;\"'}]+[\"']?"
@@ -3284,6 +3286,7 @@ class RouteSnapshot:
     failover_cursor: int = -1
     failover_enabled: bool = False
     credential_index: int = 0
+    cooldown_wait_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -3505,7 +3508,7 @@ class RetryPolicy:
     strategy: str = "exponential"
     max_delay_seconds: float = 30.0
     circuit_failure_threshold: int = 3
-    circuit_cooldown_seconds: float = 30.0
+    circuit_cooldown_seconds: float = DEFAULT_CIRCUIT_COOLDOWN_SECONDS
     failover_enabled: bool = False
     failover_attempts_per_provider: int = 2
 
@@ -3623,7 +3626,9 @@ def retry_policy_from_mapping(payload: Any) -> RetryPolicy:
     strategy = payload.get("strategy", "exponential")
     max_delay_seconds = payload.get("max_delay_seconds", 30.0)
     failure_threshold = payload.get("circuit_failure_threshold", 3)
-    cooldown_seconds = payload.get("circuit_cooldown_seconds", 30.0)
+    cooldown_seconds = payload.get(
+        "circuit_cooldown_seconds", DEFAULT_CIRCUIT_COOLDOWN_SECONDS
+    )
     failover_enabled = payload.get("failover_enabled", False)
     failover_attempts_per_provider = payload.get("failover_attempts_per_provider", 2)
     if not isinstance(enabled, bool):
@@ -3652,7 +3657,14 @@ def retry_policy_from_mapping(payload: Any) -> RetryPolicy:
         or not 1 <= failure_threshold <= 100
     ):
         raise ValueError("circuit_failure_threshold is out of range")
-    cooldown = _bounded_number(cooldown_seconds, minimum=1.0, maximum=3600.0)
+    # Normalize legacy short cooldown values to the new five-minute baseline.
+    cooldown = min(
+        MAX_CIRCUIT_COOLDOWN_SECONDS,
+        max(
+            DEFAULT_CIRCUIT_COOLDOWN_SECONDS,
+            _bounded_number(cooldown_seconds, minimum=1.0, maximum=3600.0),
+        ),
+    )
     return RetryPolicy(
         enabled=enabled,
         max_attempts=max_attempts,
@@ -3703,6 +3715,7 @@ class ProviderRouter:
             maxlen=RETRY_ERROR_HISTORY_LIMIT
         )
         self._consecutive_failures: dict[str, int] = {}
+        self._circuit_cooldown_levels: dict[str, int] = {}
         self._circuit_open_until: dict[str, float] = {}
         self._backup_provider_ids = tuple(
             dict.fromkeys(
@@ -3875,8 +3888,8 @@ class ProviderRouter:
             )
             now = time.monotonic()
             if failover_provider_ids:
-                open_delays: list[float] = []
-                available: list[tuple[int, ProxyProvider]] = []
+                open_delays: list[tuple[float, int, ProxyProvider, int]] = []
+                available: list[tuple[int, ProxyProvider, int]] = []
                 initial_candidates = ((failover_cursor, provider.provider_id),) + tuple(
                     (index, provider_id)
                     for index, provider_id in enumerate(failover_provider_ids)
@@ -3886,26 +3899,49 @@ class ProviderRouter:
                     candidate = self._providers.get(provider_id)
                     if candidate is None or not candidate.has_credentials:
                         continue
+                    for credential_index in range(max(1, len(candidate.credentials))):
+                        open_until = self._circuit_open_until.get(
+                            self._credential_state_key(provider_id, credential_index),
+                            0.0,
+                        )
+                        if open_until > now:
+                            open_delays.append((open_until - now, index, candidate, credential_index))
+                            continue
+                        available.append((index, candidate, credential_index))
+                        break
+                if not available:
+                    if open_delays:
+                        cooldown_wait, failover_cursor, provider, credential_index = min(
+                            open_delays, key=lambda item: item[0]
+                        )
+                    else:
+                        raise ProviderConfigurationError("备用供应商中没有可用的认证配置")
+                else:
+                    failover_cursor, provider, credential_index = available[0]
+                    cooldown_wait = 0.0
+            else:
+                open_delays = []
+                credential_index = 0
+                cooldown_wait = 0.0
+                for candidate_index in range(max(1, len(provider.credentials))):
                     open_until = self._circuit_open_until.get(
-                        self._credential_state_key(provider_id, 0),
+                        self._credential_state_key(provider.provider_id, candidate_index),
                         0.0,
                     )
                     if open_until > now:
                         open_delays.append(open_until - now)
                         continue
-                    available.append((index, candidate))
-                if not available:
-                    if open_delays:
-                        raise ProviderCircuitOpenError(min(open_delays))
-                    raise ProviderConfigurationError("备用供应商中没有可用的认证配置")
-                failover_cursor, provider = available[0]
-            else:
-                open_until = self._circuit_open_until.get(
-                    self._credential_state_key(provider.provider_id, 0),
-                    0.0,
-                )
-                if open_until > now:
-                    raise ProviderCircuitOpenError(open_until - now)
+                    credential_index = candidate_index
+                    break
+                else:
+                    credential_index = min(
+                        range(max(1, len(provider.credentials))),
+                        key=lambda index: self._circuit_open_until.get(
+                            self._credential_state_key(provider.provider_id, index), now
+                        ),
+                    )
+                    cooldown_wait = min(open_delays) if open_delays else 0.0
+            provider = provider.with_credential(credential_index) if provider.credentials else provider
             self._active[provider.provider_id] = self._active.get(provider.provider_id, 0) + 1
             self._total_requests += 1
             self._request_sequence += 1
@@ -3918,7 +3954,8 @@ class ProviderRouter:
                 failover_provider_ids=failover_provider_ids,
                 failover_cursor=failover_cursor,
                 failover_enabled=failover_enabled,
-                credential_index=0,
+                credential_index=credential_index,
+                cooldown_wait_seconds=cooldown_wait,
             )
             if lifecycle is not None:
                 lifecycle.snapshot = snapshot
@@ -4092,49 +4129,44 @@ class ProviderRouter:
             )
             if provider is None:
                 return snapshot, False
-
-            if provider.provider_id == snapshot.provider.provider_id:
-                next_index = snapshot.credential_index + 1
-                if next_index < len(provider.credentials):
-                    credential_key = self._credential_state_key(provider.provider_id, next_index)
-                    if self._circuit_open_until.get(credential_key, 0.0) <= time.monotonic():
-                        return (
-                            replace(
-                                snapshot,
-                                provider=provider.with_credential(next_index),
-                                credential_index=next_index,
-                                session_provider_id=override_id,
-                            ),
-                            True,
-                        )
-                return (
-                    replace(
-                        snapshot,
-                        provider=(
-                            provider.with_credential(
-                                snapshot.credential_index
-                                if snapshot.credential_index < len(provider.credentials)
-                                else 0
-                            )
-                            if provider.credentials
-                            else provider
-                        ),
-                        session_provider_id=override_id,
-                    ),
-                    False,
-                )
-
-            routed = self._move_request_provider(
-                snapshot,
-                provider.with_credential(0) if provider.credentials else provider,
-                session_provider_id=override_id,
+            now = time.monotonic()
+            credential_count = max(1, len(provider.credentials))
+            start_index = (
+                (snapshot.credential_index + 1) % credential_count
+                if provider.provider_id == snapshot.provider.provider_id
+                else 0
             )
+            open_delays = []
+            for offset in range(credential_count):
+                credential_index = (start_index + offset) % credential_count
+                open_until = self._circuit_open_until.get(
+                    self._credential_state_key(provider.provider_id, credential_index), 0.0
+                )
+                if open_until > now:
+                    open_delays.append(open_until - now)
+                    continue
+                selected = provider.with_credential(credential_index) if provider.credentials else provider
+                if provider.provider_id == snapshot.provider.provider_id:
+                    changed = credential_index != snapshot.credential_index
+                    return replace(
+                        snapshot,
+                        provider=selected,
+                        credential_index=credential_index,
+                        session_provider_id=override_id,
+                        cooldown_wait_seconds=0.0,
+                    ), changed
+                routed = self._move_request_provider(snapshot, selected, session_provider_id=override_id)
+                return replace(
+                    routed,
+                    provider=selected,
+                    credential_index=credential_index,
+                    session_provider_id=override_id,
+                    cooldown_wait_seconds=0.0,
+                ), True
             return replace(
-                routed,
-                credential_index=0,
-                provider=provider.with_credential(0) if provider.credentials else provider,
-                session_provider_id=override_id,
-            ), True
+                snapshot,
+                cooldown_wait_seconds=min(open_delays) if open_delays else 0.0,
+            ), False
 
     def route_retry_to_backup(
         self,
@@ -4142,48 +4174,75 @@ class ProviderRouter:
         *,
         attempts_on_provider: int,
         max_attempts_per_provider: int,
+        allow_current_after_cooldown: bool = False,
     ) -> tuple[RouteSnapshot, bool]:
-        if attempts_on_provider < max_attempts_per_provider:
-            return snapshot, False
         with self._lock:
-            next_index = snapshot.credential_index + 1
-            if next_index < len(snapshot.provider.credentials):
-                credential_key = self._credential_state_key(
-                    snapshot.provider.provider_id,
-                    next_index,
-                )
-                if self._circuit_open_until.get(credential_key, 0.0) <= time.monotonic():
-                    return (
-                        replace(
-                            snapshot,
-                            provider=snapshot.provider.with_credential(next_index),
-                            credential_index=next_index,
-                        ),
-                        True,
-                    )
-            if not snapshot.failover_enabled or not snapshot.failover_provider_ids:
-                return snapshot, False
-            count = len(snapshot.failover_provider_ids)
             now = time.monotonic()
+            open_delays = []
+            current_open_until = self._circuit_open_until.get(
+                self._credential_state_key(
+                    snapshot.provider.provider_id, snapshot.credential_index,
+                ),
+                0.0,
+            )
+            current_is_open = current_open_until > now
+            if current_is_open:
+                open_delays.append(current_open_until - now)
+            elif attempts_on_provider < max_attempts_per_provider:
+                return snapshot, False
+            if snapshot.provider.credentials:
+                credential_count = len(snapshot.provider.credentials)
+                for credential_index in range(snapshot.credential_index + 1, credential_count):
+                    open_until = self._circuit_open_until.get(
+                        self._credential_state_key(snapshot.provider.provider_id, credential_index),
+                        0.0,
+                    )
+                    if open_until > now:
+                        open_delays.append(open_until - now)
+                        continue
+                    return replace(
+                        snapshot,
+                        provider=snapshot.provider.with_credential(credential_index),
+                        credential_index=credential_index,
+                        cooldown_wait_seconds=0.0,
+                    ), True
+            if not snapshot.failover_enabled or not snapshot.failover_provider_ids:
+                return replace(
+                    snapshot,
+                    cooldown_wait_seconds=min(open_delays) if open_delays else 0.0,
+                ), False
+            count = len(snapshot.failover_provider_ids)
             for offset in range(1, count + 1):
                 cursor = (snapshot.failover_cursor + offset) % count
                 provider_id = snapshot.failover_provider_ids[cursor]
                 if provider_id == snapshot.provider.provider_id:
+                    if not current_is_open and allow_current_after_cooldown:
+                        return replace(snapshot, cooldown_wait_seconds=0.0), False
                     continue
                 provider = self._providers.get(provider_id)
                 if provider is None or not provider.has_credentials:
                     continue
-                if self._circuit_open_until.get(
-                    self._credential_state_key(provider_id, 0),
-                    0.0,
-                ) > now:
-                    continue
-                return self._move_request_provider(
-                    snapshot,
-                    provider.with_credential(0) if provider.credentials else provider,
-                    failover_cursor=cursor,
-                ), True
-            return snapshot, False
+                for credential_index in range(max(1, len(provider.credentials))):
+                    open_until = self._circuit_open_until.get(
+                        self._credential_state_key(provider_id, credential_index), 0.0,
+                    )
+                    if open_until > now:
+                        open_delays.append(open_until - now)
+                        continue
+                    selected = provider.with_credential(credential_index) if provider.credentials else provider
+                    return self._move_request_provider(
+                        snapshot,
+                        selected,
+                        failover_cursor=cursor,
+                    ), True
+            if not current_is_open:
+                # The active route is still healthy enough to retry. Do not
+                # stall it just because every configured backup is cooling.
+                return replace(snapshot, cooldown_wait_seconds=0.0), False
+            return replace(
+                snapshot,
+                cooldown_wait_seconds=min(open_delays) if open_delays else 0.0,
+            ), False
 
     def _move_request_provider(
         self,
@@ -4313,18 +4372,46 @@ class ProviderRouter:
         policy: RetryPolicy,
     ) -> None:
         with self._lock:
-            provider_id = self._provider_state_key(snapshot)
             if not transient_failure:
-                self._consecutive_failures.pop(provider_id, None)
-                self._circuit_open_until.pop(provider_id, None)
+                self._clear_provider_failure_locked(snapshot)
                 return
-            failures = self._consecutive_failures.get(provider_id, 0) + 1
-            self._consecutive_failures[provider_id] = failures
-            if failures >= policy.circuit_failure_threshold:
-                self._circuit_open_until[provider_id] = (
-                    time.monotonic() + policy.circuit_cooldown_seconds
-                )
-                self._consecutive_failures[provider_id] = 0
+            self._record_provider_failure_locked(snapshot, policy)
+
+    def record_retry_failure(
+        self,
+        snapshot: RouteSnapshot,
+        *,
+        policy: RetryPolicy,
+    ) -> None:
+        """Remember a retryable failure before an infinite request ends."""
+        with self._lock:
+            self._record_provider_failure_locked(snapshot, policy)
+
+    def _clear_provider_failure_locked(self, snapshot: RouteSnapshot) -> None:
+        provider_id = self._provider_state_key(snapshot)
+        self._consecutive_failures.pop(provider_id, None)
+        self._circuit_cooldown_levels.pop(provider_id, None)
+        self._circuit_open_until.pop(provider_id, None)
+
+    def _record_provider_failure_locked(
+        self,
+        snapshot: RouteSnapshot,
+        policy: RetryPolicy,
+    ) -> None:
+        provider_id = self._provider_state_key(snapshot)
+        failures = self._consecutive_failures.get(provider_id, 0) + 1
+        self._consecutive_failures[provider_id] = failures
+        if failures < policy.circuit_failure_threshold:
+            return
+        level = self._circuit_cooldown_levels.get(provider_id, 0)
+        cooldown = min(
+            MAX_CIRCUIT_COOLDOWN_SECONDS,
+            max(DEFAULT_CIRCUIT_COOLDOWN_SECONDS, policy.circuit_cooldown_seconds)
+            * (3 ** level),
+        )
+        self._circuit_open_until[provider_id] = time.monotonic() + cooldown
+        self._circuit_cooldown_levels[provider_id] = min(level + 1, 2)
+        self._consecutive_failures[provider_id] = 0
 
     def status(self) -> ProxyStatus:
         with self._lock:
@@ -6494,6 +6581,22 @@ async def _forward_request_with_lease(
         if attempt > 1 and reroute_before_attempt and not snapshot.failover_enabled:
             snapshot, _ = router.route_retry_to_current(snapshot)
             lifecycle.snapshot = snapshot
+        if snapshot.cooldown_wait_seconds > 0:
+            cooldown_wait = snapshot.cooldown_wait_seconds
+            snapshot = replace(snapshot, cooldown_wait_seconds=0.0)
+            lifecycle.snapshot = replace(snapshot, attempt_started_at=None)
+            router.update_request_phase(snapshot, "retrying")
+            await disconnect_monitor.run(retry_sleep(cooldown_wait))
+            if snapshot.failover_enabled and snapshot.failover_provider_ids:
+                snapshot, _ = router.route_retry_to_backup(
+                    snapshot,
+                    attempts_on_provider=retry_policy.failover_attempts_per_provider,
+                    max_attempts_per_provider=retry_policy.failover_attempts_per_provider,
+                    allow_current_after_cooldown=True,
+                )
+            else:
+                snapshot, _ = router.route_retry_to_current(snapshot)
+            lifecycle.snapshot = snapshot
         reroute_before_attempt = True
         provider = snapshot.provider
         attempt_protocol_adapter = (
@@ -7067,6 +7170,10 @@ async def _forward_request_with_lease(
         )
         if not can_retry:
             if retry_kind is not None:
+                if retry_kind != "request_item_id_repair" and not request_disconnected:
+                    router.record_outcome(
+                        snapshot, transient_failure=True, policy=retry_policy,
+                    )
                 await _record_recovery_event_async(
                     recovery_history_store,
                     snapshot=snapshot,
@@ -7093,7 +7200,9 @@ async def _forward_request_with_lease(
             break
         failed_provider_id = snapshot.provider.provider_id
         rerouted = False
+        wait_for_pool_cooldown = False
         if retry_kind != "request_item_id_repair":
+            router.record_retry_failure(snapshot, policy=retry_policy)
             previous_cursor = snapshot.failover_cursor
             if snapshot.failover_enabled:
                 snapshot, rerouted = router.route_retry_to_backup(
@@ -7110,6 +7219,9 @@ async def _forward_request_with_lease(
             if rerouted:
                 if not snapshot.failover_enabled or snapshot.failover_cursor > previous_cursor:
                     retry_delay = 0.0
+            retry_delay = max(retry_delay, snapshot.cooldown_wait_seconds)
+            wait_for_pool_cooldown = snapshot.cooldown_wait_seconds > 0
+            snapshot = replace(snapshot, cooldown_wait_seconds=0.0)
             # A cancellation during backoff has no new in-flight attempt.
             lifecycle.snapshot = replace(snapshot, attempt_started_at=None)
             router.record_retry(
@@ -7155,10 +7267,20 @@ async def _forward_request_with_lease(
             reroute_before_attempt = False
         else:
             await disconnect_monitor.run(retry_sleep(retry_delay))
+            if wait_for_pool_cooldown:
+                if snapshot.failover_enabled and snapshot.failover_provider_ids:
+                    snapshot, _ = router.route_retry_to_backup(
+                        snapshot,
+                        attempts_on_provider=retry_policy.failover_attempts_per_provider,
+                        max_attempts_per_provider=retry_policy.failover_attempts_per_provider,
+                        allow_current_after_cooldown=True,
+                    )
+                else:
+                    snapshot, _ = router.route_retry_to_current(snapshot)
+                lifecycle.snapshot = snapshot
             attempt += 1
 
     if upstream_response is None or stream is None:
-        router.record_outcome(snapshot, transient_failure=True, policy=retry_policy)
         router.finish_request(snapshot, status_code=502, error=final_error)
         await _debug_finish_async(
             lifecycle.request_debug,

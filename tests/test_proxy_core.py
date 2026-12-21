@@ -1288,7 +1288,12 @@ class UsageTests(unittest.TestCase):
     def test_weekday_hour_matrix_places_records_by_local_weekday_and_hour(
         self,
     ) -> None:
-        now = time.time()
+        current = time.localtime()
+        now = time.mktime((
+            current.tm_year, current.tm_mon, current.tm_mday,
+            current.tm_hour, 30, 0, current.tm_wday, current.tm_yday,
+            current.tm_isdst,
+        ))
         local_now = time.localtime(now)
         current_weekday = local_now.tm_wday  # 周一=0，与 SQL 的 (strftime('%w')+6)%7 一致
         self.store.record(
@@ -5270,7 +5275,12 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
                 async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
                     app = create_proxy_app(
                         router, client=upstream_client, usage_store=store, retry_sleep=no_wait,
-                        retry_policy=RetryPolicy(max_attempts=limit, strategy="fixed", delay_seconds=5),
+                        retry_policy=RetryPolicy(
+                            max_attempts=limit,
+                            strategy="fixed",
+                            delay_seconds=5,
+                            circuit_failure_threshold=10,
+                        ),
                     )
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=app), base_url="http://testserver"

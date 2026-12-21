@@ -166,6 +166,7 @@ let revealGeneration = 0;
 let originalKeyIds = [];
 let expandedKeyId = "";
 let providerKeyMenuListenersActive = false;
+let providerEditorInitialSnapshot = "";
 const providerKeyEntry = document.querySelector("#provider-key-entry");
 let failoverSaving = false;
 const footerMessage = document.querySelector("#footer-message");
@@ -217,6 +218,8 @@ const providerEditorKeyCount = document.querySelector("#provider-editor-key-coun
 const providerEditorKeyList = document.querySelector("#provider-editor-key-list");
 const providerEditorNewKeys = document.querySelector("#provider-editor-new-keys");
 const providerEditorAddKeys = document.querySelector("#provider-editor-add-keys");
+const providerEditorClearKeys = document.querySelector("#provider-editor-clear-keys");
+const providerKeyMore = document.querySelector(".provider-key-more");
 const providerEditorHeaders = document.querySelector("#provider-editor-headers");
 const providerEditorQuery = document.querySelector("#provider-editor-query");
 const providerEditorError = document.querySelector("#provider-editor-error");
@@ -393,7 +396,13 @@ function renderProviderManagementState() {
     uiConfig.features.provider_catalog !== true || !managing,
   );
   if (typeof providerMetaHeader !== "undefined" && providerMetaHeader) {
-    providerMetaHeader.textContent = managing ? "认证与操作" : "认证";
+    providerMetaHeader.textContent = managing ? "管理供应商" : "供应商列表";
+  }
+  const providerGridHint = document.querySelector("#provider-grid-hint");
+  if (providerGridHint) {
+    providerGridHint.textContent = managing
+      ? "拖动卡片调整备用顺序，打开菜单管理供应商"
+      : "点击卡片或名称切换当前供应商";
   }
 }
 
@@ -1183,7 +1192,7 @@ function populateRetryForm(retry) {
   document.querySelector("#retry-strategy").value = retry.strategy || "exponential";
   document.querySelector("#max-delay-seconds").value = String(retry.max_delay_seconds ?? 30);
   document.querySelector("#circuit-threshold").value = String(retry.circuit_failure_threshold ?? 3);
-  document.querySelector("#circuit-cooldown").value = String(retry.circuit_cooldown_seconds ?? 30);
+  document.querySelector("#circuit-cooldown").value = String(retry.circuit_cooldown_seconds ?? 300);
   retryFormLoaded = true;
   renderSettingsSummary();
 }
@@ -3058,7 +3067,7 @@ async function toggleProviderFailover() {
     strategy: retry.strategy || "exponential",
     max_delay_seconds: retry.max_delay_seconds ?? 30,
     circuit_failure_threshold: retry.circuit_failure_threshold ?? 3,
-    circuit_cooldown_seconds: retry.circuit_cooldown_seconds ?? 30,
+    circuit_cooldown_seconds: retry.circuit_cooldown_seconds ?? 300,
   };
   failoverSaving = true;
   controlRequestActive = true;
@@ -3306,7 +3315,7 @@ function renderProviderList() {
     top.className = "provider-card-top";
     const topActions = document.createElement("div");
     topActions.className = "provider-card-top-actions";
-    topActions.append(state);
+    if (!manageProvidersMode) topActions.append(state);
     if (manageProvidersMode) {
       const menuButton = document.createElement("button");
       menuButton.type = "button";
@@ -3322,6 +3331,7 @@ function renderProviderList() {
         else openProviderActions(provider, menuButton);
       });
       topActions.append(menuButton);
+      footer.append(state);
     }
     top.append(copy, topActions);
     const stats = document.createElement("div");
@@ -3333,7 +3343,7 @@ function renderProviderList() {
         className: "provider-draining-count", textContent: `${provider.draining_requests} 个旧请求`,
       }));
     }
-    if (meta.children.length || provider.draining_requests) row.append(footer);
+    if (meta.children.length || provider.draining_requests || manageProvidersMode) row.append(footer);
     providerSelect.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!manageProvidersMode) selectProvider(provider);
@@ -3854,7 +3864,25 @@ function parseProviderEditorObject(value, fieldName) {
   return parsed;
 }
 
-function closeProviderEditor() {
+function providerEditorSnapshot() {
+  return JSON.stringify({
+    providerId: providerEditorId.value,
+    name: providerEditorName.value,
+    baseUrl: providerEditorBaseUrl.value,
+    wireApi: providerEditorWireApi.value,
+    transport: providerEditorTransport.value,
+    model: providerEditorModel.value,
+    headers: providerEditorHeaders.value,
+    query: providerEditorQuery.value,
+    keyIds: providerEditorKeys.map(key => key.id),
+    newKeys: providerEditorNewKeys.value,
+  });
+}
+
+function closeProviderEditor(force = false) {
+  if (!force && providerEditor.open && providerEditorInitialSnapshot
+      && providerEditorSnapshot() !== providerEditorInitialSnapshot
+      && !window.confirm("有尚未保存的修改，确定放弃并关闭吗？")) return false;
   editorGeneration++;
   expandedKeyId = "";
   syncProviderKeyMenuListeners();
@@ -3862,12 +3890,14 @@ function closeProviderEditor() {
   providerEditorRevealedKeyValue = providerEditorRevealedKeyId = "";
   providerEditorNewKeys.value = "";
   providerEditorKeyList.replaceChildren();
+  providerEditorInitialSnapshot = "";
   setProviderEditorError();
   if (providerEditor.open && typeof providerEditor.close === "function") {
     providerEditor.close();
   } else {
     providerEditor.removeAttribute("open");
   }
+  return true;
 }
 
 async function openProviderEditor(providerId = "") {
@@ -3886,8 +3916,9 @@ async function openProviderEditor(providerId = "") {
   originalKeyIds = [];
   providerEditorRevealedKeyId = providerEditorRevealedKeyValue = expandedKeyId = "";
   providerEditorNewKeys.value = "";
-  providerKeyEntry.hidden = Boolean(providerId);
-  providerEditorAddKeys.hidden = !providerKeyEntry.hidden;
+  providerKeyEntry.hidden = true;
+  providerEditorAddKeys.hidden = false;
+  providerKeyMore.open = false;
   providerEditor.querySelector("details").open = false;
   renderProviderEditorKeys();
   providerEditorHeaders.value = "{}";
@@ -3921,6 +3952,7 @@ async function openProviderEditor(providerId = "") {
       return;
     }
   }
+  providerEditorInitialSnapshot = providerEditorSnapshot();
   providerEditorSave.disabled = false;
   if (typeof providerEditor.showModal === "function") {
     providerEditor.showModal();
@@ -3980,7 +4012,7 @@ async function saveProviderEditor(event) {
     renderedListSignature = null;
     renderStatus(status);
     if (sequence !== editorGeneration) return;
-    closeProviderEditor();
+    closeProviderEditor(true);
     showToast(providerId ? "供应商已更新" : "供应商已新增", "本地供应商目录已保存，路由已立即刷新");
   } catch (error) {
     if (sequence === editorGeneration) setProviderEditorError(error?.message || "保存供应商失败");
@@ -4010,7 +4042,7 @@ async function deleteProviderEditor(provider = null) {
     const status = await response.json();
     renderedListSignature = null;
     renderStatus(status);
-    closeProviderEditor();
+    closeProviderEditor(true);
     showToast("供应商已删除", `${providerName} 已从本地供应商目录移除`);
   } catch (error) {
     setProviderEditorError(error?.message || "删除供应商失败");
@@ -4053,7 +4085,6 @@ function toggleProviderManagement() {
   manageProvidersMode = !manageProvidersMode;
   manageProvidersButton.setAttribute("aria-pressed", String(manageProvidersMode));
   manageProvidersButton.textContent = manageProvidersMode ? "完成" : "管理";
-  document.querySelector("#manage-hint").hidden = !manageProvidersMode;
   renderProviderManagementState();
   renderedListSignature = null;
   renderProviderList();
@@ -4598,6 +4629,18 @@ providerEditorAddKeys?.addEventListener("click", () => {
   providerKeyEntry.hidden = false;
   providerEditorAddKeys.hidden = true;
   providerEditorNewKeys.focus();
+});
+providerEditorClearKeys?.addEventListener("click", () => {
+  providerKeyMore.open = false;
+  if (!providerEditorKeys.length && !providerEditorNewKeys.value.trim()) return;
+  if (!window.confirm("清空此供应商的所有已保存和待添加 API Key？")) return;
+  providerEditorKeys = [];
+  providerEditorNewKeys.value = "";
+  providerKeyEntry.hidden = true;
+  providerEditorAddKeys.hidden = false;
+  providerEditorRevealedKeyId = providerEditorRevealedKeyValue = expandedKeyId = "";
+  revealGeneration++;
+  renderProviderEditorKeys();
 });
 providerEditor?.addEventListener("cancel", event => { event.preventDefault(); closeProviderEditor(); });
 providerEditorClose?.addEventListener("click", closeProviderEditor);

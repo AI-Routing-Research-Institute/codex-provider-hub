@@ -46,7 +46,7 @@ test("source UI generates unique keys and supports create, blank-key edit, disab
   const { ui, sent } = fixture();
   ui.generate(); const first = ui.form.value.key;
   ui.generate(); assert.notEqual(first, ui.form.value.key);
-  assert.match(ui.form.value.key, /^lp_[0-9a-f]{48}$/);
+  assert.match(ui.form.value.key, /^sk-[0-9a-f]{48}$/);
   ui.form.value.name = "手机";
   await ui.save();
   assert.equal(sent[0].method, "POST");
