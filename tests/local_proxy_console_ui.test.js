@@ -89,6 +89,22 @@ test("classic provider editor provides masked multi key management and collapsib
   assert.match(html, /<details class="provider-editor-advanced">/);
   assert.match(source, /\/keys\/\$\{encodeURIComponent\(key\.id\)\}\/reveal/);
   assert.match(source, /providerEditorKeys = provider\.api_keys \|\| \[\]/);
-  assert.match(source, /providerKeyEntry\.hidden = Boolean\(providerId\)/);
+  assert.match(source, /providerKeyEntry\.hidden = true/);
+  assert.match(source, /providerEditorInitialSnapshot = providerEditorSnapshot\(\)/);
+  assert.match(source, /有尚未保存的修改，确定放弃并关闭吗/);
+  assert.match(html, /id="provider-editor-clear-keys"/);
   assert.match(styles, /\.provider-key-manager\s*\{/);
+});
+
+test("classic provider cards keep natural row height and left list scroll", () => {
+  assert.match(styles, /\.provider-workspace\s*\{[^}]*grid-template-rows:\s*minmax\(0, 1fr\)[^}]*overflow:\s*hidden/s);
+  assert.match(styles, /\.provider-cards\s*\{[^}]*flex:\s*1 1 0[^}]*grid-auto-rows:\s*max-content[^}]*overflow-x:\s*hidden[^}]*overflow-y:\s*auto/s);
+  assert.match(styles, /\.provider-workspace \.provider-list-shell\s*\{[^}]*flex:\s*1 1 0[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
+  assert.match(styles, /\.provider-workspace \.provider-card\s*\{[^}]*min-height:\s*156px/s);
+  assert.match(styles, /\.provider-card-name-line\s*\{[^}]*flex-wrap:\s*wrap/s);
+  assert.match(source, /providerMetaHeader\.textContent = managing \? "管理供应商" : "供应商列表"/);
+  assert.match(source, /if \(!manageProvidersMode\) topActions\.append\(state\)/);
+  assert.match(source, /topActions\.append\(menuButton\);\s*footer\.append\(state\)/);
+  assert.match(source, /meta\.children\.length \|\| provider\.draining_requests \|\| manageProvidersMode/);
+  assert.doesNotMatch(html, /id="manage-hint"/);
 });

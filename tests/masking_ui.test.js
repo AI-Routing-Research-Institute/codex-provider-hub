@@ -9,7 +9,7 @@ const css = fs.readFileSync(path.join(__dirname, "../proxy_static/src/masking.cs
 
 function fixture() {
   const hooks = [];
-  let report = { settings: { enabled: false, rules: { key: 'API Key' } }, items: [{ id: 'a', counts: { key: 2 }, findings: [] }], summary: { checked: 1, masked: 1 }, types: { key: 2 }, next_cursor: null };
+  let report = { settings: { enabled: false, rules: { key: 'API Key', email: '邮箱', phone: '手机号' } }, items: [{ id: 'a', counts: { key: 2 }, findings: [] }], summary: { checked: 1, masked: 1 }, types: { key: 2 }, next_cursor: null };
   const calls = [];
   let delayed;
   let failSave = false;
@@ -24,7 +24,7 @@ function fixture() {
       return structuredClone(report);
     },
   });
-  vm.runInContext(vue.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '') + '\nthis.ui = { load, toggle, settings, selected, selectedId, showRecords, showOverview, recordsOpen, summary, items, error, loading, saving, filter, period, cursor, resetAndLoad, hits, browsingHistory };', context);
+  vm.runInContext(vue.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '') + '\nthis.ui = { load, toggle, settings, selected, selectedId, showRecords, showOverview, recordsOpen, summary, items, error, loading, saving, filter, kindFilter, typeOptions, period, cursor, resetAndLoad, hits, detailFindings, uniqueFindings, displayCounts, displayHits, browsingHistory };', context);
   return { ui: context.ui, calls, unmount: () => hooks.forEach(fn => fn()), delay: value => { delayed = value; }, report: value => { report = value; }, failSave: () => { failSave = true; } };
 }
 
@@ -35,7 +35,7 @@ test('masking report starts on overview, opens records with details, filters the
   assert.equal(f.ui.selected.value, null);
   f.ui.period.value = '7d';
   await f.ui.showRecords('masked');
-  assert.match(f.calls.at(-1).url, /window=7d&state=masked/);
+  assert.match(f.calls.at(-1).url, /window=7d&state=masked&kind=all/);
   assert.equal(f.ui.selected.value.id, 'a');
   assert.equal(f.ui.hits(f.ui.selected.value), 2);
   f.ui.showOverview();
@@ -47,6 +47,40 @@ test('masking report starts on overview, opens records with details, filters the
   assert.equal(save.url, '/api/masking/settings');
   assert.equal(save.options.method, 'PUT');
   assert.equal(save.options.body.enabled, true);
+});
+
+test('type filter is sent with status and changing it resets pagination', async () => {
+  const f = fixture();
+  await f.ui.load();
+  f.ui.filter.value = 'masked';
+  f.ui.kindFilter.value = 'email';
+  f.ui.cursor.value = 'older';
+  await f.ui.resetAndLoad();
+  assert.match(f.calls.at(-1).url, /state=masked/);
+  assert.match(f.calls.at(-1).url, /kind=email/);
+  assert.equal(f.ui.cursor.value, null);
+  assert.equal(f.ui.items.value[0].id, 'a');
+  assert.deepEqual(Array.from(f.ui.typeOptions.value, option => option.id), ['key', 'email', 'phone']);
+});
+
+test('selected type is prioritized in detail previews and finding counts', async () => {
+  const f = fixture();
+  f.report({
+    settings: { rules: { key: 'API Key', email: '邮箱' } },
+    items: [{ id: 'mixed', counts: { key: 2, email: 2 }, findings: [
+      { kind: 'key', label: 'API Key', placeholder: 'mask-key-1' },
+      { kind: 'key', label: 'API Key', placeholder: 'mask-key-2' },
+      { kind: 'email', label: '邮箱', placeholder: 'mask-email-1' },
+      { kind: 'email', label: '邮箱', placeholder: 'mask-email-2' },
+    ] }],
+  });
+  await f.ui.showRecords('all');
+  assert.equal(f.ui.uniqueFindings.value[0].label, 'API Key');
+  f.ui.kindFilter.value = 'email';
+  assert.deepEqual(Array.from(f.ui.detailFindings.value, finding => finding.kind), ['email', 'email']);
+  assert.deepEqual(Array.from(f.ui.uniqueFindings.value, finding => finding.label), ['邮箱', '邮箱']);
+  assert.deepEqual({ ...f.ui.displayCounts.value }, { email: 2 });
+  assert.equal(f.ui.displayHits.value, 2);
 });
 
 test('default details follow the latest record while manually selected details survive refresh', async () => {
@@ -121,11 +155,20 @@ test('masking report follows the report sample information hierarchy', () => {
   assert.match(vue, /class="mr-record-table"/);
   assert.match(vue, /<th>会话 \/ 供应商<\/th>/);
   assert.match(vue, /class="mr-detail-meta"/);
+  assert.match(vue, /aria-label="脱敏类型筛选"/);
   assert.match(vue, /原始正文不保存/);
   assert.match(vue, /替换后的标记/);
   assert.match(css, /\.masking-report-page \.mr-shell/);
   assert.match(css, /\.masking-report-page \.mr-record-table/);
   assert.match(css, /\.masking-report-page \.mr-code/);
+});
+
+test('masking switches keep original retention beside the enable switch', () => {
+  assert.match(vue, /class="mp-switch-label mr-toggle mr-retention-toggle"/);
+  assert.match(vue, /:checked="settings\.retain_originals"/);
+  assert.match(vue, /saveSettings\(\{ retain_originals: \$event\.target\.checked \}\)/);
+  assert.doesNotMatch(vue, /class="mr-retention"/);
+  assert.match(css, /\.masking-report-page \.mr-retention-toggle/);
 });
 
 test('original preview loads only on click, conceals on exit and ignores a late response', async () => {
@@ -162,4 +205,11 @@ test('original preview loads only on click, conceals on exit and ignores a late 
   assert.equal(ui.value.value, null);
   expire();
   assert.equal(ui.available.value, false);
+});
+
+test('original preview explains never retained, cleared, and expired values', () => {
+  const component = fs.readFileSync(path.join(__dirname, '../proxy_static/src/components/OriginalPreview.vue'), 'utf8');
+  assert.match(component, /记录时未建立缓存/);
+  assert.match(component, /原值缓存已清除/);
+  assert.match(component, /原值已过期/);
 });

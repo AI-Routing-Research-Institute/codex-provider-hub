@@ -7,6 +7,7 @@
           <button v-if="recordsOpen" type="button" class="mr-action" @click="showOverview">返回概览</button>
           <span v-if="!recordsOpen" class="mp-status mr-live" :class="{ enabled: settings.enabled }">{{ settings.enabled ? '脱敏已开启' : '脱敏已关闭' }}</span>
           <label v-if="!recordsOpen" class="mp-switch-label mr-toggle"><span>启用脱敏</span><input type="checkbox" role="switch" :checked="settings.enabled" :disabled="saving || !ready" @change="toggle($event.target.checked)" /><i aria-hidden="true" /></label>
+          <label v-if="!recordsOpen" class="mp-switch-label mr-toggle mr-retention-toggle" title="命中原值仅保存在本机内存 24 小时，重启或关闭开关即清空"><span>保留原值<small>24 小时</small></span><input type="checkbox" role="switch" :checked="settings.retain_originals" :disabled="saving || !ready" @change="saveSettings({ retain_originals: $event.target.checked })" /><i aria-hidden="true" /></label>
           <select v-model="period" class="mr-period" aria-label="报告时间范围" @change="resetAndLoad"><option value="24h">最近 24 小时</option><option value="7d">最近 7 天</option></select>
           <button type="button" class="mr-button icon-button" aria-label="刷新脱敏报告" title="刷新脱敏报告" :disabled="loading" @click="load()"><UiIcon name="refresh" /></button>
         </div>
@@ -24,11 +25,6 @@
         </div>
 
         <aside class="mp-notice mr-notice" role="note"><UiIcon name="info" :size="16" /><p>脱敏失败时仍会发送请求，并在对应记录中提示原因。</p></aside>
-        <label class="mr-retention">
-          <input type="checkbox" :checked="settings.retain_originals" :disabled="saving || !ready" @change="saveSettings({ retain_originals: $event.target.checked })" />
-          <span>临时保留命中原值 <small>24 小时 · 仅本机内存，重启或关闭开关即清空</small></span>
-        </label>
-
         <section class="mr-panel mr-distribution">
           <header class="mp-toolbar mr-panel-head">
             <h3>命中类型分布</h3>
@@ -49,7 +45,7 @@
 
       <div v-else class="mr-records-workspace">
         <section class="mp-registry mr-panel" aria-labelledby="mp-records-title">
-          <header class="mp-toolbar mr-panel-head"><h3 id="mp-records-title">请求列表</h3><div class="mp-tabs mr-tabs" role="group" aria-label="处理状态筛选"><button v-for="option in filters" :key="option.id" class="mr-tab" type="button" :aria-pressed="filter === option.id" @click="filter = option.id; resetAndLoad()">{{ option.label }}</button></div></header>
+          <header class="mp-toolbar mr-panel-head"><h3 id="mp-records-title">请求列表</h3><div class="mr-record-filters"><div class="mp-tabs mr-tabs" role="group" aria-label="处理状态筛选"><button v-for="option in filters" :key="option.id" class="mr-tab" type="button" :aria-pressed="filter === option.id" @click="filter = option.id; resetAndLoad()">{{ option.label }}</button></div><select v-model="kindFilter" class="mr-period mr-kind-filter" aria-label="脱敏类型筛选" @change="resetAndLoad"><option value="all">全部类型</option><option v-for="option in typeOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></div></header>
           <div ref="recordList" class="mp-records mr-table-wrap">
             <table class="mr-record-table"><thead><tr><th>时间</th><th>会话 / 供应商</th><th>状态</th><th>命中</th><th>耗时</th></tr></thead><tbody>
               <tr v-for="item in items" :key="item.id" class="mp-record" :class="{ selected: selected?.id === item.id }" :aria-selected="selected?.id === item.id" tabindex="0" @click="selectedId = item.id" @keydown.enter.prevent="selectedId = item.id" @keydown.space.prevent="selectedId = item.id"><td class="mp-record-time">{{ recordTime(item.at) }}</td><td class="mp-record-origin"><strong :title="item.session_name || item.client">{{ item.session_name || item.client }}</strong><small>{{ item.provider }}</small></td><td><span class="mp-badge mr-pill" :class="item.state">{{ stateLabel(item.state) }}</span></td><td class="mp-record-count">{{ hitLabel(item) }}</td><td class="mr-num">{{ item.duration_ms ?? '—' }} ms</td></tr>
@@ -71,19 +67,19 @@
             </div>
             <template v-if="hits(selected)">
               <section v-if="previewGroups.length">
-                <div class="mr-detail-label"><span>本地识别内容</span><span>默认隐藏</span></div>
+                <div class="mr-detail-label"><span>本地识别内容</span><span>{{ kindFilter === 'all' ? '默认隐藏' : `仅显示${ruleLabel(kindFilter)}` }}</span></div>
                 <div class="mr-code"><OriginalPreview v-for="group in previewGroups" :key="group.token" :group="group" :record="selected" /></div>
               </section>
               <section v-if="previewGroups.length">
                 <div class="mr-detail-label"><span>发送给供应商的内容</span><span>替换后的标记</span></div>
                 <div class="mr-code"><div v-for="group in previewGroups" :key="group.token">{{ group.label }} <code>{{ group.token }}</code></div></div>
               </section>
-              <div v-if="previewGroups.length < uniqueFindings.length || hits(selected) > (selected.findings?.length || 0)" class="mr-preview-note">
-                展示 {{ previewGroups.length }} 个标记，报告最多保留前 20 处命中。
+              <div v-if="previewGroups.length < uniqueFindings.length || displayHits > detailFindings.length" class="mr-preview-note">
+                展示 {{ previewGroups.length }} 个标记，{{ kindFilter === 'all' ? '报告最多保留前 20 处命中。' : `${ruleLabel(kindFilter)} 共命中 ${number(displayHits)} 处。` }}
                 <button v-if="previewGroups.length < uniqueFindings.length" type="button" class="mr-link mp-text-button" @click="expandedId = selected.id">展开本条全部标记</button>
               </div>
               <div><div class="mr-detail-label">命中信息</div>
-                <div class="mr-findings"><span v-for="(count, kind) in selected.counts" :key="kind" class="mr-finding">{{ ruleLabel(kind) }} × {{ count }}</span><span class="mr-finding">共 {{ hits(selected) }} 处</span></div>
+                <div class="mr-findings"><span v-for="(count, kind) in displayCounts" :key="kind" class="mr-finding">{{ ruleLabel(kind) }} × {{ count }}</span><span class="mr-finding">共 {{ number(displayHits) }} 处</span></div>
               </div>
             </template>
             <div class="mp-detail-note mr-footer"><span>报告仅存替换信息，原始正文不保存</span><button type="button" class="mr-link mp-text-button" @click="copyRequestId">{{ copiedId === selected.id ? '已复制' : '复制请求 ID' }}</button></div>
@@ -111,6 +107,7 @@ const period = ref('24h')
 const filter = ref('all')
 const cursor = ref(null)
 const selectedId = ref('')
+const kindFilter = ref('all')
 const loading = ref(false)
 const saving = ref(false)
 const ready = ref(false)
@@ -129,6 +126,12 @@ const metrics = [
   { id: 'failed', label: '脱敏异常', note: '检查失败后按原文发送' },
 ]
 const typeStats = computed(() => Object.entries(types.value).map(([id, count]) => ({ id, count, requests: typeRequests.value[id], label: ruleLabel(id) })).sort((a, b) => b.count - a.count))
+const typeOptions = computed(() => Object.entries(settings.value.rules || {}).map(([id, label]) => ({ id, label })))
+const displayCounts = computed(() => {
+  const counts = selected.value?.counts || {}
+  return kindFilter.value === 'all' ? counts : Object.hasOwn(counts, kindFilter.value) ? { [kindFilter.value]: counts[kindFilter.value] } : {}
+})
+const displayHits = computed(() => Object.values(displayCounts.value).reduce((sum, count) => sum + count, 0))
 const latestIssue = ref(null)
 const recordList = ref(null)
 const recordsButton = ref(null)
@@ -145,9 +148,13 @@ function showOverview() {
 }
 const expandedId = ref('')
 const copiedId = ref('')
+const detailFindings = computed(() => {
+  const findings = selected.value?.findings || []
+  return kindFilter.value === 'all' ? findings : findings.filter(finding => finding.kind === kindFilter.value)
+})
 const uniqueFindings = computed(() => {
   const groups = new Map()
-  for (const finding of selected.value?.findings || []) {
+  for (const finding of detailFindings.value) {
     if (!groups.has(finding.placeholder)) groups.set(finding.placeholder, { label: finding.label, token: finding.placeholder, count: 0 })
     groups.get(finding.placeholder).count++
   }
@@ -188,7 +195,7 @@ async function load(more = false) {
   const sequence = ++generation
   loading.value = true
   try {
-    const query = new URLSearchParams({ window: period.value, state: filter.value })
+    const query = new URLSearchParams({ window: period.value, state: filter.value, kind: kindFilter.value })
     if (more && cursor.value) query.set('before', cursor.value)
     const payload = await controlFetch(`/api/masking/report?${query}`)
     if (sequence !== generation) return
@@ -209,6 +216,7 @@ async function load(more = false) {
 }
 function resetAndLoad() {
   selectedId.value = ''
+  expandedId.value = ''
   cursor.value = null
   items.value = []
   latestIssue.value = null

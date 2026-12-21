@@ -354,8 +354,21 @@ class MaskingService:
         context.record.update(state="warning", warning=message)
         self.save(context)
 
-    def report(self, service: str, *, window: str = "24h", state: str = "all", before: float | None = None) -> dict[str, Any]:
-        if window not in {"24h", "7d"} or state not in {"all", "masked", "warning", "failed", "clean"}:
+    def report(
+        self,
+        service: str,
+        *,
+        window: str = "24h",
+        state: str = "all",
+        kind: str = "all",
+        before: float | None = None,
+    ) -> dict[str, Any]:
+        valid_kinds = {"all", *RULE_LABELS}
+        if (
+            window not in {"24h", "7d"}
+            or state not in {"all", "masked", "warning", "failed", "clean"}
+            or kind not in valid_kinds
+        ):
             raise ValueError("脱敏报告筛选条件无效")
         cutoff = time.time() - (86400 if window == "24h" else RETENTION_SECONDS)
         with self._lock, closing(self._connect()) as db:
@@ -379,6 +392,11 @@ class MaskingService:
             if state != "all":
                 query += " AND state=?"
                 args.append(state)
+            if kind != "all":
+                # kind is validated against RULE_LABELS above. Bind the JSON
+                # path too, so request input never becomes SQL syntax.
+                query += " AND COALESCE(CAST(json_extract(data, ?) AS INTEGER), 0) > 0"
+                args.append(f"$.counts.{kind}")
             if before is not None:
                 query += " AND at<?"
                 args.append(before)

@@ -104,7 +104,7 @@ function onEditorCancel(event) { if (busy.value) event.preventDefault() }
 function onEditorClosed() { reset() }
 function formatExact(value) { return Math.max(0, Number(value) || 0).toLocaleString('zh-CN') }
 function formatLast(value) { return value ? new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '从未调用' }
-function generate() { invalidateCopy(); const bytes = crypto.getRandomValues(new Uint8Array(24)); form.value.key = 'lp_' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''); reveal.value = true; message.value = ''; messageError.value = false }
+function generate() { invalidateCopy(); const bytes = crypto.getRandomValues(new Uint8Array(24)); form.value.key = 'sk-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''); reveal.value = true; message.value = ''; messageError.value = false }
 function feedback(text) { copyFeedback.value = text; window.clearTimeout(feedbackTimer); feedbackTimer = window.setTimeout(() => { copyFeedback.value = '' }, 3500) }
 async function writeClipboard(key, sequence) {
   if (sequence !== copySequence) return

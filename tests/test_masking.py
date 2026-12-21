@@ -195,6 +195,32 @@ class MaskingTests(unittest.TestCase):
         self.assertEqual(set(result["latest_issue"]), {"state", "at", "warning"})
         self.assertIsNone(self.service.report("claude")["latest_issue"])
 
+    def test_report_filters_by_masking_kind_and_combines_state(self):
+        email = "person" + "@" + "example.test"
+        self.prepare({"input": KEY + " " + email})
+        self.prepare({"input": KEY})
+        self.prepare({"input": email})
+
+        self.assertEqual(len(self.service.report("codex", kind="key")["items"]), 2)
+        self.assertEqual(len(self.service.report("codex", kind="email")["items"]), 2)
+        self.assertEqual(len(self.service.report("codex", state="masked", kind="email")["items"]), 2)
+        self.assertEqual(self.service.report("codex", kind="phone")["items"], [])
+        with self.assertRaises(ValueError):
+            self.service.report("codex", kind="counts.key') OR 1=1 --")
+
+    def test_report_type_filter_applies_before_pagination(self):
+        for index in range(55):
+            self.prepare({"input": KEY + str(index)})
+        for _ in range(5):
+            self.prepare({"input": "plain text"})
+
+        first = self.service.report("codex", kind="key")
+        self.assertEqual(len(first["items"]), 50)
+        self.assertIsNotNone(first["next_cursor"])
+        second = self.service.report("codex", kind="key", before=first["next_cursor"])
+        self.assertEqual(len(second["items"]), 5)
+        self.assertIsNone(second["next_cursor"])
+
     def test_report_bounded_retention_protocols_and_no_secrets_on_disk(self):
         with mock.patch("local_proxy.masking.MAX_RECORDS", 3):
             for index in range(5):
@@ -342,6 +368,17 @@ class MaskingProxyTests(unittest.IsolatedAsyncioTestCase):
         report = (await self.client.get("/control/codex/api/masking/report")).json()
         self.assertEqual(report["summary"]["failed"], 1)
         self.assertNotIn(KEY, json.dumps(report))
+
+    async def test_report_endpoint_accepts_type_filter_and_rejects_unknown_kind(self):
+        email = "report" + "@" + "example.test"
+        await self.client.post("/v1/responses", json={"model": "test", "input": email})
+        await self.client.post("/v1/responses", json={"model": "test", "input": KEY})
+        by_email = await self.client.get("/control/codex/api/masking/report?kind=email")
+        self.assertEqual(by_email.status_code, 200)
+        self.assertEqual(len(by_email.json()["items"]), 1)
+        self.assertEqual(by_email.json()["items"][0]["counts"], {"email": 1})
+        invalid = await self.client.get("/control/codex/api/masking/report?kind=unknown")
+        self.assertEqual(invalid.status_code, 422)
 
     async def test_outer_component_failure_also_passes_original(self):
         with mock.patch.object(self.service, "prepare", side_effect=RuntimeError(KEY)):
