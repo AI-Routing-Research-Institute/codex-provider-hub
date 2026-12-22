@@ -194,6 +194,71 @@ class SourceProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await local.delete(path, headers={"X-Local-Proxy-Control": "1"})).status_code, 200)
         self.assertEqual((await remote.post("/v1/messages", json=body, headers={"x-api-key": OTHER})).status_code, 401)
 
+    async def test_source_route_control_api_reads_saves_validates_and_clears(self):
+        providers = (
+            ProxyProvider(
+                "relay",
+                "Relay",
+                "https://relay.test/v1",
+                True,
+                api_key="supplier-secret",
+            ),
+            ProxyProvider(
+                "incompatible",
+                "Incompatible",
+                "https://incompatible.test/v1",
+                False,
+                api_key="supplier-secret-2",
+            ),
+        )
+        router = ProviderRouter(providers)
+        saved = []
+        usage = UsageStore(self.root / "source-route.db")
+        app = create_proxy_app(
+            router,
+            client=self.upstream,
+            usage_store=usage,
+            client_source_store=self.store,
+            provider_selectable=lambda item: item.provider_id != "incompatible",
+            on_source_provider_override_changed=lambda source_id, provider_id: saved.append(
+                (source_id, provider_id)
+            ),
+        )
+        client = await self.client(app)
+        route = "/control/api/source-routes"
+        control = {"X-Local-Proxy-Control": "1"}
+
+        initial = await client.get(route)
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json()["items"][0]["provider_id"], None)
+        self.assertEqual((await client.post(route + "/" + self.source["id"], json={"provider_id": "relay"})).status_code, 403)
+        self.assertEqual(
+            (await client.post(route + "/" + self.source["id"], headers=control, json={"provider_id": "missing"})).status_code,
+            404,
+        )
+        self.assertEqual(
+            (await client.post(route + "/" + self.source["id"], headers=control, json={"provider_id": "incompatible"})).status_code,
+            409,
+        )
+        saved_route = await client.post(
+            route + "/" + self.source["id"],
+            headers=control,
+            json={"provider_id": "relay"},
+        )
+        self.assertEqual(saved_route.status_code, 200)
+        self.assertEqual(router.source_provider_override(self.source["id"]), "relay")
+        self.assertEqual(saved[-1], (self.source["id"], "relay"))
+        listed = await client.get(route)
+        self.assertEqual(listed.json()["items"][0]["provider_id"], "relay")
+
+        deleted = await client.delete(
+            "/control/api/client-sources/" + self.source["id"],
+            headers=control,
+        )
+        self.assertEqual(deleted.status_code, 200)
+        self.assertIsNone(router.source_provider_override(self.source["id"]))
+        self.assertEqual(saved[-1], (self.source["id"], None))
+
     async def test_copy_key_requires_local_control_request_and_never_caches(self):
         app = self.app(unified=True)
         local = await self.client(app)

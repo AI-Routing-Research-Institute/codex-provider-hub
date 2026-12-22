@@ -108,3 +108,13 @@ test("classic provider cards keep natural row height and left list scroll", () =
   assert.match(source, /meta\.children\.length \|\| provider\.draining_requests \|\| manageProvidersMode/);
   assert.doesNotMatch(html, /id="manage-hint"/);
 });
+
+test("classic session routing separates session and client-source routing tabs", () => {
+  assert.match(html, /id="route-tab-session"/);
+  assert.match(html, /id="route-tab-source"/);
+  assert.match(html, /id="source-route-source"/);
+  assert.match(html, /id="source-route-provider"/);
+  assert.match(source, /\/api\/source-routes/);
+  assert.match(source, /会话路由优先/);
+  assert.match(styles, /\.route-settings-tabs/);
+});

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 import tempfile
 import time
@@ -50,6 +51,8 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parts["history_items"], 1)
         self.assertEqual(parts["user_messages"], 1)
         self.assertEqual(parts["image_count"], 1)
+        self.assertGreater(parts["components"]["images"], 0)
+        self.assertGreater(parts["components"]["conversation"], 0)
         self.assertNotIn("image_bytes_estimate", parts)
         self.assertFalse(_request_traffic_parts(b"not-json")["parsed"])
         chat = _request_traffic_parts(
@@ -58,6 +61,38 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertGreater(chat["components"]["system"], 0)
         self.assertGreater(chat["components"]["conversation"], 0)
+
+    def test_image_node_bytes_are_separated_from_conversation_bytes(self):
+        image = {
+            "type": "input_image",
+            "image_url": "data:image/png;base64," + "A" * 1024,
+        }
+        root = {
+            "model": "test",
+            "input": [{
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "look"},
+                    image,
+                ],
+            }],
+        }
+        body = json.dumps(
+            root,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        parts = _request_traffic_parts(body, root)
+        image_node_bytes = len(
+            json.dumps(
+                image,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        self.assertEqual(parts["components"]["images"], image_node_bytes)
+        self.assertLess(parts["components"]["conversation"], len(body) - image_node_bytes)
+        self.assertEqual(sum(parts["components"].values()), len(body))
 
     async def test_detail_sums_attempt_traffic_and_exposes_retry_sizes(self):
         body = (

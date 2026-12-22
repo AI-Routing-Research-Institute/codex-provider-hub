@@ -105,6 +105,12 @@ let sessionRouteLoading = false;
 let sessionRouteSequence = 0;
 let sessionRouteError = null;
 let sessionRouteLastReadAt = 0;
+let sourceRouteItems = [];
+let sourceRouteSelectedId = "";
+let sourceRouteLoading = false;
+let sourceRouteError = null;
+let sourceRouteLastReadAt = 0;
+let routeSettingsTab = "session";
 let timeRangeTarget = null;
 let timeRangeAnchor = null;
 let timeRangesRestored = false;
@@ -252,6 +258,13 @@ const sessionRoutePopover = document.querySelector("#session-route-popover");
 const sessionRouteSessionSelect = document.querySelector("#session-route-session");
 const sessionRouteProviderSelect = document.querySelector("#session-route-provider");
 const sessionRouteMeta = document.querySelector("#session-route-meta");
+const routeTabSession = document.querySelector("#route-tab-session");
+const routeTabSource = document.querySelector("#route-tab-source");
+const routePanelSession = document.querySelector("#route-panel-session");
+const routePanelSource = document.querySelector("#route-panel-source");
+const sourceRouteSourceSelect = document.querySelector("#source-route-source");
+const sourceRouteProviderSelect = document.querySelector("#source-route-provider");
+const sourceRouteMeta = document.querySelector("#source-route-meta");
 const timeRangePopover = document.querySelector("#time-range-popover");
 const timeRangeTitle = document.querySelector("#time-range-title");
 const timeRangeHint = document.querySelector("#time-range-hint");
@@ -1644,6 +1657,129 @@ async function readSessionRoutes({ quiet = false, force = false } = {}) {
   }
 }
 
+function renderRouteSettingsTab() {
+  const sessionActive = routeSettingsTab === "session";
+  routeTabSession.setAttribute("aria-selected", String(sessionActive));
+  routeTabSource.setAttribute("aria-selected", String(!sessionActive));
+  routePanelSession.hidden = !sessionActive;
+  routePanelSource.hidden = sessionActive;
+  if (!sessionRoutePopover.hidden) positionSessionRoutePopover();
+}
+
+function selectedSourceRouteItem() {
+  return sourceRouteItems.find((item) => item.id === sourceRouteSelectedId) || null;
+}
+
+function renderSourceRouteProviders() {
+  if (!sourceRouteProviderSelect) return;
+  const source = selectedSourceRouteItem();
+  sourceRouteProviderSelect.replaceChildren();
+  if (!source) {
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = "请先选择调用来源";
+    sourceRouteProviderSelect.append(empty);
+    sourceRouteProviderSelect.disabled = true;
+    return;
+  }
+  const current = currentProvider(latestStatus);
+  const following = document.createElement("option");
+  following.value = "";
+  following.textContent = `跟随全局 · ${current?.name || "未选择"}`;
+  sourceRouteProviderSelect.append(following);
+  for (const provider of latestStatus?.providers || []) {
+    const option = document.createElement("option");
+    option.value = provider.provider_id;
+    option.textContent = `固定 · ${provider.name}`;
+    sourceRouteProviderSelect.append(option);
+  }
+  sourceRouteProviderSelect.value = source.provider_id || "";
+  sourceRouteProviderSelect.disabled = false;
+}
+
+function renderSourceRouteSettings() {
+  if (!sourceRouteSourceSelect) return;
+  const previous = sourceRouteSelectedId;
+  sourceRouteSourceSelect.replaceChildren();
+  if (!sourceRouteItems.length) {
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = sourceRouteLoading ? "正在读取调用来源…" : "暂无调用来源";
+    sourceRouteSourceSelect.append(empty);
+    sourceRouteSelectedId = "";
+  } else {
+    if (!sourceRouteItems.some((item) => item.id === previous)) {
+      sourceRouteSelectedId = sourceRouteItems[0].id;
+    }
+    for (const item of sourceRouteItems) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = `${item.name}${item.enabled ? "" : "（已停用）"}`;
+      sourceRouteSourceSelect.append(option);
+    }
+    sourceRouteSourceSelect.value = sourceRouteSelectedId;
+  }
+  renderSourceRouteProviders();
+  sourceRouteMeta.textContent = sourceRouteError
+    || (sourceRouteLoading && sourceRouteItems.length === 0
+      ? "正在读取调用来源…"
+      : `${sourceRouteItems.length} 个调用来源。来源路由作用于该来源的所有请求，会话路由优先。`);
+}
+
+async function readSourceRoutes({ quiet = false, force = false } = {}) {
+  if (sessionRoutePopover.hidden || routeSettingsTab !== "source" || sourceRouteLoading) return;
+  if (!force && sourceRouteLastReadAt > 0 && Date.now() - sourceRouteLastReadAt < SESSION_ROUTE_CACHE_MS) return;
+  sourceRouteLoading = true;
+  sourceRouteError = null;
+  renderSourceRouteSettings();
+  try {
+    const response = await fetchControl(controlUrl("/api/source-routes"), { cache: "no-store" });
+    if (!response.ok) throw new Error(await responseDetail(response, `HTTP ${response.status}`));
+    const payload = await response.json();
+    sourceRouteItems = Array.isArray(payload.items) ? payload.items : [];
+    sourceRouteError = null;
+  } catch (error) {
+    sourceRouteError = error?.message || "无法读取调用来源";
+    if (!quiet) showToast("调用来源路由读取失败", sourceRouteError, "error");
+  } finally {
+    sourceRouteLastReadAt = Date.now();
+    sourceRouteLoading = false;
+    renderSourceRouteSettings();
+  }
+}
+
+async function updateSelectedSourceRoute() {
+  const source = selectedSourceRouteItem();
+  if (!source) return;
+  const previous = source.provider_id || null;
+  const selected = sourceRouteProviderSelect.value || null;
+  sourceRouteProviderSelect.disabled = true;
+  try {
+    const response = await fetch(
+      controlUrl(`/api/source-routes/${encodeURIComponent(source.id)}`),
+      {
+        method: "POST",
+        headers: { ...CONTROL_HEADER, "Content-Type": "application/json" },
+        body: JSON.stringify({ provider_id: selected }),
+        cache: "no-store",
+      },
+    );
+    if (!response.ok) throw new Error(await responseDetail(response, `HTTP ${response.status}`));
+    source.provider_id = selected;
+    renderSourceRouteSettings();
+    showToast(
+      "调用来源路由已保存",
+      selected
+        ? `来自 ${source.name} 的后续请求固定使用 ${latestStatus?.providers?.find((item) => item.provider_id === selected)?.name || selected}。`
+        : `来自 ${source.name} 的后续请求恢复跟随全局供应商。`,
+    );
+  } catch (error) {
+    source.provider_id = previous;
+    renderSourceRouteSettings();
+    showToast("调用来源路由保存失败", error?.message || "本地中转没有接受这次修改。", "error");
+  }
+}
+
 function openSessionRoutePopover() {
   hideRecoveryDetails({ force: true });
   closeProviderHealthPopover();
@@ -1652,8 +1788,10 @@ function openSessionRoutePopover() {
   sessionRoutePopover.hidden = false;
   sessionRoutePopover.classList.add("show");
   sessionRouteSettingsButton.setAttribute("aria-expanded", "true");
+  renderRouteSettingsTab();
   positionSessionRoutePopover();
-  void readSessionRoutes();
+  if (routeSettingsTab === "source") void readSourceRoutes();
+  else void readSessionRoutes();
 }
 
 async function updateSelectedSessionRoute() {
@@ -3444,7 +3582,10 @@ function renderStatus(status) {
   requestTabCount.hidden = Number(status.active_requests || 0) === 0;
   requestTabCount.textContent = String(status.active_requests || 0);
   populateRequestProviders();
-  if (!sessionRoutePopover.hidden) renderSessionRouteProviders();
+  if (!sessionRoutePopover.hidden) {
+    if (routeSettingsTab === "source") renderSourceRouteProviders();
+    else renderSessionRouteProviders();
+  }
   document.querySelector("#auth-state").textContent = current?.has_credentials ? "已安全读取" : "缺失";
   document.querySelector("#wire-api").textContent = current?.wire_api
     ? (current.wire_api === "responses" ? "Responses · SSE" : current.wire_api === "anthropic_messages" ? "Messages · SSE" : escapeText(current.wire_api))
@@ -3530,7 +3671,10 @@ async function readStatus({ quiet = false, force = false } = {}) {
       renderStatus(status);
       if (!document.querySelector("#requests-view").hidden) {
         void readRequests({ refresh: true, quiet: true });
-        if (!sessionRoutePopover.hidden) void readSessionRoutes({ quiet: true });
+        if (!sessionRoutePopover.hidden) {
+          if (routeSettingsTab === "source") void readSourceRoutes({ quiet: true });
+          else void readSessionRoutes({ quiet: true });
+        }
       }
     }
   } catch (error) {
@@ -4742,7 +4886,10 @@ document.querySelector("#requests-refresh").addEventListener(
   "click",
   () => {
     void readRequests({ reset: true });
-    if (!sessionRoutePopover.hidden) void readSessionRoutes({ quiet: true, force: true });
+    if (!sessionRoutePopover.hidden) {
+      if (routeSettingsTab === "source") void readSourceRoutes({ quiet: true, force: true });
+      else void readSessionRoutes({ quiet: true, force: true });
+    }
   },
 );
 sessionRouteSettingsButton.addEventListener("click", () => {
@@ -4753,11 +4900,26 @@ sessionRouteSettingsButton.addEventListener("click", () => {
   }
 });
 document.querySelector("#session-route-close").addEventListener("click", closeSessionRoutePopover);
+routeTabSession.addEventListener("click", () => {
+  routeSettingsTab = "session";
+  renderRouteSettingsTab();
+  void readSessionRoutes();
+});
+routeTabSource.addEventListener("click", () => {
+  routeSettingsTab = "source";
+  renderRouteSettingsTab();
+  void readSourceRoutes();
+});
 sessionRouteSessionSelect.addEventListener("change", () => {
   sessionRouteSelectedKey = sessionRouteSessionSelect.value;
   renderSessionRouteProviders();
 });
 sessionRouteProviderSelect.addEventListener("change", () => void updateSelectedSessionRoute());
+sourceRouteSourceSelect.addEventListener("change", () => {
+  sourceRouteSelectedId = sourceRouteSourceSelect.value;
+  renderSourceRouteProviders();
+});
+sourceRouteProviderSelect.addEventListener("change", () => void updateSelectedSourceRoute());
 requestTableShell.addEventListener("scroll", () => {
   const remaining = requestTableShell.scrollHeight
     - requestTableShell.scrollTop

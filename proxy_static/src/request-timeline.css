@@ -65,6 +65,7 @@ dialog.rt-panel { position:fixed; inset:0 0 auto auto; width:min(464px, 100vw); 
 .rt-breakdown-segment.system, .rt-legend-swatch.system { background:#e5ad55; }
 .rt-breakdown-segment.tools, .rt-legend-swatch.tools { background:#a987dc; }
 .rt-breakdown-segment.conversation, .rt-legend-swatch.conversation { background:var(--teal); }
+.rt-breakdown-segment.images, .rt-legend-swatch.images { background:#75a7ef; }
 .rt-breakdown-segment.other, .rt-legend-swatch.other { background:#8d9bad; }
 .rt-traffic-legend { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; margin-top:11px; }
 .rt-legend-item { min-width:0; display:grid; grid-template-columns:8px minmax(0,1fr) auto auto; align-items:center; gap:6px; font-size:11px; }

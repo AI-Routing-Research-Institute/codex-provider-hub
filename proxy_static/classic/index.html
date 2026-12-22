@@ -436,9 +436,20 @@
   <div id="active-sessions-popover" class="active-sessions-popover" role="tooltip" aria-label="当前运行的会话"></div>
   <div id="session-route-popover" class="session-route-popover" role="dialog" aria-modal="false" aria-label="设置会话路由" hidden>
     <div class="session-route-heading"><strong>设置会话路由</strong><button id="session-route-close" class="usage-history-close" type="button" title="关闭会话路由设置" aria-label="关闭会话路由设置">×</button></div>
-    <label class="session-route-field"><span>会话</span><select id="session-route-session"><option value="">正在读取会话…</option></select></label>
-    <label class="session-route-field"><span>后续供应商</span><select id="session-route-provider" disabled><option value="">请先选择会话</option></select></label>
-    <p id="session-route-meta" class="session-route-meta">只显示最近 7 天的 Codex 会话，活跃会话优先。</p>
+    <div class="route-settings-tabs" role="tablist" aria-label="路由范围">
+      <button id="route-tab-session" type="button" role="tab" aria-selected="true" aria-controls="route-panel-session">会话路由</button>
+      <button id="route-tab-source" type="button" role="tab" aria-selected="false" aria-controls="route-panel-source">调用来源路由</button>
+    </div>
+    <section id="route-panel-session" class="route-settings-panel" role="tabpanel" aria-labelledby="route-tab-session">
+      <label class="session-route-field"><span>会话</span><select id="session-route-session"><option value="">正在读取会话…</option></select></label>
+      <label class="session-route-field"><span>后续供应商</span><select id="session-route-provider" disabled><option value="">请先选择会话</option></select></label>
+      <p id="session-route-meta" class="session-route-meta">只显示最近 7 天的 Codex 会话，活跃会话优先。</p>
+    </section>
+    <section id="route-panel-source" class="route-settings-panel" role="tabpanel" aria-labelledby="route-tab-source" hidden>
+      <label class="session-route-field"><span>调用来源</span><select id="source-route-source"><option value="">正在读取调用来源…</option></select></label>
+      <label class="session-route-field"><span>后续供应商</span><select id="source-route-provider" disabled><option value="">请先选择调用来源</option></select></label>
+      <p id="source-route-meta" class="session-route-meta">来源路由作用于该来源的所有请求；已设置会话路由时，会话路由优先。</p>
+    </section>
   </div>
   <div id="time-range-popover" class="time-range-popover" role="dialog" aria-modal="false" aria-labelledby="time-range-title" hidden>
     <div class="time-range-heading"><div><strong id="time-range-title">自定义时间范围</strong><span id="time-range-hint">精确到秒</span></div><button id="time-range-close" class="usage-history-close" type="button" title="关闭自定义时间" aria-label="关闭自定义时间">×</button></div>

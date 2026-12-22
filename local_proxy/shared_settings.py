@@ -122,6 +122,7 @@ def default_protocol_settings() -> dict[str, Any]:
         "backup_provider_ids": [],
         "hidden_provider_ids": [],
         "session_provider_overrides": {},
+        "source_provider_overrides": {},
         "show_provider_launch_command": True,
         "show_status_upload": True,
         "show_monitor_management": True,
@@ -264,6 +265,16 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
             and isinstance(provider_id, str)
             and provider_id.strip()
         }
+    source_overrides = payload.get("source_provider_overrides")
+    if isinstance(source_overrides, dict):
+        settings["source_provider_overrides"] = {
+            source_id: provider_id.strip()
+            for source_id, provider_id in list(source_overrides.items())[:1000]
+            if isinstance(source_id, str)
+            and 1 <= len(source_id) <= 128
+            and isinstance(provider_id, str)
+            and provider_id.strip()
+        }
     show_launch_command = payload.get("show_provider_launch_command")
     if isinstance(show_launch_command, bool):
         settings["show_provider_launch_command"] = show_launch_command
@@ -307,6 +318,16 @@ def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
             for thread_id, provider_id in list(overrides.items())[-1000:]
             if isinstance(thread_id, str)
             and 1 <= len(thread_id) <= 256
+            and isinstance(provider_id, str)
+            and provider_id.strip()
+        }
+    source_overrides = settings.get("source_provider_overrides")
+    if isinstance(source_overrides, dict):
+        normalized["source_provider_overrides"] = {
+            source_id: provider_id.strip()
+            for source_id, provider_id in list(source_overrides.items())[-1000:]
+            if isinstance(source_id, str)
+            and 1 <= len(source_id) <= 128
             and isinstance(provider_id, str)
             and provider_id.strip()
         }
