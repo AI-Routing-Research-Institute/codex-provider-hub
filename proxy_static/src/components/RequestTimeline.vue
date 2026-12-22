@@ -125,7 +125,7 @@ const trafficCaption = computed(() => {
   return attempts ? `流量已记录 ${attempts} 次尝试 · 不含请求头` : '仅统计正文，不含请求头'
 })
 const requestParts = computed(() => {
-  const labels = { system: '系统指令', tools: '工具定义', conversation: '会话内容', other: '其他字段' }
+  const labels = { system: '系统指令', tools: '工具定义', conversation: '会话内容', images: '图像', other: '其他字段' }
   return Object.entries(current.value.request_parts?.components || {})
     .filter(([key, value]) => key in labels && Number.isFinite(Number(value)))
     .map(([key, value]) => ({ key, label: labels[key], value: Number(value) }))

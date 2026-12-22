@@ -92,6 +92,30 @@ class FailoverRouterTests(unittest.TestCase):
         self.assertEqual(routes.session_provider_override("fixed"), "b")
         self.assertEqual(routes.current_provider().provider_id, "d")
 
+    def test_source_override_routes_requests_and_session_override_wins(self):
+        routes = router()
+        routes.set_source_provider_override("source-a", "b")
+        source_request = routes.begin_request(source_id="source-a")
+        self.assertEqual(source_request.provider.provider_id, "b")
+        self.assertIsNone(source_request.session_provider_id)
+        self.assertEqual(source_request.source_provider_id, "b")
+        routes.finish_request(source_request, status_code=200)
+
+        routes.set_session_provider_override("thread-a", "c")
+        session_request = routes.begin_request(thread_id="thread-a", source_id="source-a")
+        self.assertEqual(session_request.provider.provider_id, "c")
+        self.assertEqual(session_request.session_provider_id, "c")
+        self.assertIsNone(session_request.source_provider_id)
+        routes.finish_request(session_request, status_code=200)
+
+    def test_source_override_can_be_cleared_and_is_not_used_after_removal(self):
+        routes = router()
+        routes.set_source_provider_override("source-a", "b")
+        routes.set_source_provider_override("source-a", None)
+        request = routes.begin_request(source_id="source-a")
+        self.assertEqual(request.provider.provider_id, "d")
+        routes.finish_request(request, status_code=200)
+
     def test_session_cycle_preserves_membership_and_protocol_filter(self):
         routes = router()
         for bound, eligible, expected in (
@@ -172,6 +196,7 @@ class FailoverRouterTests(unittest.TestCase):
                 snapshot = routes.begin_request()
                 routes.record_outcome(snapshot, transient_failure=True, policy=policy)
                 routes.finish_request(snapshot, status_code=502)
+            routes.select("d")
             snapshot = routes.begin_request(failover_enabled=True)
             self.assertGreater(snapshot.cooldown_wait_seconds, 0)
             now[0] += snapshot.cooldown_wait_seconds + 1
@@ -181,8 +206,51 @@ class FailoverRouterTests(unittest.TestCase):
                 max_attempts_per_provider=2,
                 allow_current_after_cooldown=True,
             )
-            self.assertFalse(changed)
+            self.assertTrue(changed)
             self.assertEqual(resumed.provider.provider_id, "a")
+
+    def test_without_backup_provider_circuit_does_not_delay_new_or_retry_requests(self):
+        routes = router(backups=())
+        policy = RetryPolicy(circuit_failure_threshold=1, circuit_cooldown_seconds=300)
+        now = [1000.0]
+        with patch("local_proxy.core.time.monotonic", side_effect=lambda: now[0]):
+            failed = routes.begin_request()
+            routes.record_retry_failure(failed, policy=policy)
+            routes.finish_request(failed, status_code=503)
+
+            new_request = routes.begin_request()
+            self.assertEqual(new_request.cooldown_wait_seconds, 0)
+            current_retry, changed = routes.route_retry_to_current(new_request)
+            self.assertFalse(changed)
+            self.assertEqual(current_retry.cooldown_wait_seconds, 0)
+            pool_retry, changed = routes.route_retry_to_backup(
+                new_request,
+                attempts_on_provider=2,
+                max_attempts_per_provider=2,
+            )
+            self.assertFalse(changed)
+            self.assertEqual(pool_retry.cooldown_wait_seconds, 0)
+            routes.finish_request(new_request, status_code=503)
+
+    def test_no_alternative_backup_candidate_does_not_use_long_cooldown(self):
+        cases = (
+            ("only-current-is-in-pool", (provider("d", current=True),), ("d",)),
+            (
+                "backup-without-credentials",
+                (provider("d", current=True), provider("a", credentials=False)),
+                ("a",),
+            ),
+        )
+        for label, providers, backups in cases:
+            with self.subTest(case=label):
+                routes = ProviderRouter(providers, backup_provider_ids=backups)
+                policy = RetryPolicy(circuit_failure_threshold=1)
+                failed = routes.begin_request()
+                routes.record_retry_failure(failed, policy=policy)
+                routes.finish_request(failed, status_code=503)
+                retry = routes.begin_request(failover_enabled=True)
+                self.assertEqual(retry.cooldown_wait_seconds, 0)
+                routes.finish_request(retry, status_code=503)
 
     def test_retry_failures_progress_cooldown_until_provider_succeeds(self):
         routes = router(backups=("a",))
@@ -560,6 +628,33 @@ class FailoverForwardTests(unittest.IsolatedAsyncioTestCase):
         second = await client.post("/v1/responses", json={"model": "test"})
         self.assertEqual(second.content, b"ok")
         self.assertEqual(calls, ["d", "a", "a"])
+
+    async def test_without_backup_pool_keeps_configured_retry_delay_after_circuit_opens(self):
+        routes = router(backups=())
+        calls = []
+        delays = []
+
+        async def upstream(request):
+            calls.append(request.url.host)
+            return httpx.Response(503) if len(calls) == 1 else httpx.Response(200, content=b"ok")
+
+        async def retry_sleep(delay):
+            delays.append(delay)
+
+        policy = RetryPolicy(
+            enabled=True,
+            failover_enabled=False,
+            max_attempts=2,
+            delay_seconds=2,
+            strategy="fixed",
+            circuit_failure_threshold=1,
+            circuit_cooldown_seconds=300,
+        )
+        client = await self.client(routes, upstream, policy, retry_sleep=retry_sleep)
+        response = await client.post("/v1/responses", json={"model": "test"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(delays, [2])
 
     async def test_connection_failure_switches(self):
         calls = []

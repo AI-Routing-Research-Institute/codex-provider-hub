@@ -179,7 +179,7 @@ def source_usage_snapshot(usage_stores, *, now=None):
     return totals
 
 
-def register_source_routes(app, prefix, store, usage_stores=()):
+def register_source_routes(app, prefix, store, usage_stores=(), on_deleted=None):
     @app.get(prefix + "/api/client-sources")
     async def list_sources():
         headers = {"Cache-Control": "no-store"}
@@ -217,6 +217,8 @@ def register_source_routes(app, prefix, store, usage_stores=()):
         try:
             if request.method == "DELETE":
                 await asyncio.to_thread(store.delete, source_id)
+                if on_deleted is not None:
+                    on_deleted(source_id)
                 return {"deleted": True}
             chunks, size = [], 0
             async for chunk in request.stream():

@@ -166,12 +166,26 @@ def build_claude_profile(
     router = ProviderRouter(
         providers,
         current_provider_id=preferred_id,
+        source_provider_overrides=settings.get("source_provider_overrides", {}),
         backup_provider_ids=eligible_backup_ids,
     )
 
     def persist(**changes: Any) -> None:
         with settings_lock:
             settings.update(changes, schema_version=SETTINGS_VERSION)
+            save_settings(settings, active_settings_path)
+
+    def persist_source_provider_override(source_id: str, provider_id: str | None) -> None:
+        with settings_lock:
+            overrides = dict(settings.get("source_provider_overrides", {}))
+            if provider_id is None:
+                overrides.pop(source_id, None)
+            else:
+                overrides.pop(source_id, None)
+                overrides[source_id] = provider_id
+                if len(overrides) > 1000:
+                    overrides = dict(list(overrides.items())[-1000:])
+            settings.update(source_provider_overrides=overrides, schema_version=SETTINGS_VERSION)
             save_settings(settings, active_settings_path)
 
     def apply_database(source: Path, loaded: tuple) -> None:
@@ -236,6 +250,7 @@ def build_claude_profile(
         protocol_adapter=ClaudeMessagesProtocol(),
         allowed_proxy_paths=frozenset({"messages", "messages/count_tokens"}),
         reload_providers=prepared_providers,
+        on_source_provider_override_changed=persist_source_provider_override,
         on_provider_selected=lambda provider_id: persist(selected_provider_id=provider_id),
         hidden_provider_ids=settings.get("hidden_provider_ids", ()),
         backup_provider_ids=eligible_backup_ids,

@@ -130,6 +130,16 @@ class LocalProxySettingsTests(unittest.TestCase):
                 {"thread-fixture": "provider-b"},
             )
 
+    def test_source_provider_overrides_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "settings.json"
+            path.write_text(
+                json.dumps({"source_provider_overrides": {"source-a": " provider-b "}}),
+                encoding="utf-8",
+            )
+            settings = load_codex_settings(path)
+            self.assertEqual(settings["source_provider_overrides"], {"source-a": "provider-b"})
+
     def test_default_data_files_use_fixed_home_directory(self) -> None:
         self.assertEqual(data_directory().name, ".codex-local-proxy")
         self.assertEqual(settings_path(), data_directory() / "shared-settings.json")

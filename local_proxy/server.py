@@ -120,6 +120,7 @@ class ProxyProfile:
     reload_providers: Callable[[], tuple[ProxyProvider, ...]] | None = None
     on_provider_selected: Callable[[str], None] | None = None
     on_session_provider_override_changed: Callable[[str, str | None], None] | None = None
+    on_source_provider_override_changed: Callable[[str, str | None], None] | None = None
     hidden_provider_ids: Iterable[str] = ()
     backup_provider_ids: Iterable[str] | None = None
     provider_order: Iterable[str] = ()
@@ -269,8 +270,17 @@ def create_unified_proxy_app(
     source_store = client_source_store or ClientSourceStore()
     app.add_middleware(ProxyNetworkMiddleware, allow_lan_access=allow_lan_access, client_source_store=source_store)
     usage_stores = (codex.usage_store, claude.usage_store)
-    register_source_routes(app, "/control/codex", source_store, usage_stores)
-    register_source_routes(app, "/control/claude", source_store, usage_stores)
+
+    def clear_deleted_source_routes(source_id: str) -> None:
+        for profile in profiles.values():
+            if profile.router.source_provider_override(source_id) is None:
+                continue
+            profile.router.set_source_provider_override(source_id, None)
+            if profile.on_source_provider_override_changed is not None:
+                profile.on_source_provider_override_changed(source_id, None)
+
+    register_source_routes(app, "/control/codex", source_store, usage_stores, clear_deleted_source_routes)
+    register_source_routes(app, "/control/claude", source_store, usage_stores, clear_deleted_source_routes)
 
     @app.get("/healthz")
     async def health() -> dict[str, Any]:
@@ -313,6 +323,7 @@ def create_unified_proxy_app(
             on_shutdown_requested=on_shutdown_requested,
             update_controller=update_controller,
             runtime_diagnostics=runtime_diagnostics,
+            client_source_store=source_store,
         )
 
     @app.api_route(
@@ -411,6 +422,7 @@ def _register_control_routes(
     on_shutdown_requested: Callable[[], None] | None,
     update_controller: Any | None = None,
     runtime_diagnostics: RuntimeDiagnostics | None = None,
+    client_source_store: ClientSourceStore | None = None,
 ) -> None:
     def public_status(
         window: str = "today",
@@ -835,6 +847,57 @@ def _register_control_routes(
             return JSONResponse(status_code=503, content={"detail": "无法保存会话路由"})
         return JSONResponse(
             content={"session_key": session_key, "provider_id": provider_id},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def control_source_routes():
+        if client_source_store is None:
+            return JSONResponse(status_code=503, content={"detail": "调用来源不可用"})
+        overrides = profile.router.source_provider_overrides()
+        return JSONResponse(
+            content={
+                "items": [
+                    {**item, "provider_id": overrides.get(item["id"])}
+                    for item in client_source_store.list()
+                ]
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def control_source_route(source_id: str, request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if client_source_store is None or not re.fullmatch(r"[0-9a-f]{32}", source_id):
+            return JSONResponse(status_code=404, content={"detail": "未找到该调用来源"})
+        source = next((item for item in client_source_store.list() if item["id"] == source_id), None)
+        if source is None:
+            return JSONResponse(status_code=404, content={"detail": "未找到该调用来源"})
+        try:
+            payload = await request.json()
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return JSONResponse(status_code=422, content={"detail": "调用来源路由格式无效"})
+        provider_id = payload.get("provider_id") if isinstance(payload, dict) else ...
+        if provider_id is ... or (provider_id is not None and not isinstance(provider_id, str)):
+            return JSONResponse(status_code=422, content={"detail": "provider_id 必须是字符串或 null"})
+        if provider_id is not None:
+            candidate = next(
+                (provider for provider in profile.router.providers() if provider.provider_id == provider_id),
+                None,
+            )
+            if candidate is None:
+                return JSONResponse(status_code=404, content={"detail": "供应商不存在"})
+            if profile.provider_selectable is not None and not profile.provider_selectable(candidate):
+                return JSONResponse(status_code=409, content={"detail": "该供应商与当前协议不兼容"})
+        previous = profile.router.source_provider_override(source_id)
+        try:
+            profile.router.set_source_provider_override(source_id, provider_id)
+            if profile.on_source_provider_override_changed is not None:
+                profile.on_source_provider_override_changed(source_id, provider_id)
+        except (OSError, ValueError, sqlite3.Error):
+            profile.router.set_source_provider_override(source_id, previous)
+            return JSONResponse(status_code=503, content={"detail": "无法保存调用来源路由"})
+        return JSONResponse(
+            content={"source_id": source_id, "provider_id": provider_id},
             headers={"Cache-Control": "no-store"},
         )
 
@@ -1549,6 +1612,8 @@ def _register_control_routes(
         methods=["POST"],
         include_in_schema=False,
     )
+    app.add_api_route(f"{prefix}/api/source-routes", control_source_routes, methods=["GET"], include_in_schema=False)
+    app.add_api_route(f"{prefix}/api/source-routes/{{source_id}}", control_source_route, methods=["POST"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/retry-policy", control_retry_policy, methods=["POST"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/masking/settings", control_masking_settings, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/masking/settings", control_masking_update, methods=["PUT"], include_in_schema=False)

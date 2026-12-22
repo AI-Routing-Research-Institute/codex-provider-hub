@@ -3009,7 +3009,48 @@ def _request_traffic_parts(payload: bytes, root: Any | None = None) -> dict[str,
                     pass
         return size
 
-    groups: dict[str, int] = {"system": 0, "tools": 0, "conversation": 0, "other": 0}
+    groups: dict[str, int] = {
+        "system": 0,
+        "tools": 0,
+        "conversation": 0,
+        "images": 0,
+        "other": 0,
+    }
+    image_count = 0
+
+    def encoded_size_without_image_nodes(value: Any) -> tuple[int, int, int]:
+        plain_size = image_size = count = 0
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                item_type = item.get("type")
+                if item_type in {"input_image", "image_url", "image"} or "image_url" in item:
+                    image_size += encoded_size(item)
+                    count += 1
+                    continue
+                plain_size += 2 + max(0, len(item) - 1)
+                for key, nested in item.items():
+                    plain_size += encoded_string_size(key) + 1
+                    pending.append(nested)
+            elif isinstance(item, list):
+                plain_size += 2 + max(0, len(item) - 1)
+                pending.extend(item)
+            elif isinstance(item, str):
+                plain_size += encoded_string_size(item)
+            elif item is None:
+                plain_size += 4
+            elif item is True:
+                plain_size += 4
+            elif item is False:
+                plain_size += 5
+            elif isinstance(item, (int, float)):
+                try:
+                    plain_size += len(json.dumps(item, allow_nan=False).encode("ascii"))
+                except (TypeError, ValueError):
+                    pass
+        return plain_size, image_size, count
+
     for key, value in root.items():
         normalized = str(key).casefold()
         if normalized in {"input", "messages", "prompt"} and isinstance(value, list):
@@ -3024,9 +3065,13 @@ def _request_traffic_parts(payload: bytes, root: Any | None = None) -> dict[str,
                     if isinstance(item, dict) else ""
                 )
                 group = "system" if role in {"system", "developer"} else "conversation"
-                groups[group] += encoded_size(item)
+                plain_size, image_size, count = encoded_size_without_image_nodes(item)
+                groups[group] += plain_size
+                groups["images"] += image_size
+                image_count += count
             continue
-        property_size = encoded_string_size(key) + 1 + encoded_size(value)
+        plain_size, image_size, count = encoded_size_without_image_nodes(value)
+        property_size = encoded_string_size(key) + 1 + plain_size
         target = (
             "system" if normalized in {"instructions", "system"}
             else "tools" if normalized in {"tools", "tool_choice", "functions"}
@@ -3034,6 +3079,9 @@ def _request_traffic_parts(payload: bytes, root: Any | None = None) -> dict[str,
             else "other"
         )
         groups[target] += property_size
+        groups["images"] += image_size
+        if normalized in {"input", "messages", "prompt"}:
+            image_count += count
     groups["other"] += 2 + max(0, len(root) - 1)  # top-level braces and separators
     estimated_total = sum(groups.values())
     if estimated_total > len(payload) and estimated_total:
@@ -3042,23 +3090,6 @@ def _request_traffic_parts(payload: bytes, root: Any | None = None) -> dict[str,
     groups["other"] += max(0, len(payload) - sum(groups.values()))
     result["components"] = groups
 
-    image_count = 0
-
-    def scan_images(value: Any) -> None:
-        nonlocal image_count
-        if isinstance(value, dict):
-            item_type = value.get("type")
-            image_node = item_type in {"input_image", "image_url", "image"} or "image_url" in value
-            if image_node:
-                image_count += 1
-                return
-            for nested in value.values():
-                scan_images(nested)
-        elif isinstance(value, list):
-            for nested in value:
-                scan_images(nested)
-
-    scan_images(root.get("input", root.get("messages", [])))
     result["image_count"] = image_count
     messages = root.get("input", root.get("messages"))
     if isinstance(messages, list):
@@ -3281,6 +3312,7 @@ class RouteSnapshot:
     started_at: float
     started_wall_at: float
     session_provider_id: str | None = None
+    source_provider_id: str | None = None
     attempt_started_at: float | None = None
     failover_provider_ids: tuple[str, ...] = ()
     failover_cursor: int = -1
@@ -3693,6 +3725,7 @@ class ProviderRouter:
         providers: Iterable[ProxyProvider],
         current_provider_id: str | None = None,
         session_provider_overrides: Mapping[str, str] | None = None,
+        source_provider_overrides: Mapping[str, str] | None = None,
         backup_provider_ids: Iterable[str] = (),
     ) -> None:
         self._lock = threading.RLock()
@@ -3732,6 +3765,14 @@ class ProviderRouter:
             and isinstance(provider_id, str)
             and provider_id
         }
+        self._source_provider_overrides = {
+            str(source_id): str(provider_id)
+            for source_id, provider_id in (source_provider_overrides or {}).items()
+            if isinstance(source_id, str)
+            and source_id
+            and isinstance(provider_id, str)
+            and provider_id
+        }
         self.replace_providers(providers, preferred_id=current_provider_id)
 
     @staticmethod
@@ -3741,6 +3782,18 @@ class ProviderRouter:
     @classmethod
     def _provider_state_key(cls, snapshot: RouteSnapshot) -> str:
         return cls._credential_state_key(snapshot.provider.provider_id, snapshot.credential_index)
+
+    def _has_backup_provider_locked(
+        self,
+        current_provider_id: str,
+        provider_ids: Iterable[str],
+    ) -> bool:
+        return any(
+            provider_id != current_provider_id
+            and (provider := self._providers.get(provider_id)) is not None
+            and provider.has_credentials
+            for provider_id in provider_ids
+        )
 
     def set_request_session_context(self, snapshot: RouteSnapshot, context: Mapping[str, Any]) -> None:
         with self._lock:
@@ -3832,6 +3885,7 @@ class ProviderRouter:
         self,
         *,
         thread_id: str | None = None,
+        source_id: str | None = None,
         lifecycle: ForwardRequestLifecycle | None = None,
         failover_enabled: bool = False,
         eligible_provider_ids: Iterable[str] | None = None,
@@ -3842,7 +3896,13 @@ class ProviderRouter:
                 if eligible_provider_ids is None
                 else frozenset(eligible_provider_ids)
             )
-            override_id = self._session_provider_overrides.get(thread_id or "")
+            session_override_id = self._session_provider_overrides.get(thread_id or "")
+            source_override_id = (
+                None
+                if session_override_id is not None
+                else self._source_provider_overrides.get(source_id or "")
+            )
+            override_id = session_override_id or source_override_id
             selected_provider = (
                 self._providers.get(override_id)
                 if override_id is not None
@@ -3914,13 +3974,17 @@ class ProviderRouter:
                         cooldown_wait, failover_cursor, provider, credential_index = min(
                             open_delays, key=lambda item: item[0]
                         )
+                        if not self._has_backup_provider_locked(
+                            selected_provider.provider_id,
+                            configured_backups,
+                        ):
+                            cooldown_wait = 0.0
                     else:
                         raise ProviderConfigurationError("备用供应商中没有可用的认证配置")
                 else:
                     failover_cursor, provider, credential_index = available[0]
                     cooldown_wait = 0.0
             else:
-                open_delays = []
                 credential_index = 0
                 cooldown_wait = 0.0
                 for candidate_index in range(max(1, len(provider.credentials))):
@@ -3929,7 +3993,6 @@ class ProviderRouter:
                         0.0,
                     )
                     if open_until > now:
-                        open_delays.append(open_until - now)
                         continue
                     credential_index = candidate_index
                     break
@@ -3940,7 +4003,9 @@ class ProviderRouter:
                             self._credential_state_key(provider.provider_id, index), now
                         ),
                     )
-                    cooldown_wait = min(open_delays) if open_delays else 0.0
+                    # A cooling credential alone must not extend the normal retry
+                    # cadence when no distinct backup provider can take over.
+                    cooldown_wait = 0.0
             provider = provider.with_credential(credential_index) if provider.credentials else provider
             self._active[provider.provider_id] = self._active.get(provider.provider_id, 0) + 1
             self._total_requests += 1
@@ -3950,7 +4015,8 @@ class ProviderRouter:
                 provider=provider,
                 started_at=time.monotonic(),
                 started_wall_at=time.time(),
-                session_provider_id=override_id,
+                session_provider_id=session_override_id,
+                source_provider_id=source_override_id,
                 failover_provider_ids=failover_provider_ids,
                 failover_cursor=failover_cursor,
                 failover_enabled=failover_enabled,
@@ -4104,6 +4170,40 @@ class ProviderRouter:
         with self._lock:
             return dict(self._session_provider_overrides)
 
+    def source_provider_override(self, source_id: str | None) -> str | None:
+        if not source_id:
+            return None
+        with self._lock:
+            return self._source_provider_overrides.get(source_id)
+
+    def set_source_provider_override(
+        self,
+        source_id: str,
+        provider_id: str | None,
+    ) -> None:
+        with self._lock:
+            if provider_id is None:
+                self._source_provider_overrides.pop(source_id, None)
+                return
+            if provider_id not in self._providers:
+                raise KeyError(provider_id)
+            self._source_provider_overrides[source_id] = provider_id
+
+    def source_provider_overrides(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._source_provider_overrides)
+
+    def effective_provider_override(
+        self,
+        thread_id: str | None,
+        source_id: str | None = None,
+    ) -> str | None:
+        with self._lock:
+            session_override_id = self._session_provider_overrides.get(thread_id or "")
+            if session_override_id is not None:
+                return session_override_id
+            return self._source_provider_overrides.get(source_id or "")
+
     def thread_id_for_session_key(self, session_key: str) -> str | None:
         with self._lock:
             for detail in self._active_request_details.values():
@@ -4117,11 +4217,18 @@ class ProviderRouter:
     ) -> tuple[RouteSnapshot, bool]:
         with self._lock:
             detail = self._active_request_details.get(snapshot.request_id)
-            override_id = (
-                self._session_provider_overrides.get(detail.thread_id or "")
-                if detail is not None
-                else snapshot.session_provider_id
+            context = self._active_session_contexts.get(snapshot.request_id, {})
+            thread_id = detail.thread_id if detail is not None else None
+            session_override_id = self._session_provider_overrides.get(thread_id or "")
+            source_override_id = (
+                None
+                if session_override_id is not None
+                else self._source_provider_overrides.get(context.get("source_id", ""))
             )
+            override_id = session_override_id or source_override_id
+            if detail is None and override_id is None:
+                override_id = snapshot.session_provider_id or snapshot.source_provider_id
+                source_override_id = snapshot.source_provider_id
             provider = (
                 self._providers.get(override_id)
                 if override_id is not None
@@ -4136,14 +4243,12 @@ class ProviderRouter:
                 if provider.provider_id == snapshot.provider.provider_id
                 else 0
             )
-            open_delays = []
             for offset in range(credential_count):
                 credential_index = (start_index + offset) % credential_count
                 open_until = self._circuit_open_until.get(
                     self._credential_state_key(provider.provider_id, credential_index), 0.0
                 )
                 if open_until > now:
-                    open_delays.append(open_until - now)
                     continue
                 selected = provider.with_credential(credential_index) if provider.credentials else provider
                 if provider.provider_id == snapshot.provider.provider_id:
@@ -4152,20 +4257,28 @@ class ProviderRouter:
                         snapshot,
                         provider=selected,
                         credential_index=credential_index,
-                        session_provider_id=override_id,
+                        session_provider_id=session_override_id,
+                        source_provider_id=source_override_id,
                         cooldown_wait_seconds=0.0,
                     ), changed
-                routed = self._move_request_provider(snapshot, selected, session_provider_id=override_id)
+                routed = self._move_request_provider(
+                    snapshot,
+                    selected,
+                    session_provider_id=session_override_id,
+                )
                 return replace(
                     routed,
                     provider=selected,
                     credential_index=credential_index,
-                    session_provider_id=override_id,
+                    session_provider_id=session_override_id,
+                    source_provider_id=source_override_id,
                     cooldown_wait_seconds=0.0,
                 ), True
             return replace(
                 snapshot,
-                cooldown_wait_seconds=min(open_delays) if open_delays else 0.0,
+                # With no configured backup pool, this router path is a key
+                # rotation check. Let the normal retry delay drive the next try.
+                cooldown_wait_seconds=0.0,
             ), False
 
     def route_retry_to_backup(
@@ -4206,10 +4319,16 @@ class ProviderRouter:
                         credential_index=credential_index,
                         cooldown_wait_seconds=0.0,
                     ), True
-            if not snapshot.failover_enabled or not snapshot.failover_provider_ids:
+            if (
+                not snapshot.failover_enabled
+                or not self._has_backup_provider_locked(
+                    snapshot.provider.provider_id,
+                    snapshot.failover_provider_ids,
+                )
+            ):
                 return replace(
                     snapshot,
-                    cooldown_wait_seconds=min(open_delays) if open_delays else 0.0,
+                    cooldown_wait_seconds=0.0,
                 ), False
             count = len(snapshot.failover_provider_ids)
             for offset in range(1, count + 1):
@@ -4241,7 +4360,7 @@ class ProviderRouter:
                 return replace(snapshot, cooldown_wait_seconds=0.0), False
             return replace(
                 snapshot,
-                cooldown_wait_seconds=min(open_delays) if open_delays else 0.0,
+                cooldown_wait_seconds=0.0,
             ), False
 
     def _move_request_provider(
@@ -4544,6 +4663,7 @@ def create_proxy_app(
     reload_providers: Callable[[], tuple[ProxyProvider, ...]] | None = None,
     on_provider_selected: Callable[[str], None] | None = None,
     on_session_provider_override_changed: Callable[[str, str | None], None] | None = None,
+    on_source_provider_override_changed: Callable[[str, str | None], None] | None = None,
     hidden_provider_ids: Iterable[str] = (),
     backup_provider_ids: Iterable[str] | None = None,
     provider_order: Iterable[str] = (),
@@ -4685,7 +4805,21 @@ def create_proxy_app(
     )
     source_store = client_source_store or ClientSourceStore()
     app.add_middleware(ProxyNetworkMiddleware, allow_lan_access=allow_lan_access, client_source_store=source_store)
-    register_source_routes(app, "/control", source_store, (usage_store,))
+
+    def clear_deleted_source_route(source_id: str) -> None:
+        if router.source_provider_override(source_id) is None:
+            return
+        router.set_source_provider_override(source_id, None)
+        if on_source_provider_override_changed is not None:
+            on_source_provider_override_changed(source_id, None)
+
+    register_source_routes(
+        app,
+        "/control",
+        source_store,
+        (usage_store,),
+        clear_deleted_source_route,
+    )
 
     @app.get("/healthz")
     async def health() -> dict[str, Any]:
@@ -5055,6 +5189,57 @@ def create_proxy_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/control/api/source-routes", include_in_schema=False)
+    async def control_source_routes():
+        overrides = router.source_provider_overrides()
+        return JSONResponse(
+            content={
+                "items": [
+                    {**item, "provider_id": overrides.get(item["id"])}
+                    for item in source_store.list()
+                ]
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/control/api/source-routes/{source_id}", include_in_schema=False)
+    async def control_source_route(source_id: str, request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        if not re.fullmatch(r"[0-9a-f]{32}", source_id):
+            return JSONResponse(status_code=404, content={"detail": "未找到该调用来源"})
+        source = next((item for item in source_store.list() if item["id"] == source_id), None)
+        if source is None:
+            return JSONResponse(status_code=404, content={"detail": "未找到该调用来源"})
+        try:
+            payload = await request.json()
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return JSONResponse(status_code=422, content={"detail": "调用来源路由格式无效"})
+        provider_id = payload.get("provider_id") if isinstance(payload, dict) else ...
+        if provider_id is ... or (provider_id is not None and not isinstance(provider_id, str)):
+            return JSONResponse(status_code=422, content={"detail": "provider_id 必须是字符串或 null"})
+        if provider_id is not None:
+            candidate = next(
+                (provider for provider in router.providers() if provider.provider_id == provider_id),
+                None,
+            )
+            if candidate is None:
+                return JSONResponse(status_code=404, content={"detail": "供应商不存在"})
+            if provider_selectable is not None and not provider_selectable(candidate):
+                return JSONResponse(status_code=409, content={"detail": "该供应商与当前协议不兼容"})
+        previous = router.source_provider_override(source_id)
+        try:
+            router.set_source_provider_override(source_id, provider_id)
+            if on_source_provider_override_changed is not None:
+                on_source_provider_override_changed(source_id, provider_id)
+        except (KeyError, OSError, ValueError, sqlite3.Error):
+            router.set_source_provider_override(source_id, previous)
+            return JSONResponse(status_code=503, content={"detail": "无法保存调用来源路由"})
+        return JSONResponse(
+            content={"source_id": source_id, "provider_id": provider_id},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.post("/control/api/retry-policy", include_in_schema=False)
     async def control_retry_policy(request: Request):
         if not _valid_control_request(request):
@@ -5385,10 +5570,13 @@ def _public_control_status(
     status = router.status()
     policy = retry_policy or RetryPolicy()
     current_id = status.current_provider_id
-    session_overrides = router.session_provider_overrides()
     draining_by_provider: dict[str, int] = {}
     for detail in status.active_request_details:
-        expected_provider_id = session_overrides.get(detail.thread_id or "", current_id)
+        context = router.request_session_context(detail.request_id)
+        expected_provider_id = router.effective_provider_override(
+            detail.thread_id,
+            context.get("source_id"),
+        ) or current_id
         if expected_provider_id == detail.provider_id:
             continue
         draining_by_provider[detail.provider_id] = (
@@ -5655,7 +5843,10 @@ def _public_requests(
                     and not usage_store.matches_retry(detail, normalized_query)
                 ):
                     continue
-            route_provider_id = router.session_provider_override(detail.thread_id)
+            route_provider_id = router.effective_provider_override(
+                detail.thread_id,
+                context.get("source_id"),
+            )
             active.append(
                 {
                     **_live_timing(detail, retry),
@@ -5731,7 +5922,10 @@ def _public_requests(
             item.update(display_attribution(thread_id, item["session_name"], context))
         provider = providers.get(item["provider_id"])
         item["provider_name"] = provider.name if provider else item["provider_id"]
-        item["route_provider_id"] = router.session_provider_override(thread_id)
+        item["route_provider_id"] = router.effective_provider_override(
+            thread_id,
+            context.get("source_id"),
+        )
         item["state"] = "succeeded" if item["succeeded"] else "failed"
         if (
             item["state"] == "failed"
@@ -6351,9 +6545,11 @@ async def _forward_request_with_lease(
     masking_service: MaskingService | None = None,
     masking_service_id: str = "codex",
 ):
+    context = {**request_context(request.headers), **getattr(request.state, "client_source", {})}
     try:
         snapshot = router.begin_request(
             thread_id=thread_id,
+            source_id=context.get("source_id"),
             lifecycle=lifecycle,
             failover_enabled=(
                 retry_policy.enabled and retry_policy.failover_enabled
@@ -6371,7 +6567,6 @@ async def _forward_request_with_lease(
             status_code=503,
             content={"error": {"message": "本地中转尚未配置可用供应商"}},
         )
-    context = {**request_context(request.headers), **getattr(request.state, "client_source", {})}
     router.set_request_session_context(snapshot, context)
     provider = snapshot.provider
     if request_debug_store is not None:

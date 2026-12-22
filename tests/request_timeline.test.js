@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const test = require("node:test");
 const helpers = import("../proxy_static/src/request-timing.js");
 
@@ -68,6 +70,16 @@ test("formats breakdown segments as shares of the total", async () => {
   assert.equal(shareLabel(1, 10000), "<0.1%");
   assert.equal(shareLabel(0, 1000), "0%");
   assert.equal(shareWidth(1, 0), "0%");
+});
+
+test("request details show image bytes as a separate breakdown category", () => {
+  const root = path.join(__dirname, "..", "proxy_static", "src");
+  const component = fs.readFileSync(path.join(root, "components", "RequestTimeline.vue"), "utf8");
+  const styles = fs.readFileSync(path.join(root, "request-timeline.css"), "utf8");
+  assert.match(component, /images:\s*'图像'/);
+  assert.match(component, /partWidth\(part\.value\)/);
+  assert.match(component, /partShare\(part\.value\)/);
+  assert.match(styles, /\.rt-breakdown-segment\.images, \.rt-legend-swatch\.images/);
 });
 
 test("live rows place phase and attempt together without replacing the previous error", async () => {

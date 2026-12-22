@@ -964,6 +964,10 @@ button.provider-token-cell:disabled { border-color: transparent; background: tra
 .session-route-field select:focus-visible { border-color: var(--teal); outline: 2px solid var(--teal-soft); }
 .session-route-field select:disabled { color: var(--muted); opacity: .7; }
 .session-route-meta { margin-top: 11px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.route-settings-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 12px 0 4px; padding: 3px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); }
+.route-settings-tabs button { min-height: 30px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--muted); font: inherit; font-size: 10px; cursor: pointer; }
+.route-settings-tabs button[aria-selected="true"] { border-color: var(--line-strong); background: var(--surface); color: var(--text); font-weight: 650; }
+.route-settings-panel[hidden] { display: none; }
 .time-range-popover {
   position: fixed;
   top: 0;
