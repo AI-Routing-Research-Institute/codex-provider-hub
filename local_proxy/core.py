@@ -9,6 +9,7 @@ import re
 import sqlite3
 import threading
 import time
+import traceback
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -83,6 +84,12 @@ REQUEST_HISTORY_WINDOWS = {"1h", "6h", "24h", "7d", "custom"}
 _UNSET = object()
 UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS = 120.0
 UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS = 120.0
+
+
+class RequestBodyTooLargeError(ValueError):
+    """Request body exceeded the proxy's configured read limit."""
+
+
 SSE_RETRY_EVENT_PARSE_BYTES = 256 * 1024
 SSE_RETRY_PREFLIGHT_BYTES = 8 * 1024 * 1024
 SSE_RETRY_MARKER_TAIL_BYTES = 512
@@ -3362,6 +3369,7 @@ class ForwardRequestLifecycle:
     retry_count: int = 0
     failure_stage: str = "准备请求"
     request_body_bytes: int | None = None
+    request_body_received_bytes: int = 0
     request_parts: dict[str, Any] | None = None
     attempt_request_bytes: int | None = None
     attempt_response_bytes: int = 0
@@ -5521,6 +5529,7 @@ def create_proxy_app(
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
             eligible_provider_ids=eligible_ids,
+            diagnostic_log=diagnostic_log,
         )
 
     return app
@@ -6282,11 +6291,25 @@ async def _debug_finish_async(
 async def _debug_body_async(
     session: RequestDebugSession | None,
     body: bytes,
+    *,
+    truncated: bool = False,
 ) -> None:
     if session is None:
         return
     try:
-        await _debug_io(session.body, body)
+        await _debug_io(session.body, body, truncated=truncated)
+    except Exception:
+        pass
+
+
+async def _debug_body_capture_state_async(
+    session: RequestDebugSession | None,
+    state: str,
+) -> None:
+    if session is None:
+        return
+    try:
+        await _debug_io(session.body_capture_state, state)
     except Exception:
         pass
 
@@ -6425,6 +6448,7 @@ async def _forward_request(
     eligible_provider_ids: Iterable[str] | None = None,
     masking_service: MaskingService | None = None,
     masking_service_id: str = "codex",
+    diagnostic_log: DiagnosticLog | None = None,
 ):
     thread_id = _codex_thread_id(request.headers)
     coordinator = session_request_coordinator or SessionRequestCoordinator()
@@ -6483,6 +6507,24 @@ async def _forward_request(
             return _manual_stop_response()
         raise
     except BaseException as exc:
+        if isinstance(exc, Exception):
+            safe_exception_message = _request_diagnostic_exception_message(exc)
+            await _debug_update_async(
+                lifecycle.request_debug,
+                exception_type=type(exc).__name__,
+                exception_message=safe_exception_message,
+            )
+            if diagnostic_log is not None:
+                try:
+                    _write_request_exception_diagnostic(
+                        diagnostic_log,
+                        request,
+                        lifecycle,
+                        exc,
+                    )
+                except Exception:
+                    # Incident logging must never change the response path.
+                    pass
         await _await_cancellation_safe(
             lifecycle.record_cancelled(
                 kind="request_aborted",
@@ -6656,9 +6698,34 @@ async def _forward_request_with_lease(
             content={"error": {"message": "当前供应商地址指向本地中转自身"}},
         )
 
+    lifecycle.failure_stage = "读取客户端请求体"
+    captured_request_body = bytearray()
+    debug_body_limit = 0
+    if lifecycle.request_debug is not None:
+        debug_store = getattr(lifecycle.request_debug, "store", None)
+        debug_body_limit = max(0, int(getattr(debug_store, "max_body_bytes", 0)))
+
+    async def capture_request_chunk(chunk: bytes, received_bytes: int) -> None:
+        lifecycle.request_body_received_bytes = received_bytes
+        remaining = max(0, debug_body_limit - len(captured_request_body))
+        if remaining:
+            captured_request_body.extend(chunk[:remaining])
+
     try:
-        request_body = await _read_request_body(request)
-    except ValueError:
+        request_body = await _read_request_body(
+            request,
+            limit=MAX_REQUEST_BODY_BYTES,
+            on_chunk=capture_request_chunk,
+        )
+    except RequestBodyTooLargeError:
+        await _debug_body_async(
+            lifecycle.request_debug,
+            bytes(captured_request_body),
+            truncated=(
+                lifecycle.request_body_received_bytes > len(captured_request_body)
+            ),
+        )
+        await _debug_body_capture_state_async(lifecycle.request_debug, "too_large")
         router.finish_request(snapshot, status_code=413, error="request_too_large")
         await _debug_finish_async(
             lifecycle.request_debug,
@@ -6686,6 +6753,26 @@ async def _forward_request_with_lease(
             status_code=413,
             content={"error": {"message": "请求体超过本地中转允许的大小"}},
         )
+    except Exception as exc:
+        capture_state = (
+            "partial" if lifecycle.request_body_received_bytes > 0 else "failed"
+        )
+        await _debug_body_async(
+            lifecycle.request_debug,
+            bytes(captured_request_body),
+            truncated=(
+                lifecycle.request_body_received_bytes > len(captured_request_body)
+            ),
+        )
+        await _debug_update_async(
+            lifecycle.request_debug,
+            body_capture_state=capture_state,
+            exception_type=type(exc).__name__,
+            exception_message=_request_diagnostic_exception_message(exc),
+            phase=lifecycle.failure_stage,
+        )
+        raise
+    lifecycle.failure_stage = "解析请求体及元数据"
     responses_path = upstream_path.strip("/").casefold()
     responses_request = responses_path == "responses"
     decoded_request = await asyncio.to_thread(_decode_json, request_body)
@@ -8998,15 +9085,80 @@ def _would_proxy_to_itself(provider: ProxyProvider, request: Request) -> bool:
 async def _read_request_body(
     request: Request,
     limit: int = MAX_REQUEST_BODY_BYTES,
+    *,
+    on_chunk: Callable[[bytes, int], Awaitable[None]] | None = None,
 ) -> bytes:
     chunks: list[bytes] = []
     total = 0
     async for chunk in request.stream():
+        if not isinstance(chunk, (bytes, bytearray, memoryview)):
+            raise TypeError(
+                "请求体流返回了非字节分块，实际类型为 "
+                f"{type(chunk).__name__}"
+            )
+        chunk = bytes(chunk)
         total += len(chunk)
+        if on_chunk is not None:
+            await on_chunk(chunk, total)
         if total > limit:
-            raise ValueError("request body too large")
+            raise RequestBodyTooLargeError("request body too large")
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _request_diagnostic_exception_message(exc: BaseException) -> str:
+    # Arbitrary exception text can contain request bytes or credentials. Keep
+    # the type and phase in structured fields and omit the raw message.
+    return (
+        f"请求处理发生 {type(exc).__name__}。原始异常文本未写入诊断日志，"
+        "以避免其中包含请求内容或凭据。"
+    )[:300]
+
+
+def _declared_content_length(request: Request) -> int | None:
+    value = request.headers.get("content-length")
+    if value is None or not value.isascii() or not value.isdecimal():
+        return None
+    try:
+        parsed = int(value)
+    except (ValueError, OverflowError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _write_request_exception_diagnostic(
+    diagnostic_log: DiagnosticLog,
+    request: Request,
+    lifecycle: ForwardRequestLifecycle,
+    exc: BaseException,
+) -> None:
+    snapshot = lifecycle.snapshot
+    source_context = getattr(request.state, "client_source", {})
+    source_id = source_context.get("source_id") if isinstance(source_context, Mapping) else None
+    stack = [
+        {
+            "file": frame.filename[:500],
+            "line": frame.lineno,
+            "function": frame.name[:200],
+        }
+        for frame in traceback.extract_tb(exc.__traceback__)[-20:]
+    ]
+    diagnostic_log.write_event(
+        "request_processing_exception",
+        request_id=None if snapshot is None else snapshot.request_id,
+        stage=str(lifecycle.failure_stage)[:100],
+        method=str(request.method)[:20],
+        path=str(request.url.path)[:500],
+        source_id=None if source_id is None else str(source_id)[:120],
+        provider_id=(
+            None if snapshot is None else str(snapshot.provider.provider_id)[:120]
+        ),
+        declared_content_length=_declared_content_length(request),
+        request_body_received_bytes=max(0, int(lifecycle.request_body_received_bytes)),
+        exception_type=type(exc).__name__[:120],
+        exception_message=_request_diagnostic_exception_message(exc),
+        traceback=stack,
+    )
 
 
 def _upstream_request_headers(

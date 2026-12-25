@@ -569,6 +569,32 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('"event":"service_started"', log_text)
             self.assertIn('"event":"service_stopped"', log_text)
 
+    async def test_unified_request_forwards_diagnostic_log_to_request_handler(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            diagnostic_log = DiagnosticLog(
+                Path(temp_dir) / "proxy-diagnostics.log"
+            )
+            app = create_proxy_app(
+                codex_profile=self.codex_profile,
+                claude_profile=self.claude_profile,
+                diagnostic_log=diagnostic_log,
+            )
+            client = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            )
+            try:
+                response = await client.post(
+                    "/v1/responses",
+                    json={"model": "gpt-test", "input": "PONG"},
+                )
+            finally:
+                await client.aclose()
+                diagnostic_log.close()
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(len(self.codex_requests), 1)
+
     async def test_slow_request_history_does_not_block_health_endpoint(self) -> None:
         started = threading.Event()
         release = threading.Event()

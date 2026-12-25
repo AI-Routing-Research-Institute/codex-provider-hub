@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from local_proxy.core import ProviderRouter, ProxyProvider, UsageStore, create_proxy_app
+from local_proxy.diagnostics import DiagnosticLog
 from local_proxy.request_debug import RequestDebugStore
 
 
@@ -97,8 +98,152 @@ class RequestDebugStoreTests(unittest.TestCase):
             self.assertEqual(item["state"], "interrupted")
             self.assertEqual(item["error_kind"], "process_restarted")
 
+    def test_migrates_body_capture_diagnostic_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "request-debug.sqlite3"
+            store = RequestDebugStore(path)
+            session = store.start_request(
+                run_id="legacy",
+                request_id=1,
+                started_at=1.0,
+                method="POST",
+                path="/v1/responses",
+                query="",
+                thread_id=None,
+                session_name="unknown",
+                headers={},
+            )
+            session.finish(finished_at=2.0, state="failed")
+            with closing(sqlite3.connect(path)) as connection, connection:
+                for column in ("exception_message", "exception_type", "body_capture_state"):
+                    connection.execute(f"ALTER TABLE debug_requests DROP COLUMN {column}")
+
+            migrated = RequestDebugStore(path)
+            detail = migrated.get("legacy:1")
+            self.assertIsNotNone(detail)
+            assert detail is not None
+            self.assertEqual(detail["body_capture_state"], "unknown")
+            self.assertIsNone(detail["exception_type"])
+            self.assertIsNone(detail["exception_message"])
+
 
 class RequestDebugEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def _run_failing_body_request(self, *, fail_after_first_chunk: bool):
+        upstream_calls: list[httpx.Request] = []
+
+        async def upstream(request: httpx.Request) -> httpx.Response:
+            upstream_calls.append(request)
+            return httpx.Response(200, content=b'{"ok":true}')
+
+        upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            debug_store = RequestDebugStore(root / "request-debug.sqlite3")
+            diagnostic_log = DiagnosticLog(root / "proxy-diagnostics.log")
+            provider = ProxyProvider(
+                provider_id="provider-a",
+                name="Provider A",
+                base_url="https://example.test/v1",
+                is_cc_switch_current=True,
+                api_key="upstream-api-key-secret",
+            )
+            router = ProviderRouter((provider,))
+            app = create_proxy_app(
+                router,
+                client=upstream_client,
+                request_debug_store=debug_store,
+                diagnostic_log=diagnostic_log,
+            )
+            route = next(
+                route
+                for route in app.routes
+                if getattr(route, "path", "") == "/v1/{upstream_path:path}"
+            )
+            from starlette.requests import Request
+
+            receive_count = 0
+
+            async def receive():
+                nonlocal receive_count
+                receive_count += 1
+                if fail_after_first_chunk:
+                    if receive_count == 1:
+                        return {
+                            "type": "http.request",
+                            "body": b'{"input":"body-secret-sentinel"}',
+                            "more_body": True,
+                        }
+                    raise TypeError("stream error body-secret-sentinel upstream-api-key-secret")
+                return {
+                    "type": "http.request",
+                    "body": "not-a-byte-body-secret-sentinel",
+                    "more_body": False,
+                }
+
+            scope = {
+                "type": "http",
+                "asgi": {"spec_version": "2.4"},
+                "method": "POST",
+                "path": "/v1/responses",
+                "raw_path": b"/v1/responses",
+                "query_string": b"",
+                "headers": [(b"authorization", b"Bearer downstream-api-key-secret"),
+                            (b"content-length", b"77")],
+                "scheme": "http",
+                "server": ("testserver", 80),
+                "client": ("127.0.0.1", 1),
+                "root_path": "",
+                "state": {"client_source": {"source_id": "source-test"}},
+            }
+            try:
+                with self.assertRaises(TypeError):
+                    await route.endpoint("responses", Request(scope, receive))
+            finally:
+                await upstream_client.aclose()
+                diagnostic_log.close()
+
+            detail = debug_store.get(debug_store.list(limit=1)[0]["debug_id"])
+            self.assertIsNotNone(detail)
+            assert detail is not None
+            self.assertEqual(detail["exception_type"], "TypeError")
+            self.assertEqual(detail["attempts"], [])
+            log_text = (root / "proxy-diagnostics.log").read_text(encoding="utf-8")
+            self.assertNotIn("body-secret-sentinel", log_text)
+            self.assertNotIn("upstream-api-key-secret", log_text)
+            self.assertNotIn("downstream-api-key-secret", log_text)
+            event = json.loads(log_text)
+            self.assertEqual(event["event"], "request_processing_exception")
+            self.assertEqual(event["stage"], "读取客户端请求体")
+            self.assertEqual(event["source_id"], "source-test")
+            self.assertEqual(event["provider_id"], "provider-a")
+            self.assertEqual(event["declared_content_length"], 77)
+            self.assertEqual(
+                event["request_body_received_bytes"],
+                len(b'{"input":"body-secret-sentinel"}')
+                if fail_after_first_chunk
+                else 0,
+            )
+            self.assertTrue(
+                any(frame["function"] == "_read_request_body" for frame in event["traceback"])
+            )
+            self.assertTrue(upstream_calls == [])
+            return detail
+
+    async def test_partial_request_body_is_retained_when_stream_raises(self) -> None:
+        detail = await self._run_failing_body_request(fail_after_first_chunk=True)
+        self.assertEqual(detail["body_capture_state"], "partial")
+        self.assertEqual(detail["request_body_bytes"], len(b'{"input":"body-secret-sentinel"}'))
+        self.assertEqual(
+            detail["request_body"]["text"],
+            '{"input":"body-secret-sentinel"}',
+        )
+
+    async def test_invalid_first_chunk_is_marked_failed_without_body(self) -> None:
+        detail = await self._run_failing_body_request(fail_after_first_chunk=False)
+        self.assertEqual(detail["body_capture_state"], "failed")
+        self.assertEqual(detail["request_body_bytes"], 0)
+        self.assertEqual(detail["request_body"]["bytes"], 0)
+
     async def test_proxy_writes_and_exposes_debug_detail(self) -> None:
         async def upstream(_: httpx.Request) -> httpx.Response:
             return httpx.Response(200, content=b'{"id":"resp_1","output":[]}')
@@ -138,6 +283,7 @@ class RequestDebugEndpointTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(detail.status_code, 200)
                 self.assertEqual(detail.json()["attempts"][0]["response_status_code"], 200)
                 self.assertEqual(detail.json()["request_headers"]["authorization"], "<redacted>")
+                self.assertEqual(detail.json()["body_capture_state"], "complete")
             finally:
                 await client.aclose()
                 await upstream_client.aclose()

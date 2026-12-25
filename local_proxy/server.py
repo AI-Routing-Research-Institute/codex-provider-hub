@@ -408,6 +408,7 @@ def create_unified_proxy_app(
                 if profile.provider_selectable is not None
                 else None
             ),
+            diagnostic_log=diagnostic_log,
         )
 
     return app
