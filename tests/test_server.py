@@ -306,6 +306,10 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(codex_asset.status_code, 200)
             self.assertEqual(codex_asset.content, claude_asset.content)
             self.assertEqual(codex_asset.headers["cache-control"], "no-store")
+            if asset_name == "classic-features.css":
+                # Classic does not link the hashed stylesheet from the modern entry.
+                for selector in (b".cache-rate", b"#request-token-tip", b".rt-cache-row"):
+                    self.assertIn(selector, codex_asset.content)
             self.assertIn("javascript" if asset_name.endswith(".js") else "text/css", codex_asset.headers["content-type"])
         traversal = await self.client.get("/control/codex/static/../index.html")
         self.assertEqual(traversal.status_code, 404)

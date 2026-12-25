@@ -49,6 +49,8 @@ test("nine aligned columns retain model audit, reasoning, duration, details and 
   const header = htmlSource.slice(htmlSource.indexOf('class="req-head"'), htmlSource.indexOf('id="request-list"'));
   assert.equal(header.match(/<span/g).length, 9);
   assert.match(header, /模型 \/ 推理/);
+  assert.match(header, /Token \/ 缓存/);
+  assert.ok(htmlSource.includes('id="requests-cache"'));
   assert.match(source, /model\.title = \[modelName\.textContent, item\.upstream_model, item\.upstream_response_model\]/);
   assert.match(source, /item\.upstream_model_mismatch[\s\S]*?模型不一致/);
   assert.match(source, /model\.append\(reasoning\)/);

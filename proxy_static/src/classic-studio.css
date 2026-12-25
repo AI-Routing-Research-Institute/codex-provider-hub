@@ -77,7 +77,7 @@
   .block-title { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:15px; margin:19px 0 13px; border-top:1px solid var(--rule); padding-top:18px }
   .block-title span { font-size:12px; font-weight:400; color:var(--sub) }
   /* 请求 */
-  .req-line,.req-head { display:grid; align-items:center; gap:12px; padding:0 21px; grid-template-columns:74px 78px minmax(118px,1.35fr) minmax(97px,1fr) minmax(109px,1fr) minmax(83px,.86fr) minmax(68px,.65fr) minmax(96px,.92fr) 84px }
+  .req-line,.req-head { display:grid; align-items:center; gap:12px; padding:0 21px; grid-template-columns:74px 78px minmax(118px,1.35fr) minmax(97px,1fr) minmax(109px,1fr) minmax(83px,.86fr) minmax(86px,.75fr) minmax(96px,.92fr) 84px }
   .req-shell .bar { padding-inline:21px }
   .wrapbar { flex-wrap:wrap }
   .req-head,.labelrow { height:40px; border-block:1px solid var(--fine); background:#111622; color:var(--sub); font-size:13px }
@@ -88,6 +88,7 @@
   .req-line[data-inspect]:hover .rowtitle { color:var(--accent) }
   .req-line .tagstate.blue { background:#243450 }
   .req-line .rtok,.req-line .rtime { color:var(--ink) }
+  .rtok { white-space:nowrap }
   .ract { text-align:right; display:flex; align-items:center; justify-content:flex-end; gap:4px }
   .req-head .ract { padding-right:25px }
   .ract .iconbtn { height:30px; width:24px }
@@ -102,6 +103,8 @@
   .req-shell .directory-search { width:260px }
   .req-shell .picker[data-pick=source] { min-width:148px }
   #req-footer { padding-inline:21px }
+  .request-totals { display:flex; flex-wrap:wrap; align-items:center; gap:4px 15px; font-variant-numeric:tabular-nums }
+  .request-totals .cache-summary { padding-left:15px; border-left:1px solid var(--rule) }
   /* 脱敏 */
   .mask-nav { min-height:42px; margin:0 0 16px }
   .mask-nav .tab { min-width:80px }
@@ -255,7 +258,7 @@
     .mask-row:not(.labelrow) { min-height:73px }
   }
   @media(max-width:1200px) {
-    .req-head,.req-line { gap:9px; grid-template-columns:68px 66px minmax(115px,1fr) minmax(91px,1fr) minmax(102px,1fr) 77px 59px 89px 68px; padding-inline:15px }
+    .req-head,.req-line { gap:9px; grid-template-columns:68px 66px minmax(115px,1fr) minmax(91px,1fr) minmax(102px,1fr) 77px 86px 89px 68px; padding-inline:15px }
     .ract { gap:0 }
     .end { padding:0 6px }
     .tagstate { padding-inline:7px }
@@ -269,8 +272,7 @@
     .ranking-card .identity strong { font-size:13px }
   }
   @media(max-width:1030px) {
-    .req-head,.req-line { grid-template-columns:68px 66px minmax(94px,1.2fr) minmax(91px,1fr) minmax(95px,1fr) 75px 89px 65px }
-    .rtok { display:none }
+    .req-head,.req-line { grid-template-columns:68px 66px minmax(94px,1.2fr) minmax(91px,1fr) minmax(95px,1fr) 75px 86px 89px 65px }
     .req-shell .picker { min-width:105px }
     .src-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
     .src { padding-inline:19px }
@@ -286,7 +288,7 @@
   @media(max-width:920px) {
     &{ --gutter:16px; --titleSize:22px }
     .title { min-height:74px }
-    .req-head,.req-line { grid-template-columns:66px 62px minmax(105px,1.3fr) minmax(95px,1fr) 75px 90px 66px }
+    .req-head,.req-line { gap:7px; grid-template-columns:66px 62px minmax(86px,1.3fr) minmax(80px,1fr) 75px 86px 86px 66px }
     .rmodel { display:none }
     .req-shell .bar { padding:14px 16px }
     .req-shell .directory-search { width:205px }
@@ -342,7 +344,7 @@
     .stats.overview>div:first-child { padding-left:0 }
     .seg .tab { padding-inline:10px }
     .req-head { display:none }
-    .req-line { grid-template-columns:minmax(91px,1.03fr) minmax(116px,1fr) auto; gap:8px 11px; padding:15px 16px; grid-template-areas:"context context state" "provider time action" "model phase action" }
+    .req-line { grid-template-columns:minmax(91px,1.03fr) minmax(116px,1fr) auto; gap:8px 11px; padding:15px 16px; grid-template-areas:"context context state" "provider time action" "model phase usage" }
     .req-line .tagstate { grid-area:state; justify-self:end }
     .req-line .context { grid-area:context; gap:7px; flex-direction:row; align-items:center }
     .req-line .context .rowtitle { max-width:65% }
@@ -351,6 +353,11 @@
     .req-line .rmodel { grid-area:model; display:flex }
     .req-line .rmodel small,.req-line .rvendor small { display:none }
     .req-line .ract { grid-area:action }
+    .req-line .rtok { grid-area:usage; align-items:flex-end; justify-self:end }
+    #req-footer { flex-wrap:wrap; gap:6px; padding-block:9px }
+    .request-totals { flex-direction:column; align-items:flex-start; font-size:12px }
+    .request-totals .cache-summary { padding-left:0; border-left:0 }
+    #req-footer .pager { margin-left:auto }
     .req-line .rtime { grid-area:time }
     .req-line .rphase { grid-area:phase }
     .req-line .rphase,.req-line .rtime { display:flex; flex-direction:row; align-items:baseline; gap:6px }

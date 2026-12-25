@@ -193,14 +193,17 @@
           <div class="request-table-shell">
             <div class="req-head" aria-hidden="true">
               <span>状态</span><span class="rdate">开始时间</span><span>会话 / 调用来源</span><span>供应商</span>
-              <span class="rmodel">模型 / 推理</span><span>本次 / 累计</span><span class="rtok">Token</span>
+              <span class="rmodel">模型 / 推理</span><span>本次 / 累计</span><span class="rtok">Token / 缓存</span>
               <span>阶段与结果</span><span class="ract">操作</span>
             </div>
             <div id="request-list"></div>
             <div id="requests-empty" class="empty" role="status" hidden>当前筛选范围内没有请求记录</div>
           </div>
           <div class="foot pair" id="req-footer">
-            <span id="requests-meta"></span>
+            <div class="request-totals">
+              <span id="requests-meta"></span>
+              <span id="requests-cache" class="cache-summary" hidden>缓存命中率 <strong></strong> · <span></span></span>
+            </div>
             <div class="pager">
               <button class="iconbtn" id="requests-prev" type="button" aria-label="上一页" disabled><span data-provider-icon="back"></span></button>
               <b id="requests-page" aria-live="polite">1 / 1</b>
@@ -654,7 +657,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=45" defer></script>
+  <script src="./static/app.js?v=46" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

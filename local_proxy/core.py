@@ -1583,6 +1583,9 @@ class UsageStore:
             clauses.append("(sort_at < ? OR (sort_at = ? AND cursor_id < ?))")
             params.extend((cursor_time, cursor_time, cursor_id))
         where = " AND ".join(clauses)
+        # Older databases stored a missing cache count as zero. Only a recorded
+        # upstream zero is a miss. Read that small metadata field lazily and
+        # leave the rest of request_parts_json out of both result sets.
         common_table = """
             WITH items AS (
                 SELECT finished_at AS sort_at, id * 2 AS cursor_id,
@@ -1594,6 +1597,17 @@ class UsageStore:
                        status_code, succeeded,
                        outcome, duration_ms, retry_count, error_kind, error_summary,
                        input_tokens, output_tokens, total_tokens, cached_tokens,
+                       CASE
+                           WHEN usage_source = 'upstream' AND cached_tokens BETWEEN 1 AND input_tokens
+                               THEN input_tokens
+                           WHEN usage_source = 'upstream' AND input_tokens > 0 AND cached_tokens = 0
+                                AND json_valid(request_parts_json)
+                               THEN CASE WHEN json_type(request_parts_json, '$.prompt_cache.read_tokens') = 'integer'
+                                         AND json_extract(request_parts_json, '$.prompt_cache.read_tokens') = 0
+                                         AND json_type(request_parts_json, '$.prompt_cache.input_tokens') = 'integer'
+                                         AND json_extract(request_parts_json, '$.prompt_cache.input_tokens') = input_tokens
+                                    THEN input_tokens END
+                       END AS cache_input,
                        reasoning_tokens, usage_source, estimate_method,
                        parent_thread_id, root_thread_id, root_session_name, session_kind,
                        request_kind, agent_name, agent_nickname, session_context_json
@@ -1612,7 +1626,10 @@ class UsageStore:
                        CASE WHEN succeeded = 1 THEN 'succeeded' ELSE 'failed' END AS outcome,
                        NULL AS duration_ms, 0 AS retry_count, NULL AS error_kind,
                        NULL AS error_summary, input_tokens, output_tokens,
-                       total_tokens, cached_tokens, reasoning_tokens,
+                       total_tokens, cached_tokens,
+                       CASE WHEN usage_source = 'upstream' AND cached_tokens BETWEEN 1 AND input_tokens
+                            THEN input_tokens END AS cache_input,
+                       reasoning_tokens,
                        usage_source, estimate_method,
                        NULL AS parent_thread_id, NULL AS root_thread_id,
                        NULL AS root_session_name, NULL AS session_kind,
@@ -1636,12 +1653,15 @@ class UsageStore:
             if self._request_history_cleanup_due(timestamp):
                 with connection:
                     self._delete_expired_request_history(connection, timestamp)
-            total_count = int(
-                connection.execute(
-                    f"{common_table} SELECT COUNT(*) FROM items WHERE {' AND '.join(count_clauses)}",
-                    count_params,
-                ).fetchone()[0]
-            )
+            # Aggregate the whole filtered result, before the page cursor.
+            totals = connection.execute(
+                f"""{common_table}
+                    SELECT COUNT(*) AS row_count, COUNT(cache_input) AS samples,
+                           SUM(cache_input) AS inputs,
+                           SUM(cached_tokens) FILTER (WHERE cache_input IS NOT NULL) AS reads
+                    FROM items WHERE {' AND '.join(count_clauses)}""",
+                count_params,
+            ).fetchone()
             rows = connection.execute(
                 f"""
                 {common_table}
@@ -1659,7 +1679,12 @@ class UsageStore:
             "window": normalized_window,
             "start_at": round(cutoff * 1000),
             "end_at": None if upper_bound is None else round(upper_bound * 1000) - 1,
-            "total_count": total_count,
+            "total_count": int(totals["row_count"]),
+            "cache_summary": {
+                "request_count": totals["samples"],
+                "input_tokens": totals["inputs"],
+                "cached_tokens": totals["reads"],
+            } if totals["samples"] else None,
             "items": [
                 {
                     "timeline_key": (
@@ -1706,6 +1731,7 @@ class UsageStore:
                     "output_tokens": int(row["output_tokens"]),
                     "total_tokens": int(row["total_tokens"]),
                     "cached_tokens": int(row["cached_tokens"]),
+                    "cache_reported": row["cache_input"] is not None,
                     "reasoning_tokens": int(row["reasoning_tokens"]),
                     "usage_source": row["usage_source"],
                     "estimate_method": row["estimate_method"],
@@ -5978,6 +6004,7 @@ def _public_requests(
         "items": items,
         "next_cursor": history["next_cursor"],
         "total_count": len(active) + int(history["total_count"]),
+        "cache_summary": history.get("cache_summary"),
     }
 
 

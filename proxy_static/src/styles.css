@@ -996,7 +996,7 @@ button.provider-token-cell:disabled { border-color: transparent; background: tra
 .request-filters .time-range-custom-fields input { width: 100%; min-width: 0; height: 30px; padding: 0 6px; box-sizing: border-box; }
 .request-filters select:focus-visible, .request-filters input:focus { border-color: var(--teal); outline: 2px solid var(--teal-soft); }
 .request-search { position: relative; }
-.request-table-shell { --request-columns: 82px 94px minmax(132px,1.3fr) minmax(110px,1fr) minmax(93px,.85fr) minmax(90px,.75fr) minmax(99px,.85fr) 70px 86px 68px 156px 58px; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-color: var(--line-strong) transparent; scrollbar-width: thin; border: 1px solid var(--line); border-radius: var(--panel-radius); background: var(--surface); }
+.request-table-shell { --request-columns: 82px 94px minmax(132px,1.3fr) minmax(110px,1fr) minmax(93px,.85fr) minmax(90px,.75fr) minmax(99px,.85fr) 70px 86px 86px 156px 58px; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-color: var(--line-strong) transparent; scrollbar-width: thin; border: 1px solid var(--line); border-radius: var(--panel-radius); background: var(--surface); }
 .requests-table-container { min-width: 0; min-height: 0; overflow: auto; }
 .request-table-header, .request-row { min-width: 1180px; display: grid; grid-template-columns: var(--request-columns); align-items: center; column-gap: 12px; }
 .request-table-header { position: sticky; top: 0; z-index: 1; padding: 9px 14px; border-bottom: 1px solid var(--line); background: var(--surface-soft); color: var(--muted); font-size: var(--font-meta); font-weight: 700; }
@@ -1047,7 +1047,7 @@ button.provider-token-cell:disabled { border-color: transparent; background: tra
 .request-reasoning { overflow: hidden; color: var(--muted); font-size: var(--font-meta); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .request-reasoning.is-persistent { color: #7538c3; }
 :root[data-theme="dark"] .request-reasoning.is-persistent { color: #c7a4ff; }
-.request-token { color: var(--teal); font-weight: 700; text-align: right; }
+.request-token { color: var(--teal); font-weight: 700; text-align: right; line-height: 1.35; }
 .request-row.failed .request-token { color: var(--red); }
 .request-row.cancelled .request-token { color: var(--amber); }
 .requests-empty { padding: 40px 16px; color: var(--muted); font-size: var(--font-meta); text-align: center; }

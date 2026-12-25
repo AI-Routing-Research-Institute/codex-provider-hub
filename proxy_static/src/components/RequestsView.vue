@@ -1,7 +1,9 @@
 <template>
   <section id="requests-view" class="requests-view view-panel" aria-labelledby="requests-title">
     <div class="requests-heading">
-      <div><h2 id="requests-title">请求记录</h2><p>{{ error || `${totalCount} 条记录 · 运行中 ${activeItems.length} 条 · 最多保留 7 天` }}</p></div>
+      <div><h2 id="requests-title">请求记录</h2><p>{{ error || `${totalCount} 条记录 · 运行中 ${activeItems.length} 条 · 最多保留 7 天` }}
+        <span v-if="summary && !error" class="cache-summary" :title="summary.title"> · 缓存命中率 <strong>{{ summary.rate }}</strong> · {{ summary.amount }}</span>
+      </p></div>
       <div class="requests-heading-actions"><button v-if="config.features?.session_routing" ref="routeAnchor" class="icon-button" type="button" title="设置会话路由" aria-label="设置会话路由" @click="openSessionRoutes($event.currentTarget)"><UiIcon name="settings" /></button><button class="icon-button" type="button" title="刷新请求记录" aria-label="刷新请求记录" @click="loadRequests"><UiIcon name="refresh" /></button></div>
     </div>
     <div class="request-filters" aria-label="请求筛选">
@@ -12,7 +14,7 @@
       <UiSelect v-model="sourceFilter" aria-label="调用来源 Key" :title="sourceError" :options="sourceOptions" @change="loadRequests" />
     </div>
     <div class="request-table-shell">
-      <div class="request-table-header" aria-hidden="true"><span class="request-column-status">状态</span><span class="request-column-time">开始 / 结束</span><span>会话</span><span>供应商</span><span>模型</span><span>映射模型</span><span>上游响应模型</span><span class="request-column-reasoning">推理强度</span><span class="request-column-duration">本次 / 累计</span><span class="request-column-token">Token</span><span class="request-column-result">阶段与结果</span><span class="request-column-stop">操作</span></div>
+      <div class="request-table-header" aria-hidden="true"><span class="request-column-status">状态</span><span class="request-column-time">开始 / 结束</span><span>会话</span><span>供应商</span><span>模型</span><span>映射模型</span><span>上游响应模型</span><span class="request-column-reasoning">推理强度</span><span class="request-column-duration">本次 / 累计</span><span class="request-column-token">{{ showCache ? 'Token / 缓存' : 'Token' }}</span><span class="request-column-result">阶段与结果</span><span class="request-column-stop">操作</span></div>
       <div class="request-list">
         <div v-for="(item, index) in combinedItems" :key="requestKey(item, index)" class="request-row" v-memo="[item, index, providerName(item.provider_id), isStopping(item)]" :class="[requestState(item), { retried: item.retry_count, waiting: item.phase === 'retrying' }]">
           <span class="request-state"><span class="request-state-dot" aria-hidden="true" /><span>{{ item.state === 'running' ? item.view.status : stateLabel(item) }}</span></span>
@@ -33,7 +35,12 @@
             :title="item.reasoning_tooltip || item.reasoning_effort || '未指定推理强度'"
           >{{ reasoningLabel(item) }}</span>
           <span class="request-duration" :title="item.view.label === '—' && item.view.secondary ? '历史记录未保存本次耗时' : ''">{{ durationLabel(item) }}<small>{{ item.view.secondary }}</small></span>
-          <span class="request-token">{{ item.usage_source == null && !item.total_tokens ? '—' : formatTokenCount(item.total_tokens) }}</span>
+          <span class="request-token" :tabindex="item.cache ? 0 : undefined"
+            @mouseenter="item.cache && showTokenUsage($event.currentTarget, item)"
+            @focus="item.cache && showTokenUsage($event.currentTarget, item)">
+            {{ item.usage_source == null && !item.total_tokens ? '—' : formatTokenCount(item.total_tokens) }}
+            <small v-if="showCache && (item.usage_source != null || item.total_tokens)" class="cache-rate" :data-tone="item.cache?.tone">缓存 {{ item.cache?.rate || '—' }}</small>
+          </span>
           <button type="button" class="request-result" :title="item.error_summary || (item.timeline_key ? '查看请求详情' : '')"
             :disabled="!item.timeline_key" aria-haspopup="dialog" @click="selectedRequest = item">
             <span v-if="item.state === 'running'" class="request-stage"><b>{{ item.view.stage }}</b><em>{{ item.view.attempt }}</em></span>
@@ -69,6 +76,7 @@ import UiIcon from './ui/UiIcon.vue'
 import RequestTimeline from './RequestTimeline.vue'
 import { isStopping, stopRequest } from '../request-stop.js'
 import { timing, clock, modelRoute } from '../request-timing.js'
+import { cacheSummary, requestCache, showTokenUsage } from '../request-cache.js'
 import { formatTokenCount } from '../token-format.js'
 const props = defineProps({ active: { type: Boolean, default: true }, config: { type: Object, required: true }, navigationProviderId: { type: String, default: '' } })
 const emit = defineEmits(['count'])
@@ -76,6 +84,9 @@ const activeItems = ref([])
 const historyItems = ref([])
 const providers = ref([])
 const totalCount = ref(0)
+const showCache = computed(() => props.config.service_id !== 'claude')
+const cacheTotals = ref(null)
+const summary = computed(() => showCache.value && cacheSummary(cacheTotals.value))
 const nextCursor = ref(null)
 const windowName = ref(localStorage.getItem('local-proxy-request-window') || '24h')
 const customRange = ref(null)
@@ -109,7 +120,9 @@ const statusOptions = [
 ]
 const selectedRequest = ref(null)
 const now = ref(Date.now())
-const completedRows = computed(() => historyItems.value.map(item => ({ ...item, view: timing(item) })))
+const completedRows = computed(() => historyItems.value.map(item => ({
+  ...item, view: timing(item), cache: showCache.value && requestCache(item),
+})))
 const combinedItems = computed(() => [
   ...activeItems.value.map(item => ({ ...item, view: timing(item, now.value) })), ...completedRows.value,
 ])
@@ -224,6 +237,7 @@ async function loadRequests() {
     }
     if (JSON.stringify(historyItems.value) !== JSON.stringify(incoming)) historyItems.value = incoming
     totalCount.value = Number(payload.total_count || 0)
+    cacheTotals.value = payload.cache_summary || null
     providers.value = status.providers || []
     emit('count', Number(status.active_requests || 0))
   } catch (requestError) { error.value = requestError.message } finally {

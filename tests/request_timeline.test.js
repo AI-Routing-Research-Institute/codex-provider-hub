@@ -5,6 +5,40 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const helpers = import("../proxy_static/src/request-timing.js");
+const cacheViews = import("../proxy_static/src/request-cache.js");
+
+test("list cache rates match details and use unrounded hit ratios for color", async () => {
+  const { requestCache } = await cacheViews;
+  const { upstreamCache } = await helpers;
+  const example = { usage_source: "upstream", input_tokens: 120535, total_tokens: 120747, cached_tokens: 9344 };
+  assert.deepEqual(requestCache(example), { rate: "7.75%", tone: "low" });
+  assert.equal(upstreamCache(example).uncached, "111,191");
+  for (const [cached_tokens, tone] of [[0, "low"], [29999, "low"], [30000, "normal"],
+    [69999, "normal"], [70000, "good"], [89999, "good"], [90000, "high"], [100000, "high"]]) {
+    const row = { ...example, input_tokens: 100000, cached_tokens, cache_reported: true };
+    const details = { ...row, request_parts: { prompt_cache: { read_tokens: cached_tokens, input_tokens: 100000 } } };
+    assert.deepEqual(requestCache(row), { rate: upstreamCache(details).rate, tone });
+  }
+  assert.equal(requestCache({ ...example, cached_tokens: 0, cache_reported: true }).rate, "0%");
+  for (const overrides of [{ cached_tokens: 0 }, { cache_reported: false }, { input_tokens: 0 },
+    { cached_tokens: 120536 }, { state: "running" }, { usage_source: "estimated" }]) {
+    assert.equal(requestCache({ ...example, ...overrides }), null);
+  }
+});
+
+test("cache summary displays weighted input totals and distinguishes missing from zero", async () => {
+  const { cacheSummary } = await cacheViews;
+  const data = { request_count: 6, input_tokens: 855198, cached_tokens: 56064 };
+  const summary = cacheSummary(data);
+  assert.equal(summary.rate, "6.56%");
+  assert.equal(summary.amount, "已缓存 56.06K Token");
+  assert.match(summary.title, /6 条.*56,064.*855,198/);
+  assert.equal(cacheSummary({ ...data, cached_tokens: 0 }).rate, "0%");
+  for (const invalid of [null, {}, { ...data, request_count: 0 }, { ...data, input_tokens: 0 },
+    { ...data, cached_tokens: -1 }, { ...data, cached_tokens: 900000 }]) {
+    assert.equal(cacheSummary(invalid), null);
+  }
+});
 
 test("Codex cache rates use actual input, distinguish explicit zero and reject invalid data", async () => {
   const { upstreamCache } = await helpers;
