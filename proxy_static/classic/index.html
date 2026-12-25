@@ -18,7 +18,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=38">
+  <link rel="stylesheet" href="./static/styles.css?v=39">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -67,6 +67,7 @@
         <button class="view-tab" type="button" data-view="settings" aria-selected="false">重试设置</button>
         <button class="view-tab" type="button" data-view="runtime" aria-selected="false">运行设置</button>
         <button class="view-tab" type="button" data-view="monitor" aria-selected="false" hidden>监控管理</button>
+        <button id="more-pages" class="view-overflow" aria-label="更多页面" type="button" aria-haspopup="listbox" aria-expanded="false"><span>更多</span><span data-provider-icon="down"></span></button>
       </nav>
 
       <div id="providers-view" class="view-panel provider-studio">
@@ -74,19 +75,14 @@
           <h1 id="providers-title">供应商</h1>
           <div class="tools">
             <div id="provider-period" class="flex">
-              <label class="dayselect action flex">
-                <span data-provider-icon="calendar"></span>
-                  <select id="usage-window" aria-label="Token 统计时间范围">
-                    <option value="today">今日</option>
-                    <option value="24h">近 24 小时</option>
-                    <option value="7d">近 7 天</option>
-                    <option value="30d">近 30 天</option>
-                    <option value="all">全部</option>
-                    <option value="custom">自定义时间…</option>
-                  </select>
-                <span data-provider-icon="down"></span>
-              </label>
-              <button class="iconbtn" type="button" data-time-range-edit="usage" title="设置自定义 Token 时间" aria-label="设置自定义 Token 时间" aria-controls="time-range-popover"><span data-provider-icon="edit"></span></button>
+              <select id="usage-window" data-picker="period" aria-label="Token 统计时间范围">
+                <option value="today">今日</option>
+                <option value="24h">近 24 小时</option>
+                <option value="7d">近 7 天</option>
+                <option value="30d">近 30 天</option>
+                <option value="all">全部</option>
+                <option value="custom">自定义时间…</option>
+              </select>
             </div>
             <button id="provider-failover-toggle" class="toggle-label" type="button" role="switch" aria-checked="false" aria-describedby="provider-failover-description">
               自动切换备用节点<span class="switch" aria-hidden="true"></span>
@@ -173,241 +169,306 @@
       <div id="classic-masking-view" class="classic-feature-surface view-panel" hidden></div>
       <section id="classic-usage-view" class="classic-feature-surface view-panel" aria-label="用量趋势" hidden><p class="classic-feature-loading" role="status">正在加载用量趋势…若长时间未显示，请确认已执行前端构建后刷新页面。</p></section>
 
-      <section id="requests-view" class="requests-view view-panel" aria-labelledby="requests-title" hidden>
-        <div class="requests-heading">
-          <div>
-            <h2 id="requests-title">请求记录</h2>
-            <p id="requests-meta">保留最近 24 小时，正在运行的请求置顶显示</p>
-          </div>
-          <div class="requests-heading-actions">
-            <button id="session-route-settings" class="icon-button" type="button" title="设置会话路由" aria-label="设置会话路由" aria-controls="session-route-popover" aria-expanded="false" hidden>⚙</button>
-            <button id="requests-refresh" class="icon-button" type="button" title="刷新请求记录" aria-label="刷新请求记录">↻</button>
+      <section id="requests-view" class="studio-page view-panel" aria-labelledby="requests-title" hidden>
+        <div class="title">
+          <h1 id="requests-title">请求记录</h1>
+          <div class="tools">
+            <select id="request-window" data-picker="period" aria-label="请求时间范围"><option value="1h">近 1 小时</option><option value="6h">近 6 小时</option><option value="24h" selected>近 24 小时</option><option value="7d">近 7 天</option><option value="custom">自定义时间…</option></select>
+            <button id="session-route-settings" class="action" type="button" aria-haspopup="dialog" aria-controls="session-route-popover" aria-expanded="false" hidden><span data-provider-icon="route"></span>设置路由</button>
           </div>
         </div>
-        <div class="request-filters" aria-label="请求筛选">
-          <div class="time-window-control request-window-control">
-            <label><span class="visually-hidden">时间范围</span><select id="request-window"><option value="1h">近 1 小时</option><option value="6h">近 6 小时</option><option value="24h" selected>近 24 小时</option><option value="7d">近 7 天</option><option value="custom">自定义时间…</option></select></label>
-            <button class="time-range-edit" type="button" data-time-range-edit="requests" title="设置自定义请求时间" aria-label="设置自定义请求时间" aria-controls="time-range-popover">▦</button>
+        <div class="panel req-shell">
+          <div class="bar wrapbar" aria-label="请求筛选">
+            <div class="tools">
+              <select id="request-status" data-picker="status" aria-label="请求状态"><option value="all">全部状态</option><option value="running">运行中</option><option value="succeeded">成功</option><option value="first_success">一次成功</option><option value="recovered">重试后成功</option><option value="retried">发生过重试</option><option value="retrying">正在重试</option><option value="slow">累计超过 60 秒</option><option value="failed">最终失败</option><option value="cancelled">已取消</option><option value="stopped">手动结束</option></select>
+              <select id="request-provider" data-picker="provider" aria-label="供应商"><option value="">全部供应商</option></select>
+              <select id="request-source" data-picker="source" aria-label="调用来源"><option value="">全部调用来源</option><option value="__none__">未标记来源</option></select>
+            </div>
+            <div class="directory-search">
+              <span data-provider-icon="search"></span>
+              <input id="request-query" type="search" aria-label="搜索会话、模型、请求 ID 或错误" placeholder="搜索会话、模型或请求 ID" autocomplete="off">
+              <button class="iconbtn" id="request-clear" type="button" aria-label="清空搜索" hidden><span data-provider-icon="close"></span></button>
+            </div>
           </div>
-          <label><span class="visually-hidden">请求状态</span><select id="request-status"><option value="all">全部状态</option><option value="running">运行中</option><option value="succeeded">成功</option><option value="first_success">一次成功</option><option value="recovered">重试后成功</option><option value="retried">发生过重试</option><option value="retrying">正在重试</option><option value="slow">累计超过 60 秒</option><option value="failed">最终失败</option><option value="cancelled">已取消</option><option value="stopped">手动结束</option></select></label>
-          <label><span class="visually-hidden">供应商</span><select id="request-provider"><option value="">全部供应商</option></select></label>
-          <label><span class="visually-hidden">调用来源 Key</span><select id="request-source" title="按调用来源 Key 筛选"><option value="">全部调用来源</option><option value="__none__">未标记来源</option></select></label>
-          <label class="request-search"><span class="search-icon" aria-hidden="true">⌕</span><input id="request-query" type="search" placeholder="搜索会话、模型或错误" autocomplete="off"></label>
+          <div class="request-table-shell">
+            <div class="req-head" aria-hidden="true">
+              <span>状态</span><span class="rdate">开始时间</span><span>会话 / 调用来源</span><span>供应商</span>
+              <span class="rmodel">模型 / 推理</span><span>本次 / 累计</span><span class="rtok">Token</span>
+              <span>阶段与结果</span><span class="ract">操作</span>
+            </div>
+            <div id="request-list"></div>
+            <div id="requests-empty" class="empty" role="status" hidden>当前筛选范围内没有请求记录</div>
+          </div>
+          <div class="foot pair" id="req-footer">
+            <span id="requests-meta"></span>
+            <div class="pager">
+              <button class="iconbtn" id="requests-prev" type="button" aria-label="上一页" disabled><span data-provider-icon="back"></span></button>
+              <b id="requests-page" aria-live="polite">1 / 1</b>
+              <button class="iconbtn" id="requests-next" type="button" aria-label="下一页" disabled><span data-provider-icon="arrow"></span></button>
+            </div>
+          </div>
         </div>
-        <div class="request-table-shell">
-          <div class="request-table-header" aria-hidden="true"><span class="request-column-status">状态</span><span class="request-column-time">开始 / 结束</span><span>会话</span><span>供应商</span><span>模型</span><span>映射模型</span><span>上游响应模型</span><span class="request-column-reasoning">推理强度</span><span class="request-column-duration">本次 / 累计</span><span class="request-column-token">Token</span><span class="request-column-result">阶段与结果</span><span class="request-column-stop">操作</span></div>
-          <div id="request-list" class="request-list"></div>
-          <div id="requests-empty" class="requests-empty" hidden>当前筛选范围内没有请求记录</div>
+        <div class="page-note">
+          <button id="requests-refresh" class="link" type="button"><span data-provider-icon="rotate"></span>刷新记录</button>
+          <span>运行中请求置顶 · 点击记录查看详情</span>
         </div>
       </section>
 
-      <section id="settings-view" class="settings-view view-panel" aria-labelledby="settings-title" hidden>
-        <div class="settings-heading">
-          <div>
-            <h2 id="settings-title">重试设置</h2>
-            <p>设置只影响保存后的新请求</p>
+      <section id="settings-view" class="studio-page view-panel" aria-labelledby="settings-title" hidden>
+        <div class="title">
+          <h1 id="settings-title">重试设置</h1>
+          <div class="tools">
+            <span id="settings-state" class="saved" role="status"><span data-provider-icon="check"></span><span>读取中</span></span>
+            <button id="undo-retry" type="button" class="plain" hidden>撤销</button>
+            <button id="save-retry-settings" form="retry-form" class="action primary" type="submit" disabled>保存设置</button>
           </div>
-          <span id="settings-state" class="live-pill"><span class="dot"></span>自动恢复已启用</span>
         </div>
-        <form id="retry-form" class="settings-form">
-          <label class="setting-row setting-toggle">
-            <span><strong>自动重试</strong><small>重试上游临时错误；开启备用切换后，所有上游 HTTP 错误均可尝试其他节点</small></span>
-            <input id="retry-enabled" type="checkbox" checked>
-          </label>
-          <label class="setting-row setting-toggle">
-            <span><strong>失败后切换备用节点</strong><small>按供应商管理中的备用标记和顺序切换；需同时开启自动重试</small></span>
-            <input id="failover-enabled" type="checkbox">
-          </label>
-          <label class="setting-row">
-            <span><strong>单节点最大尝试次数</strong><small>包含首次请求，达到后尝试下一个备用节点</small></span>
-            <select id="failover-attempts-per-provider">
-              <option value="1">1 次</option><option value="2">2 次</option>
-              <option value="3">3 次</option><option value="4">4 次</option>
-              <option value="5">5 次</option><option value="10">10 次</option>
-            </select>
-          </label>
-          <label class="setting-row">
-            <span><strong>最大尝试次数</strong><small>所有节点合计，包含首次请求；达到上限即停止，可能不会遍历全部备用节点</small></span>
-            <select id="max-attempts">
-              <option value="1">1 次</option><option value="2">2 次</option>
-              <option value="3">3 次</option><option value="4">4 次</option>
-              <option value="5">5 次</option><option value="10">10 次</option>
-              <option value="-1">无限重试</option>
-            </select>
-          </label>
-          <label class="setting-row">
-            <span><strong>首次等待</strong><small>失败后等待多久再次尝试</small></span>
-            <select id="delay-seconds">
-              <option value="0.5">0.5 秒</option><option value="1">1 秒</option>
-              <option value="2">2 秒</option><option value="3">3 秒</option>
-              <option value="5">5 秒</option><option value="10">10 秒</option>
-            </select>
-          </label>
-          <label class="setting-row">
-            <span><strong>等待策略</strong><small>固定间隔或逐次增加</small></span>
-            <select id="retry-strategy">
-              <option value="exponential">递增等待</option>
-              <option value="fixed">固定等待</option>
-            </select>
-          </label>
-          <label class="setting-row">
-            <span><strong>最大等待</strong><small>单次等待不会超过此值</small></span>
-            <select id="max-delay-seconds">
-              <option value="5">5 秒</option><option value="10">10 秒</option>
-              <option value="30">30 秒</option><option value="60">60 秒</option>
-              <option value="120">120 秒</option>
-            </select>
-          </label>
-          <label class="setting-row">
-            <span><strong>节点失败阈值</strong><small>连续失败多少次后暂时跳过该节点</small></span>
-            <select id="circuit-threshold">
-              <option value="1">1 次</option><option value="2">2 次</option>
-              <option value="3">3 次</option><option value="5">5 次</option>
-              <option value="10">10 次</option>
-            </select>
-          </label>
-          <label class="setting-row">
-            <span><strong>基础冷却时间</strong><small>达到失败阈值后按所选时间冷却；连续再次触发会逐步延长，最长 30 分钟</small></span>
-            <select id="circuit-cooldown">
-              <option value="300">5 分钟</option><option value="900">15 分钟</option>
-              <option value="1800">30 分钟</option>
-            </select>
-          </label>
-          <div class="settings-actions">
-            <span id="settings-summary">最多尝试 4 次，首次等待 1 秒</span>
-            <button id="save-retry-settings" class="primary-button" type="submit">保存设置</button>
-          </div>
-        </form>
+        <div class="split settings-grid">
+          <form id="retry-form" class="sections">
+            <section class="panel group">
+              <h2><span data-provider-icon="rotate"></span>重试与切换</h2>
+              <label class="pref setting-toggle">
+                <span><strong>自动重试</strong><small>输出开始前，按下方策略重试可恢复的错误。</small></span>
+                <input id="retry-enabled" type="checkbox" class="switch" role="switch" checked>
+              </label>
+              <label class="pref setting-toggle">
+                <span><strong>自动切换备用节点</strong><small>按供应商管理中的备用顺序切换。</small></span>
+                <input id="failover-enabled" type="checkbox" class="switch" role="switch">
+              </label>
+              <div class="pref">
+                <span><strong>单节点最多尝试</strong><small>包含首次请求，达到次数后尝试下一个可用 Key 或节点。</small></span>
+                <select data-picker="setting" aria-label="单节点最多尝试" id="failover-attempts-per-provider">
+                  <option value="1">1 次</option><option value="2">2 次</option>
+                  <option value="3">3 次</option><option value="4">4 次</option>
+                  <option value="5">5 次</option><option value="10">10 次</option>
+                </select>
+              </div>
+              <div class="pref">
+                <span><strong>最大尝试次数</strong><small>包含首次请求，所有节点合计。</small></span>
+                <select data-picker="setting" aria-label="最大尝试次数" id="max-attempts">
+                  <option value="1">1 次</option><option value="2">2 次</option>
+                  <option value="3">3 次</option><option value="4">4 次</option>
+                  <option value="5">5 次</option><option value="10">10 次</option>
+                  <option value="-1">无限重试</option>
+                </select>
+              </div>
+            </section>
+            <section class="panel group">
+              <h2><span data-provider-icon="time"></span>等待策略</h2>
+              <div class="pref">
+                <span><strong>首次等待</strong><small>第一次失败后等待的时间。</small></span>
+                <select data-picker="setting" aria-label="首次等待" id="delay-seconds">
+                  <option value="0.5">0.5 秒</option><option value="1">1 秒</option>
+                  <option value="2">2 秒</option><option value="3">3 秒</option>
+                  <option value="5">5 秒</option><option value="10">10 秒</option>
+                </select>
+              </div>
+              <div class="pref">
+                <span><strong>等待策略</strong><small>每次重试增加等待时间，直到达到上限。</small></span>
+                <select data-picker="setting" aria-label="等待策略" id="retry-strategy">
+                  <option value="exponential">递增等待</option>
+                  <option value="fixed">固定等待</option>
+                </select>
+              </div>
+              <div class="pref">
+                <span><strong>最大等待</strong><small>限制单次等待时长。</small></span>
+                <select data-picker="setting" aria-label="最大等待" id="max-delay-seconds">
+                  <option value="5">5 秒</option><option value="10">10 秒</option>
+                  <option value="30">30 秒</option><option value="60">60 秒</option>
+                  <option value="120">120 秒</option>
+                </select>
+              </div>
+            </section>
+            <section class="panel group">
+              <h2><span data-provider-icon="history"></span>节点冷却</h2>
+              <div class="pref">
+                <span><strong>节点失败阈值</strong><small>连续失败达到阈值，优先尝试其他节点。</small></span>
+                <select data-picker="setting" aria-label="节点失败阈值" id="circuit-threshold">
+                  <option value="1">1 次</option><option value="2">2 次</option>
+                  <option value="3">3 次</option><option value="5">5 次</option>
+                  <option value="10">10 次</option>
+                </select>
+              </div>
+              <div class="pref">
+                <span><strong>基础冷却时间</strong><small>仅影响备用池选取。连续触发时逐步延长，最长 30 分钟。</small></span>
+                <select data-picker="setting" aria-label="基础冷却时间" id="circuit-cooldown">
+                  <option value="300">5 分钟</option><option value="900">15 分钟</option>
+                  <option value="1800">30 分钟</option>
+                </select>
+              </div>
+            </section>
+          </form>
+          <aside class="panel pad preview-route" aria-label="重试过程预览">
+            <div class="pair minihead"><h2>重试过程预览</h2><span class="sub">仅计算等待时间</span></div>
+            <div class="walks" id="retry-steps"></div>
+            <div class="tip"><span data-provider-icon="info"></span><span id="retry-explanation"></span></div>
+            <button type="button" class="text-next" id="retry-backups"><span data-provider-icon="arrow"></span>管理备用节点</button>
+          </aside>
+        </div>
+        <div class="page-note"><span id="settings-summary"></span><span>保存后对新请求生效</span></div>
       </section>
 
-      <section id="runtime-view" class="settings-view view-panel" aria-labelledby="runtime-title" hidden>
-        <div class="settings-heading">
-          <div>
-            <h2 id="runtime-title">运行设置</h2>
-            <p>数据源和检测地址即时生效；端口在重新启动本地中转后生效</p>
+      <section id="runtime-view" class="studio-page view-panel" aria-labelledby="runtime-title" hidden>
+        <div class="title">
+          <h1 id="runtime-title">运行设置</h1>
+          <div class="tools">
+            <span id="runtime-settings-state" class="saved" role="status"><span data-provider-icon="check"></span><span>读取中</span></span>
+            <button id="undo-runtime" type="button" class="plain" hidden>撤销</button>
+            <button id="save-runtime-settings" form="runtime-form" class="action primary" type="submit" disabled>保存设置</button>
           </div>
-          <span id="runtime-settings-state" class="live-pill"><span class="dot"></span>配置已生效</span>
         </div>
-        <form id="runtime-form" class="settings-form">
-          <label class="setting-row">
-            <span><strong>本地端口</strong><small id="runtime-port-hint">只监听 127.0.0.1；修改后需要重启并重新复制客户端配置</small></span>
-            <input id="runtime-port" type="number" min="1024" max="65535" step="1" inputmode="numeric" required>
-          </label>
-          <div class="setting-row">
-            <label for="runtime-database-path"><strong>供应商数据源</strong><small id="runtime-database-hint">默认只读加载 CC Switch 数据库</small></label>
-            <div class="setting-control-with-action">
-              <input id="runtime-database-path" type="text" spellcheck="false" autocomplete="off" required>
-              <button id="validate-database" class="secondary-button setting-action-button" type="button">验证</button>
+        <form id="runtime-form" class="split run-grid">
+          <nav class="panel side-nav" aria-label="运行设置分类">
+            <button type="button" data-runtime-tab="connection" aria-pressed="true" aria-controls="runtime-connection"><span data-provider-icon="globe"></span>连接与超时<span data-provider-icon="right"></span></button>
+            <button type="button" data-runtime-tab="appearance" aria-pressed="false" aria-controls="runtime-appearance"><span data-provider-icon="device"></span>控制台界面<span data-provider-icon="right"></span></button>
+            <button type="button" data-runtime-tab="forward" aria-pressed="false" aria-controls="runtime-forward"><span data-provider-icon="route"></span>转发与日志<span data-provider-icon="right"></span></button>
+            <button type="button" data-runtime-tab="local" aria-pressed="false" aria-controls="runtime-local"><span data-provider-icon="data"></span>数据与版本<span data-provider-icon="right"></span></button>
+          </nav>
+          <div class="sections" id="runtime-connection" data-runtime-panel="connection">
+            <section class="panel group">
+              <h2><span data-provider-icon="globe"></span>本地连接</h2>
+              <label class="pref">
+                <span><strong>本地端口</strong><small id="runtime-port-hint">只监听 127.0.0.1；修改后需要重启并重新复制客户端配置</small></span>
+                <input id="runtime-port" type="number" min="1024" max="65535" step="1" inputmode="numeric" required>
+              </label>
+              <label class="pref setting-toggle">
+                <span><strong>局域网 API 访问</strong><small>重启后生效。其他设备必须携带已启用的来源 Key；本机无需 Key，控制台仅本机可用。</small><small id="runtime-lan-addresses"></small></span>
+                <input id="runtime-lan-access" type="checkbox" class="switch" role="switch">
+              </label>
+            </section>
+            <section class="panel group">
+              <h2><span data-provider-icon="time"></span>请求超时</h2>
+              <div class="pref">
+                <label for="runtime-response-headers-timeout"><strong>上游响应头超时</strong><small>等待上游开始响应的最长时间。永不表示不限制等待。</small></label>
+                <div class="timeout-control" data-timeout-control="response-headers">
+                  <select data-picker="setting" id="runtime-response-headers-timeout" aria-label="上游响应头超时">
+                    <option value="60">1 分钟</option>
+                    <option value="120">2 分钟</option>
+                    <option value="300">5 分钟</option>
+                    <option value="600">10 分钟</option>
+                    <option value="1800">30 分钟</option>
+                    <option value="3600">1 小时</option>
+                    <option value="custom">自定义分钟</option>
+                    <option value="0">永不</option>
+                  </select>
+                  <input id="runtime-response-headers-timeout-minutes" class="timeout-custom-input" type="number" min="1" max="10080" step="1" inputmode="numeric" aria-label="上游响应头自定义分钟数" hidden>
+                </div>
+              </div>
+              <div class="pref">
+                <label for="runtime-stream-idle-timeout"><strong>SSE 流空闲超时</strong><small>两段流式数据之间允许的最长空闲时间。</small></label>
+                <div class="timeout-control" data-timeout-control="stream-idle">
+                  <select data-picker="setting" id="runtime-stream-idle-timeout" aria-label="SSE 流空闲超时">
+                    <option value="60">1 分钟</option>
+                    <option value="120">2 分钟</option>
+                    <option value="300">5 分钟</option>
+                    <option value="600">10 分钟</option>
+                    <option value="1800">30 分钟</option>
+                    <option value="3600">1 小时</option>
+                    <option value="custom">自定义分钟</option>
+                    <option value="0">永不</option>
+                  </select>
+                  <input id="runtime-stream-idle-timeout-minutes" class="timeout-custom-input" type="number" min="1" max="10080" step="1" inputmode="numeric" aria-label="SSE 流空闲自定义分钟数" hidden>
+                </div>
+              </div>
+            </section>
+            <div class="tip"><span data-provider-icon="link"></span><span>当前接入地址　<code id="runtime-endpoint"></code></span></div>
+          </div>
+          <div class="sections" id="runtime-appearance" data-runtime-panel="appearance" hidden>
+            <section class="panel group">
+              <h2><span data-provider-icon="device"></span>界面偏好</h2>
+              <div class="pref">
+                <span><strong>控制台界面</strong><small>保存后刷新页面生效，不影响中转请求</small></span>
+                <div class="setting-segmented" role="radiogroup" aria-label="控制台界面">
+                  <label><input type="radio" name="runtime-console-ui" value="classic"><span>经典界面</span></label>
+                  <label><input type="radio" name="runtime-console-ui" value="modern"><span>新版界面</span></label>
+                </div>
+              </div>
+              <label class="pref setting-toggle">
+                <span><strong>显示监控管理</strong><small>控制顶部菜单入口；关闭后监控数据和后台检测仍会保留</small></span>
+                <input id="runtime-show-monitor-management" type="checkbox" class="switch" role="switch" checked>
+              </label>
+            </section>
+            <section class="panel group">
+              <h2><span data-provider-icon="box"></span>供应商快捷操作</h2>
+              <label id="runtime-launch-command-row" class="pref setting-toggle" hidden>
+                <span><strong>供应商临时启动命令</strong><small>在供应商卡片中显示“复制临时启动命令”按钮</small></span>
+                <input id="runtime-show-launch-command" type="checkbox" class="switch" role="switch" checked>
+              </label>
+              <label id="runtime-status-upload-row" class="pref setting-toggle" hidden>
+                <span><strong>供应商上传检测</strong><small>在供应商卡片中显示“上传检测”按钮</small></span>
+                <input id="runtime-show-status-upload" type="checkbox" class="switch" role="switch" checked>
+              </label>
+            </section>
+          </div>
+          <div class="sections" id="runtime-forward" data-runtime-panel="forward" hidden>
+            <section class="panel group">
+              <h2><span data-provider-icon="route"></span>转发行为</h2>
+              <label id="runtime-deepseek-compatibility-row" class="pref setting-toggle" hidden>
+                <span><strong>DeepSeek 兼容转换</strong><small>修复请求历史、工具调用和回复显示；关闭后停止这些转换。保存后对后续转发生效，模型映射独立生效</small></span>
+                <input id="runtime-deepseek-compatibility" type="checkbox" class="switch" role="switch">
+              </label>
+              <label id="runtime-conversation-turn-limit-row" class="pref setting-toggle" hidden>
+                <span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后普通与压缩请求均仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩摘要不包含被删除的早期历史。保存后对新请求生效</small></span>
+                <input id="runtime-conversation-turn-limit" type="checkbox" class="switch" role="switch">
+              </label>
+            </section>
+            <section class="panel group">
+              <h2><span data-provider-icon="file"></span>日志与诊断</h2>
+              <label id="runtime-full-request-logging-row" class="pref setting-toggle" hidden>
+                <span><strong>完整请求日志</strong><small>调试时开启，后台保存请求头、正文及完整响应（敏感请求头脱敏）。默认关闭以减少开销；请求列表和 Token 统计始终保留，保存后对新请求生效</small><small id="runtime-request-debug-error" role="status" hidden></small></span>
+                <input id="runtime-full-request-logging" type="checkbox" class="switch" role="switch">
+              </label>
+            </section>
+            <div class="tip warn" id="logging-advice"><span data-provider-icon="alert"></span><span>完整日志可能包含敏感信息并占用大量磁盘空间，建议仅在排查时开启。</span></div>
+          </div>
+          <div class="sections" id="runtime-local" data-runtime-panel="local" hidden>
+            <section class="panel group">
+              <h2><span data-provider-icon="data"></span>本地数据</h2>
+              <div class="pref">
+                <label for="runtime-database-path"><strong>供应商数据源</strong><small id="runtime-database-hint">默认只读加载 CC Switch 数据库</small></label>
+                <div class="setting-control-with-action">
+                  <input id="runtime-database-path" type="text" spellcheck="false" autocomplete="off" required>
+                  <button id="validate-database" class="secondary-button setting-action-button" type="button">验证</button>
+                </div>
+              </div>
+              <div class="pref">
+                <label for="runtime-health-url"><strong>服务器检测地址</strong><small>公开只读检测接口；留空则不显示服务器检测数据</small></label>
+                <div class="setting-control-with-action">
+                  <input id="runtime-health-url" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://status.example.com/api/status">
+                  <button id="test-health-url" class="secondary-button setting-action-button" type="button">测试</button>
+                </div>
+              </div>
+              <div class="pref setting-readonly-row">
+                <span><strong>本地数据目录</strong><small>共享设置与两套协议数据均保存在此，不保存供应商 Key</small></span>
+                <div class="setting-path-value">
+                  <code id="runtime-data-directory">—</code>
+                  <button id="copy-data-directory" class="secondary-button setting-action-button" type="button">复制路径</button>
+                </div>
+              </div>
+              <div class="pref setting-readonly-row">
+                <span><strong id="runtime-config-label">客户端配置文件</strong><small id="runtime-config-hint">配置片段的默认位置</small></span>
+                <code id="runtime-config-location">—</code>
+              </div>
+            </section>
+            <div id="update-panel" class="panel group">
+              <h2><span data-provider-icon="info"></span>版本与更新</h2>
+              <div class="pref setting-readonly-row">
+                <span><strong>当前版本</strong><small id="update-hint">检测最新发布版本</small></span>
+                <div class="setting-control-with-action">
+                  <code id="update-current-version">—</code>
+                  <span class="update-actions">
+                  <button id="update-check-button" class="secondary-button setting-action-button" type="button">检查更新</button>
+                  <a id="update-github-link" class="secondary-button setting-action-button" href="https://github.com/AI-Routing-Research-Institute/codex-provider-hub" target="_blank" rel="noreferrer noopener">GitHub</a>
+                  <button id="update-apply-button" class="primary-button setting-action-button" type="button" hidden>更新并重启</button>
+                  </span>
+                </div>
+              </div>
+              <div id="update-result" class="setting-notice" hidden></div>
             </div>
-          </div>
-          <div class="setting-row">
-            <label for="runtime-health-url"><strong>服务器检测地址</strong><small>公开只读检测接口；留空则不显示服务器检测数据</small></label>
-            <div class="setting-control-with-action">
-              <input id="runtime-health-url" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://status.example.com/api/status">
-              <button id="test-health-url" class="secondary-button setting-action-button" type="button">测试</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <label for="runtime-response-headers-timeout"><strong>上游响应头超时</strong><small>等待上游返回响应头；永不表示不限制等待时间</small></label>
-            <div class="timeout-control" data-timeout-control="response-headers">
-              <select id="runtime-response-headers-timeout" aria-label="上游响应头超时">
-                <option value="60">1 分钟</option>
-                <option value="120">2 分钟</option>
-                <option value="300">5 分钟</option>
-                <option value="600">10 分钟</option>
-                <option value="1800">30 分钟</option>
-                <option value="3600">1 小时</option>
-                <option value="custom">自定义分钟</option>
-                <option value="0">永不</option>
-              </select>
-              <input id="runtime-response-headers-timeout-minutes" class="timeout-custom-input" type="number" min="1" max="10080" step="1" inputmode="numeric" aria-label="上游响应头自定义分钟数" hidden>
-            </div>
-          </div>
-          <div class="setting-row">
-            <label for="runtime-stream-idle-timeout"><strong>SSE 流空闲超时</strong><small>两次上游数据之间允许的空闲时间；永不表示不限制等待时间</small></label>
-            <div class="timeout-control" data-timeout-control="stream-idle">
-              <select id="runtime-stream-idle-timeout" aria-label="SSE 流空闲超时">
-                <option value="60">1 分钟</option>
-                <option value="120">2 分钟</option>
-                <option value="300">5 分钟</option>
-                <option value="600">10 分钟</option>
-                <option value="1800">30 分钟</option>
-                <option value="3600">1 小时</option>
-                <option value="custom">自定义分钟</option>
-                <option value="0">永不</option>
-              </select>
-              <input id="runtime-stream-idle-timeout-minutes" class="timeout-custom-input" type="number" min="1" max="10080" step="1" inputmode="numeric" aria-label="SSE 流空闲自定义分钟数" hidden>
-            </div>
-          </div>
-          <div class="setting-row">
-            <span><strong>控制台界面</strong><small>保存后刷新页面生效，不影响中转请求</small></span>
-            <div class="setting-segmented" role="radiogroup" aria-label="控制台界面">
-              <label><input type="radio" name="runtime-console-ui" value="classic"><span>经典界面</span></label>
-              <label><input type="radio" name="runtime-console-ui" value="modern"><span>新版界面</span></label>
-            </div>
-          </div>
-          <label class="setting-row setting-toggle">
-            <span><strong>显示监控管理</strong><small>控制顶部菜单入口；关闭后监控数据和后台检测仍会保留</small></span>
-            <input id="runtime-show-monitor-management" type="checkbox" checked>
-          </label>
-          <label id="runtime-launch-command-row" class="setting-row setting-toggle" hidden>
-            <span><strong>供应商临时启动命令</strong><small>在供应商卡片中显示“复制临时启动命令”按钮</small></span>
-            <input id="runtime-show-launch-command" type="checkbox" checked>
-          </label>
-          <label id="runtime-status-upload-row" class="setting-row setting-toggle" hidden>
-            <span><strong>供应商上传检测</strong><small>在供应商卡片中显示“上传检测”按钮</small></span>
-            <input id="runtime-show-status-upload" type="checkbox" checked>
-          </label>
-          <label id="runtime-deepseek-compatibility-row" class="setting-row setting-toggle" hidden>
-            <span><strong>DeepSeek 兼容转换</strong><small>修复请求历史、工具调用和回复显示；关闭后停止这些转换。保存后对后续转发生效，模型映射独立生效</small></span>
-            <input id="runtime-deepseek-compatibility" type="checkbox">
-          </label>
-          <label class="setting-row setting-toggle">
-            <span><strong>局域网 API 访问</strong><small>默认关闭，重启生效。其他设备必须携带“调用来源”中启用的 Key；本机无需 Key，控制台仅本机可用。</small><small id="runtime-lan-addresses"></small></span>
-            <input id="runtime-lan-access" type="checkbox">
-          </label>
-          <label id="runtime-conversation-turn-limit-row" class="setting-row setting-toggle" hidden>
-            <span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后普通与压缩请求均仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩摘要不包含被删除的早期历史。保存后对新请求生效</small></span>
-            <input id="runtime-conversation-turn-limit" type="checkbox">
-          </label>
-          <label id="runtime-full-request-logging-row" class="setting-row setting-toggle" hidden>
-            <span><strong>完整请求日志</strong><small>调试时开启，后台保存请求头、正文及完整响应（敏感请求头脱敏）。默认关闭以减少开销；请求列表和 Token 统计始终保留，保存后对新请求生效</small><small id="runtime-request-debug-error" role="status" hidden></small></span>
-            <input id="runtime-full-request-logging" type="checkbox">
-          </label>
-          <div class="setting-row setting-readonly-row">
-            <span><strong>本地数据目录</strong><small>共享设置与两套协议数据均保存在此，不保存供应商 Key</small></span>
-            <div class="setting-path-value">
-              <code id="runtime-data-directory">—</code>
-              <button id="copy-data-directory" class="secondary-button setting-action-button" type="button">复制路径</button>
-            </div>
-          </div>
-          <div class="setting-row setting-readonly-row">
-            <span><strong id="runtime-config-label">客户端配置文件</strong><small id="runtime-config-hint">配置片段的默认位置</small></span>
-            <code id="runtime-config-location">—</code>
-          </div>
-          <div id="runtime-restart-notice" class="setting-notice" hidden>
-            端口将在退出并重新启动本地中转后生效；届时需要重新复制客户端配置。
-          </div>
-          <div class="settings-actions">
-            <span id="runtime-settings-summary">正在读取运行设置</span>
-            <button id="save-runtime-settings" class="primary-button" type="submit">保存设置</button>
           </div>
         </form>
-
-        <div id="update-panel" class="settings-form update-panel">
-          <div class="setting-row setting-readonly-row">
-            <span><strong>版本与更新</strong><small id="update-hint">检测最新发布版本</small></span>
-            <div class="setting-control-with-action">
-              <code id="update-current-version">—</code>
-              <span class="update-actions">
-              <button id="update-check-button" class="secondary-button setting-action-button" type="button">检查更新</button>
-              <a id="update-github-link" class="secondary-button setting-action-button" href="https://github.com/AI-Routing-Research-Institute/codex-provider-hub" target="_blank" rel="noreferrer noopener">GitHub</a>
-              <button id="update-apply-button" class="primary-button setting-action-button" type="button" hidden>更新并重启</button>
-              </span>
-            </div>
-          </div>
-          <div id="update-result" class="setting-notice" hidden></div>
-        </div>
+        <div id="runtime-restart-notice" class="tip warn" hidden>重启后生效</div>
+        <div class="page-note"><span id="runtime-settings-summary">正在读取运行设置</span></div>
       </section>
 
       <section id="monitor-view" class="settings-view view-panel" aria-labelledby="monitor-title" hidden>
@@ -452,32 +513,38 @@
 
   <div id="provider-health-popover" class="provider-health-popover" role="dialog" aria-modal="false" aria-label="服务器检测详情"></div>
   <div id="active-sessions-popover" class="active-sessions-popover" role="tooltip" aria-label="当前运行的会话"></div>
-  <div id="session-route-popover" class="session-route-popover" role="dialog" aria-modal="false" aria-label="设置会话路由" hidden>
-    <div class="session-route-heading"><strong>设置会话路由</strong><button id="session-route-close" class="usage-history-close" type="button" title="关闭会话路由设置" aria-label="关闭会话路由设置">×</button></div>
+  <dialog id="session-route-popover" class="studio-dialog session-route-popover" aria-label="设置路由" hidden>
+    <div class="session-route-heading"><strong>设置路由</strong><button id="session-route-close" class="usage-history-close" type="button" title="关闭会话路由设置" aria-label="关闭会话路由设置">×</button></div>
     <div class="route-settings-tabs" role="tablist" aria-label="路由范围">
       <button id="route-tab-session" type="button" role="tab" aria-selected="true" aria-controls="route-panel-session">会话路由</button>
       <button id="route-tab-source" type="button" role="tab" aria-selected="false" aria-controls="route-panel-source">调用来源路由</button>
     </div>
     <section id="route-panel-session" class="route-settings-panel" role="tabpanel" aria-labelledby="route-tab-session">
-      <label class="session-route-field"><span>会话</span><select id="session-route-session"><option value="">正在读取会话…</option></select></label>
-      <label class="session-route-field"><span>后续供应商</span><select id="session-route-provider" disabled><option value="">请先选择会话</option></select></label>
+      <div class="session-route-field"><span>会话</span><select data-picker="route" aria-label="会话" id="session-route-session"><option value="">正在读取会话…</option></select></div>
+      <div class="session-route-field"><span>后续供应商</span><select data-picker="route" aria-label="后续供应商" id="session-route-provider" disabled><option value="">请先选择会话</option></select></div>
       <p id="session-route-meta" class="session-route-meta">只显示最近 7 天的 Codex 会话，活跃会话优先。</p>
     </section>
     <section id="route-panel-source" class="route-settings-panel" role="tabpanel" aria-labelledby="route-tab-source" hidden>
-      <label class="session-route-field"><span>调用来源</span><select id="source-route-source"><option value="">正在读取调用来源…</option></select></label>
-      <label class="session-route-field"><span>后续供应商</span><select id="source-route-provider" disabled><option value="">请先选择调用来源</option></select></label>
+      <div class="session-route-field"><span>调用来源</span><select data-picker="route" aria-label="调用来源" id="source-route-source"><option value="">正在读取调用来源…</option></select></div>
+      <div class="session-route-field"><span>后续供应商</span><select data-picker="route" aria-label="后续供应商" id="source-route-provider" disabled><option value="">请先选择调用来源</option></select></div>
       <p id="source-route-meta" class="session-route-meta">来源路由作用于该来源的所有请求；已设置会话路由时，会话路由优先。</p>
     </section>
-  </div>
-  <div id="time-range-popover" class="time-range-popover" role="dialog" aria-modal="false" aria-labelledby="time-range-title" hidden>
+    <p class="route-info">仅对后续请求生效，进行中的请求继续使用原路由。</p>
+    <div class="time-range-actions">
+      <button id="route-cancel" class="secondary-button" type="button">取消</button>
+      <button id="route-save" class="primary-button" type="button" disabled>保存路由</button>
+    </div>
+  </dialog>
+  <dialog id="time-range-popover" class="studio-dialog time-range-popover" aria-labelledby="time-range-title" hidden>
     <div class="time-range-heading"><div><strong id="time-range-title">自定义时间范围</strong><span id="time-range-hint">精确到秒</span></div><button id="time-range-close" class="usage-history-close" type="button" title="关闭自定义时间" aria-label="关闭自定义时间">×</button></div>
     <div class="time-range-fields">
       <fieldset><legend>开始时间</legend><div><input id="time-range-start-date" type="date" aria-label="开始日期"><input id="time-range-start-time" type="time" step="1" aria-label="开始时间"></div></fieldset>
       <fieldset><legend>结束时间</legend><div><input id="time-range-end-date" type="date" aria-label="结束日期"><input id="time-range-end-time" type="time" step="1" aria-label="结束时间"></div></fieldset>
     </div>
+    <button type="button" id="range-today">恢复今日</button>
     <p id="time-range-error" class="time-range-error" role="alert" hidden></p>
     <div class="time-range-actions"><button id="time-range-cancel" class="secondary-button" type="button">取消</button><button id="time-range-apply" class="primary-button" type="button">应用</button></div>
-  </div>
+  </dialog>
   <div id="usage-history-popover" class="usage-history-popover" role="dialog" aria-modal="false" aria-label="请求记录">
     <div class="usage-history-heading">
       <div><strong id="usage-history-title">请求记录</strong><span id="usage-history-meta"></span></div>
@@ -587,7 +654,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=44" defer></script>
+  <script src="./static/app.js?v=45" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

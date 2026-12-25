@@ -1549,6 +1549,10 @@ class UsageStore:
             )
             params.extend((pattern, normalized_query, timestamp - REQUEST_HISTORY_HOURS * 3600,
                            pattern, pattern, normalized_query))
+            request_number = normalized_query.removeprefix("#")
+            if request_number.isascii() and request_number.isdecimal():
+                clauses[-1] = f"({clauses[-1]} OR CAST(origin_request_id AS TEXT) = ?)"
+                params.append(request_number)
             if self.session_search_resolver is not None:
                 try:
                     matched = tuple(thread for thread in self.session_search_resolver(normalized_query)
@@ -5849,7 +5853,8 @@ def _public_requests(
                 continue
             if normalized_status == "slow" and time.time() - detail.started_wall_at <= 60:
                 continue
-            if normalized_query and normalized_query not in searchable:
+            matches_id = normalized_query.removeprefix("#") == str(detail.request_id)
+            if normalized_query and not matches_id and normalized_query not in searchable:
                 if not retry or (
                     normalized_query not in f"{retry.kind} {retry.summary}".casefold()
                     and not usage_store.matches_retry(detail, normalized_query)

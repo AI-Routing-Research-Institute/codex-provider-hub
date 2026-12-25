@@ -19,7 +19,9 @@ test("classic conversation limit loads and saves both values and hides unsupport
       if (!nodes.has(selector)) nodes.set(selector, { classList: { toggle() {} }, lastChild: {}, toggleAttribute() {}, dataset: {} });
       return nodes.get(selector);
     } },
-    latestStatus: null,
+    latestStatus: null, latestRuntimeSettings: null, savedRuntime: null,
+    runtimeForm: { querySelectorAll: () => [] }, runtimeSnapshot: () => "[]", setFormStatus() {},
+    window: { location: { origin: "http://localhost" } }, text() {},
     runtimeHealthUrlInput: { value: "" }, runtimePortInput: { value: "17890" },
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
@@ -89,5 +91,7 @@ test("both interfaces offer a single default-off history toggle and explain dele
     assert.doesNotMatch(source, /reasoning_history_limit|tool_history_limit|runtime-reasoning-history|runtime-tool-history/);
   }
   assert.doesNotMatch(classic, /reasoning_history_limit|tool_history_limit|runtime-reasoning-history|runtime-tool-history/);
-  assert.match(html, /id="runtime-conversation-turn-limit" type="checkbox">/);
+  const toggle = html.match(/<input\b[^>]*\bid="runtime-conversation-turn-limit"[^>]*>/)?.[0] || "";
+  assert.match(toggle, /type="checkbox"/);
+  assert.doesNotMatch(toggle, /\schecked\b/);
 });

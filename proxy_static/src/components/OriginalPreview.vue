@@ -4,7 +4,7 @@
     <mark>{{ value ?? '********' }}</mark>
     <small v-if="group.count > 1">× {{ group.count }}</small>
     <button v-if="available" class="mr-link mp-text-button" type="button" :title="action" :aria-label="action + '（' + group.label + '）'" :aria-pressed="value !== null" :disabled="busy" @click="toggle">
-      <UiIcon :name="value === null ? 'eye' : 'eyeOff'" :size="15" />
+      <UiIcon :name="value === null ? 'eye' : 'eyeOff'" :size="15" /><span v-if="classic">{{ action }}</span>
     </button>
     <small v-else>{{ unavailableReason }}</small>
     <small v-if="error" role="status">{{ error }}</small>
@@ -16,7 +16,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { controlFetch } from '../api.js'
 import UiIcon from './ui/UiIcon.vue'
 
-const props = defineProps({ group: Object, record: Object })
+const props = defineProps({ group: Object, record: Object, classic: Boolean })
 const value = ref(null)
 const busy = ref(false)
 const error = ref('')

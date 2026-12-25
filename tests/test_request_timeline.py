@@ -273,6 +273,15 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
             kind="http_503", summary="busy", stage="before_output", outcome="retrying",
         )
 
+    def test_history_id_search_accepts_visible_number_and_avoids_partial_ids(self):
+        self.history(time.time() - 100, request_id=7937)
+        self.history(time.time() - 90, request_id=79375)
+        for term in ("7937", "#7937"):
+            result = self.store.request_history(query=term)
+            self.assertEqual(len(result["items"]), 1)
+            self.assertTrue(result["items"][0]["timeline_key"].endswith("@7937"))
+        self.assertFalse(self.store.request_history(query="#793")["items"])
+
     def test_legacy_pagination_retention_and_ambiguous_start(self):
         started = time.time() - 2 * 86400
         self.history(started)

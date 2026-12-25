@@ -94,7 +94,7 @@ function classicFixture() {
     requestList: {}, requestLoading: false, requestActiveItems: [], requestHistoryItems: [],
     requestNextCursor: null, requestTotalCount: 0, requestLoadedMore: false, requestError: null, requestSequence: 0,
     requestStatus: {value: "all"}, requestProvider: {value: "relay"}, requestQuery: {value: "needle"},
-    document: {createElement: () => ({})}, URLSearchParams,
+    document: {createElement: () => ({}), querySelector: () => ({})}, URLSearchParams,
     controlUrl: url => url, renderRequests() {}, showToast() {},
     timeRangeParams: () => new URLSearchParams({window: "24h"}),
     fetchControl: async url => {

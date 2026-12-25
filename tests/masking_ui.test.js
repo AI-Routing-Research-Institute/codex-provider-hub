@@ -7,14 +7,14 @@ const test = require("node:test");
 const vue = fs.readFileSync(path.join(__dirname, "../proxy_static/src/components/MaskingView.vue"), "utf8");
 const css = fs.readFileSync(path.join(__dirname, "../proxy_static/src/masking.css"), "utf8");
 
-function fixture() {
+function fixture(classic = false) {
   const hooks = [];
   let report = { settings: { enabled: false, rules: { key: 'API Key', email: '邮箱', phone: '手机号' } }, items: [{ id: 'a', counts: { key: 2 }, findings: [] }], summary: { checked: 1, masked: 1 }, types: { key: 2 }, next_cursor: null };
   const calls = [];
   let delayed;
   let failSave = false;
   const context = vm.createContext({
-    nextTick: fn => Promise.resolve().then(fn), ref: value => ({ value }), computed: fn => ({ get value() { return fn(); } }), onMounted() {}, onBeforeUnmount: fn => hooks.push(fn), URLSearchParams,
+    defineProps: () => ({ classic }), nextTick: fn => Promise.resolve().then(fn), ref: value => ({ value }), computed: fn => ({ get value() { return fn(); } }), onMounted() {}, onBeforeUnmount: fn => hooks.push(fn), URLSearchParams,
     window: { clearInterval() {}, setInterval() { return 1; } }, document: { visibilityState: 'visible' },
     jsonOptions: (method, body) => ({ method, body }),
     controlFetch: async (url, options) => {
@@ -24,7 +24,7 @@ function fixture() {
       return structuredClone(report);
     },
   });
-  vm.runInContext(vue.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '') + '\nthis.ui = { load, toggle, settings, selected, selectedId, showRecords, showOverview, recordsOpen, summary, items, error, loading, saving, filter, kindFilter, typeOptions, period, cursor, resetAndLoad, hits, detailFindings, uniqueFindings, displayCounts, displayHits, browsingHistory };', context);
+  vm.runInContext(vue.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '') + '\nthis.ui = { load, toggle, settings, selected, selectedId, showRecords, showOverview, recordsOpen, summary, items, error, loading, saving, filter, kindFilter, typeOptions, period, cursor, resetAndLoad, hits, detailFindings, uniqueFindings, displayCounts, displayHits, browsingHistory, movePage, retryReport, page, visibleRecords, pageCount, filteredCount, issues, visibleHits };', context);
   return { ui: context.ui, calls, unmount: () => hooks.forEach(fn => fn()), delay: value => { delayed = value; }, report: value => { report = value; }, failSave: () => { failSave = true; } };
 }
 
@@ -212,4 +212,135 @@ test('original preview explains never retained, cleared, and expired values', ()
   assert.match(component, /记录时未建立缓存/);
   assert.match(component, /原值缓存已清除/);
   assert.match(component, /原值已过期/);
+});
+
+function maskBatch(start, count, more, extra = {}) {
+  return {
+    settings: { rules: { email: '邮箱' } }, summary: { checked: 1353, masked: 739 }, type_requests: { email: 239 },
+    items: Array.from({ length: count }, (_, i) => ({
+      id: 'item' + (i + start), counts: { email: 1, key: 2 }, findings: [{ kind: 'email', label: '邮箱', placeholder: 'test' }],
+    })),
+    next_cursor: more ? 1234 : null, ...extra,
+  };
+}
+
+test('classic masking keeps the 24h total across 6-row pages and 50-row API batches on legacy services', async () => {
+  const f = fixture(true);
+  f.report(maskBatch(0, 50, true));
+  await f.ui.showRecords('all');
+  assert.equal(f.ui.pageCount.value, 226);
+  for (let n = 1; n < 8; n++) await f.ui.movePage(1);
+  assert.equal(f.ui.page.value, 7);
+  assert.equal(f.calls.length, 1);
+  f.report(maskBatch(50, 50, true, { summary: { checked: 1399 } }));
+  await f.ui.movePage(1);
+  assert.equal(f.ui.filteredCount.value, 1353);
+  assert.equal(f.ui.pageCount.value, 226);
+  assert.equal(f.ui.selected.value.id, 'item48');
+  assert.deepEqual(Array.from(f.ui.visibleRecords.value, item => item.id), [48,49,50,51,52,53].map(i => 'item' + i));
+  assert.match(f.calls[1].url, /before=1234$/);
+  await f.ui.movePage(-1);
+  assert.equal(f.ui.selected.value.id, 'item42');
+  assert.equal(f.calls.length, 2);
+});
+
+test('classic masking uses exact totals where possible, never guesses a combined filter or exposes stale details', async () => {
+  const f = fixture(true);
+  f.report(maskBatch(0, 50, true));
+  await f.ui.showRecords('masked');
+  assert.equal(f.ui.filteredCount.value, 739);
+  await f.ui.showRecords('all', 'email');
+  assert.equal(f.ui.filteredCount.value, 239);
+  assert.equal(f.ui.displayHits.value, 1);
+  assert.equal(f.ui.visibleHits(f.ui.selected.value), 1);
+  await f.ui.showRecords('masked', 'email');
+  assert.equal(f.ui.pageCount.value, null);
+  f.report(maskBatch(0, 50, true, { filtered_count: 55, next_cursor_id: 'tie-id' }));
+  await f.ui.showRecords('masked', 'email');
+  assert.equal(f.ui.pageCount.value, 10);
+  f.report(maskBatch(50, 5, false, { filtered_count: 60 }));
+  for (let n = 0; n < 10; n++) await f.ui.movePage(1);
+  assert.match(f.calls.at(-1).url, /before=1234&before_id=tie-id/);
+  assert.equal(f.ui.selected.value.id, 'item54');
+  assert.equal(f.ui.filteredCount.value, 55);
+  assert.equal(f.ui.visibleRecords.value.length, 1);
+  f.ui.showOverview();
+  assert.equal(f.ui.kindFilter.value, 'all');
+  assert.equal(f.ui.page.value, 0);
+  assert.equal(f.ui.selected.value, null);
+});
+
+test('a background report refresh cannot eat a page click or overwrite a newer filter', async () => {
+  const f = fixture(true);
+  f.report(maskBatch(0, 50, true));
+  await f.ui.showRecords('all');
+  let release;
+  f.delay(new Promise(resolve => { release = resolve; }));
+  const poll = f.ui.load(false, true);
+  assert.equal(f.ui.loading.value, false);
+  await f.ui.movePage(1);
+  release(maskBatch(100, 50, true));
+  await poll;
+  assert.equal(f.ui.page.value, 1);
+  assert.equal(f.ui.selected.value.id, 'item6');
+  for (let n = 1; n < 7; n++) await f.ui.movePage(1);
+  f.delay(new Promise(resolve => { release = resolve; }));
+  const next = f.ui.movePage(1);
+  f.report(maskBatch(501, 1, false));
+  await f.ui.showRecords('warning');
+  release(maskBatch(50, 50, true));
+  await next;
+  assert.equal(f.ui.selected.value.id, 'item501');
+  assert.equal(f.ui.page.value, 0);
+  assert.equal(f.ui.pageCount.value, 1);
+});
+
+test('a failed next batch can be retried from the same cursor without losing the current selection', async () => {
+  const f = fixture(true);
+  f.report(maskBatch(0, 50, true, { filtered_count: 61, next_cursor_id: 'row-49' }));
+  await f.ui.showRecords('all');
+  for (let n = 1; n < 8; n++) await f.ui.movePage(1);
+  f.ui.selectedId.value = 'item45';
+  f.delay(Promise.reject(new Error('offline')));
+  await f.ui.movePage(1);
+  assert.match(f.ui.error.value, /读取下一页失败/);
+  assert.equal(f.ui.page.value, 7);
+  assert.equal(f.ui.selected.value.id, 'item45');
+  const last = f.calls.at(-1).url;
+  assert.match(last, /before=1234&before_id=row-49/);
+  f.report(maskBatch(50, 11, false));
+  await f.ui.retryReport();
+  assert.equal(f.calls.at(-1).url, last);
+  assert.equal(f.ui.error.value, '');
+  assert.equal(f.ui.page.value, 8);
+  assert.equal(f.ui.selected.value.id, 'item48');
+  assert.equal(f.ui.pageCount.value, 11);
+});
+
+test('background errors do not interrupt browsing, and selecting a new filter clears the failed cursor', async () => {
+  const f = fixture(true);
+  f.report(maskBatch(0, 50, true));
+  await f.ui.showRecords('all');
+  let fail;
+  f.delay(new Promise((resolve, reject) => { fail = reject; }));
+  const poll = f.ui.load(false, true);
+  await f.ui.movePage(1);
+  fail(new Error('stale'));
+  await poll;
+  assert.equal(f.ui.error.value, '');
+  for (let n = 1; n < 7; n++) await f.ui.movePage(1);
+  f.delay(Promise.reject(new Error('offline')));
+  await f.ui.movePage(1);
+  await f.ui.movePage(-1);
+  assert.equal(f.ui.error.value, '');
+  await f.ui.movePage(1);
+  f.delay(Promise.reject(new Error('offline')));
+  await f.ui.movePage(1);
+  f.delay(Promise.reject(new Error('new filter')));
+  await f.ui.showRecords('masked', 'email');
+  assert.match(f.ui.error.value, /new filter/);
+  f.report(maskBatch(90, 1, false));
+  await f.ui.retryReport();
+  assert.match(f.calls.at(-1).url, /state=masked&kind=email$/);
+  assert.equal(f.ui.selected.value.id, 'item90');
 });

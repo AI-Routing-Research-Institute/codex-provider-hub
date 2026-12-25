@@ -94,7 +94,10 @@ let requestActiveItems = [];
 let requestHistoryItems = [];
 let requestNextCursor = null;
 let requestTotalCount = 0;
+const REQUESTS_PER_PAGE = 8;
+let requestPage = 0;
 let requestLoading = false;
+let requestRefreshing = false;
 let requestLoadedMore = false;
 let requestError = null;
 let requestSequence = 0;
@@ -113,6 +116,7 @@ let sourceRouteLastReadAt = 0;
 let routeSettingsTab = "session";
 let timeRangeTarget = null;
 let timeRangeAnchor = null;
+let trendRangeApply = null;
 let timeRangesRestored = false;
 const customTimeRanges = { usage: null, requests: null };
 const appliedTimeWindows = { usage: "today", requests: "24h" };
@@ -241,7 +245,6 @@ const modelMappingSave = document.querySelector("#model-mapping-save");
 const modelMappingClose = document.querySelector("#model-mapping-close");
 const modelMappingCancel = document.querySelector("#model-mapping-cancel");
 const requestList = document.querySelector("#request-list");
-const requestTableShell = document.querySelector(".request-table-shell");
 const requestsEmpty = document.querySelector("#requests-empty");
 const requestWindow = document.querySelector("#request-window");
 const requestStatus = document.querySelector("#request-status");
@@ -262,6 +265,7 @@ const routePanelSource = document.querySelector("#route-panel-source");
 const sourceRouteSourceSelect = document.querySelector("#source-route-source");
 const sourceRouteProviderSelect = document.querySelector("#source-route-provider");
 const sourceRouteMeta = document.querySelector("#source-route-meta");
+const routeSave = document.querySelector("#route-save");
 const timeRangePopover = document.querySelector("#time-range-popover");
 const timeRangeTitle = document.querySelector("#time-range-title");
 const timeRangeHint = document.querySelector("#time-range-hint");
@@ -450,7 +454,7 @@ function applyUiConfig(config) {
   text("#runtime-config-hint", uiConfig.config_location_hint);
   text("#runtime-data-directory", uiConfig.data_directory);
   text("#runtime-config-location", uiConfig.config_location);
-  text("#runtime-port-hint", `只监听 127.0.0.1；修改后需要重启并重新复制 ${uiConfig.client_name} 配置`);
+  text("#runtime-port-hint", `修改后需要重启中转，并更新 ${uiConfig.client_name} 配置`);
   text("#runtime-restart-notice", uiConfig.restart_config_text);
   text("#copy-config", uiConfig.config_button_label);
   text(
@@ -635,12 +639,25 @@ function restoreTimeRanges() {
   updateTimeRangeDisplay();
 }
 
+function syncSelect(select) {
+  select.dispatchEvent(new Event("studio:sync"));
+}
+
+function compactTimeRange(range) {
+  const from = localDateValue(range.start).slice(5).replace("-", "/");
+  const to = localDateValue(range.end).slice(5).replace("-", "/");
+  return from === to
+    ? from + " " + localTimeValue(range.start).slice(0, 5) + " – " + localTimeValue(range.end).slice(0, 5)
+    : from + " – " + to;
+}
+
 function updateTimeRangeDisplay() {
   for (const target of ["usage", "requests"]) {
-    document.querySelector(`[data-time-range-edit="${target}"]`)?.classList.toggle(
-      "active",
-      appliedTimeWindows[target] === "custom",
-    );
+    const select = timeRangeSelect(target);
+    const range = appliedTimeWindows[target] === "custom" && customTimeRanges[target];
+    select.dataset.rangeLabel = range ? compactTimeRange(range) : "";
+    select.title = range ? formatCustomRange(range, { includeYear: true }) : "";
+    syncSelect(select);
   }
   const usageLabel = document.querySelector("#usage-range-label");
   const usageRange = appliedTimeWindows.usage === "custom" ? customTimeRanges.usage : null;
@@ -661,33 +678,13 @@ function timeRangeParams(target) {
   return params;
 }
 
-function positionTimeRangePopover() {
-  if (!timeRangeAnchor || timeRangePopover.hidden) return;
-  const anchorRect = timeRangeAnchor.getBoundingClientRect();
-  const popoverRect = timeRangePopover.getBoundingClientRect();
-  const margin = 12;
-  const left = Math.min(
-    window.innerWidth - popoverRect.width - margin,
-    Math.max(margin, anchorRect.left),
-  );
-  const below = anchorRect.bottom + 8;
-  const above = anchorRect.top - popoverRect.height - 8;
-  const top = below + popoverRect.height <= window.innerHeight - margin
-    ? below
-    : Math.max(margin, above);
-  timeRangePopover.style.left = `${Math.round(left)}px`;
-  timeRangePopover.style.top = `${Math.round(top)}px`;
-}
-
-function openTimeRangePopover(target, anchor) {
+function openTimeRangePopover(target, anchor, initialRange = null) {
   timeRangeTarget = target;
-  timeRangeAnchor = anchor;
+  timeRangeAnchor = anchor.id ? document.getElementById(anchor.id + "-trigger") || anchor : anchor;
   const now = Math.floor(Date.now() / 1000) * 1000;
-  const range = customTimeRanges[target] || { start: now - 3600_000, end: now };
-  timeRangeTitle.textContent = target === "usage" ? "自定义 Token 时间" : "自定义请求时间";
-  timeRangeHint.textContent = target === "requests"
-    ? "精确到秒 · 最多 7 天，仅查询本地已有记录"
-    : "精确到秒 · 查询本地已有 Token 记录";
+  const range = initialRange || customTimeRanges[target] || { start: now - 3600_000, end: now };
+  timeRangeTitle.textContent = "自定义时间";
+  timeRangeHint.textContent = target === "requests" ? "请求记录仅保留最近 7 天" : "本地时间 · 精确到秒";
   timeRangeStartDate.value = localDateValue(range.start);
   timeRangeStartTime.value = localTimeValue(range.start);
   timeRangeEndDate.value = localDateValue(range.end);
@@ -696,16 +693,20 @@ function openTimeRangePopover(target, anchor) {
   timeRangeError.textContent = "";
   timeRangePopover.hidden = false;
   timeRangePopover.classList.add("show");
-  positionTimeRangePopover();
+  timeRangePopover.showModal();
   timeRangeStartDate.focus();
 }
 
 function closeTimeRangePopover({ restoreSelection = false } = {}) {
-  if (restoreSelection && timeRangeTarget) {
-    timeRangeSelect(timeRangeTarget).value = appliedTimeWindows[timeRangeTarget];
+  if (restoreSelection && timeRangeTarget && timeRangeTarget !== "trend") {
+    const select = timeRangeSelect(timeRangeTarget);
+    select.value = appliedTimeWindows[timeRangeTarget];
+    syncSelect(select);
   }
   const anchor = timeRangeAnchor;
   timeRangePopover.classList.remove("show");
+  trendRangeApply = null;
+  timeRangePopover.close();
   timeRangePopover.hidden = true;
   timeRangeTarget = null;
   timeRangeAnchor = null;
@@ -749,6 +750,12 @@ function applyCustomTimeRange() {
     return;
   }
   const target = timeRangeTarget;
+  if (target === "trend") {
+    const apply = trendRangeApply;
+    closeTimeRangePopover();
+    apply?.({ startAt: start, endAt: end });
+    return;
+  }
   customTimeRanges[target] = {
     start: Math.floor(start / 1000) * 1000,
     end: Math.floor(end / 1000) * 1000,
@@ -1198,20 +1205,44 @@ function renderRecoveryErrors(retry, { appended = false } = {}) {
   }
 }
 
+let savedRetry = null;
+let savedRuntime = null;
+let retryPreviewSignature = "";
+
+function setFormStatus(form, dirty, ready, restart = false) {
+  const retry = form === retryForm;
+  const name = retry ? "retry" : "runtime";
+  const state = document.querySelector(retry ? "#settings-state" : "#runtime-settings-state");
+  const saving = form.hasAttribute("inert");
+  state.classList.toggle("pending", dirty || restart);
+  state.firstElementChild.style.display = dirty || !ready || saving || restart ? "none" : "";
+  state.lastElementChild.textContent = saving ? "保存中…" : !ready ? "读取中" : dirty ? "未保存" : restart ? "等待重启" : "已保存";
+  document.querySelector("#undo-" + name).hidden = !dirty || saving;
+  document.querySelector("#save-" + name + "-settings").disabled = !ready || !dirty || saving;
+}
+
+function setRetrySelection(id, value, unit) {
+  const select = document.getElementById(id);
+  // Configurations written by other clients may include a valid non-preset value.
+  if (![...select.options].some(opt => opt.value === String(value))) {
+    select.add(new Option(String(value) + " " + unit, String(value)));
+  }
+  select.value = String(value);
+  syncSelect(select);
+}
+
 function populateRetryForm(retry) {
   document.querySelector("#retry-enabled").checked = retry.enabled !== false;
   document.querySelector("#failover-enabled").checked = retry.failover_enabled === true;
-  document.querySelector("#failover-attempts-per-provider").value = String(
-    retry.failover_attempts_per_provider ?? 2,
-  );
-  updateFailoverControls();
-  document.querySelector("#max-attempts").value = String(retry.max_attempts ?? 4);
-  document.querySelector("#delay-seconds").value = String(retry.delay_seconds ?? 1);
-  document.querySelector("#retry-strategy").value = retry.strategy || "exponential";
-  document.querySelector("#max-delay-seconds").value = String(retry.max_delay_seconds ?? 30);
-  document.querySelector("#circuit-threshold").value = String(retry.circuit_failure_threshold ?? 3);
-  document.querySelector("#circuit-cooldown").value = String(retry.circuit_cooldown_seconds ?? 300);
+  setRetrySelection("failover-attempts-per-provider", retry.failover_attempts_per_provider ?? 2, "次");
+  setRetrySelection("max-attempts", retry.max_attempts ?? 4, "次");
+  setRetrySelection("delay-seconds", retry.delay_seconds ?? 1, "秒");
+  setRetrySelection("retry-strategy", retry.strategy || "exponential", "");
+  setRetrySelection("max-delay-seconds", retry.max_delay_seconds ?? 30, "秒");
+  setRetrySelection("circuit-threshold", retry.circuit_failure_threshold ?? 3, "次");
+  setRetrySelection("circuit-cooldown", retry.circuit_cooldown_seconds ?? 300, "秒");
   retryFormLoaded = true;
+  savedRetry = retryPayloadFromForm();
   renderSettingsSummary();
 }
 
@@ -1231,20 +1262,140 @@ function retryPayloadFromForm() {
   };
 }
 
-function renderSettingsSummary() {
-  const policy = retryPayloadFromForm();
-  updateFailoverControls();
-  const state = document.querySelector("#settings-state");
-  state.lastChild.textContent = policy.enabled ? "自动恢复已启用" : "自动恢复已关闭";
-  document.querySelector("#settings-summary").textContent = policy.enabled
-    ? `${policy.max_attempts === -1 ? "无限重试" : `最多尝试 ${policy.max_attempts} 次`}，${policy.failover_enabled ? `每个节点最多尝试 ${policy.failover_attempts_per_provider} 次后切换` : "备用节点切换关闭"}，首次等待 ${policy.delay_seconds} 秒`
-    : `上游错误将直接返回 ${uiConfig.client_name}`;
+// Preview a fresh request with no prior circuit failures or route overrides.
+// A forward hop in the pool is immediate. A new credential or wrap uses backoff.
+function retryPreview(policy, providers) {
+  const current = providers.find(p => p.current);
+  if (!current) return [];
+  const pool = policy.failover_enabled
+    ? providers.filter(p => p.backup_enabled && p.has_credentials && p.compatible !== false)
+    : [];
+  const start = pool.indexOf(current);
+  if (start > 0) pool.push(...pool.splice(0, start));
+  let cursor = pool.indexOf(current);
+  let provider = current;
+  let key = 0;
+  let elapsed = 0;
+  let attempts = 0;
+  const failures = new Map();
+  const steps = [];
+  const limit = policy.enabled ? (policy.max_attempts === -1 ? 5 : Math.min(5, policy.max_attempts)) : 1;
+  const count = p => Math.max(1, Number(p.api_key_count) || 1);
+  for (let i = 0; i < limit; i++) {
+    const previous = provider;
+    const previousKey = key;
+    const previousCursor = cursor;
+    const failed = failures.get(provider) || [];
+    if (i && policy.failover_enabled && (attempts >= policy.failover_attempts_per_provider ||
+        failed[key] >= policy.circuit_failure_threshold)) {
+      if (key + 1 < count(provider)) {
+        key++;
+      } else {
+        for (let offset = 1; offset <= pool.length; offset++) {
+          const next = (cursor + offset) % pool.length;
+          const candidate = pool[next];
+          if (provider === candidate) continue;
+          const history = failures.get(candidate) || [];
+          let credential = 0;
+          while (credential < count(candidate) && history[credential] >= policy.circuit_failure_threshold) credential++;
+          if (credential >= count(candidate)) continue;
+          provider = candidate;
+          key = credential;
+          cursor = next;
+          break;
+        }
+      }
+    }
+    const change = previous !== provider || previousKey !== key;
+    if (change) attempts = 0;
+    const multiplier = policy.strategy === "exponential" ? 2 ** (i - 1) : 1;
+    const delay = !i || cursor > previousCursor ? 0 : Math.min(policy.max_delay_seconds, policy.delay_seconds * multiplier);
+    elapsed = Number((elapsed + delay).toFixed(3));
+    const action = provider !== previous ? "切换备用节点" : change ? "切换 Key" : "再次尝试";
+    const note = !i ? "首次请求" : (delay ? "等待 " + delay + " 秒 · " : "立即") + action;
+    const label = provider.name + (policy.failover_enabled && count(provider) > 1 ? " · Key " + (key + 1) : "");
+    steps.push({ label, elapsed, note, change });
+    const history = failures.get(provider) || [];
+    history[key] = (history[key] || 0) + 1;
+    failures.set(provider, history);
+    attempts++;
+  }
+  return steps;
 }
 
-function updateFailoverControls() {
-  const disabled = !document.querySelector("#retry-enabled").checked
-    || !document.querySelector("#failover-enabled").checked;
-  document.querySelector("#failover-attempts-per-provider").disabled = disabled;
+function renderRetryPreview(policy) {
+  const providers = latestStatus?.providers || [];
+  const steps = retryPreview(policy, providers);
+  const signature = JSON.stringify([steps, policy]);
+  if (signature === retryPreviewSignature) return;
+  retryPreviewSignature = signature;
+  const list = document.querySelector("#retry-steps");
+  list.replaceChildren();
+  for (const step of steps) {
+    const row = document.createElement("div");
+    row.className = "walk";
+    const clock = document.createElement("span");
+    clock.className = "step-clock";
+    clock.textContent = !list.childElementCount ? "开始" : "+" + step.elapsed + "s";
+    const dot = document.createElement("i");
+    if (step.change) dot.className = "skip";
+    const title = document.createElement("span");
+    title.className = "ell";
+    title.title = title.textContent = step.label;
+    const note = document.createElement("small");
+    note.textContent = step.note;
+    title.append(note);
+    row.append(clock, dot, title);
+    list.append(row);
+  }
+  if (!steps.length || (policy.enabled && (policy.max_attempts === -1 || policy.max_attempts > 5))) {
+    const note = document.createElement("div");
+    note.className = steps.length ? "continuation" : "sub";
+    note.textContent = !steps.length ? "选定供应商后可预览重试过程。" :
+      policy.max_attempts === -1 ? "继续按策略重试" : "最多尝试 " + policy.max_attempts + " 次";
+    list.append(note);
+  }
+  const cooldown = policy.circuit_cooldown_seconds;
+  const time = cooldown % 60 ? cooldown + " 秒" : (cooldown / 60) + " 分钟";
+  text("#retry-explanation", !policy.enabled ? "已关闭自动重试。失败后结束本次转发。" :
+    !policy.failover_enabled ? "自动切换已关闭，按等待策略重试当前节点。" :
+    "连续失败 " + policy.circuit_failure_threshold + " 次后，基础冷却 " + time +
+      "。无可用备用时仍按等待策略重试。按初始状态预览，实际顺序受路由与冷却影响。");
+}
+
+function renderSettingsSummary() {
+  const policy = retryPayloadFromForm();
+  const fixed = policy.strategy === "fixed";
+  const off = !policy.enabled;
+  const single = off || !policy.failover_enabled;
+  for (const control of retryForm.querySelectorAll("input, select")) {
+    if (control.id === "retry-enabled") continue;
+    control.disabled = ["failover-attempts-per-provider", "circuit-threshold", "circuit-cooldown"].includes(control.id)
+      ? single : off;
+    control.closest(".pref").classList.toggle("dim", control.disabled);
+  }
+  document.querySelector("#max-delay-seconds").closest(".pref").hidden = fixed;
+  document.querySelector("#retry-strategy").closest(".pref").querySelector("small").textContent = fixed
+    ? "每次重试使用相同的等待时间。" : "每次重试增加等待时间，直到达到上限。";
+  setFormStatus(retryForm, savedRetry && JSON.stringify(policy) !== JSON.stringify(savedRetry), retryFormLoaded);
+  renderRetryPreview(policy);
+  text("#settings-summary", off ? "已关闭自动重试" : "以当前供应商为起点，最多预览 5 次尝试");
+}
+
+function runtimeSnapshot() {
+  return JSON.stringify(Array.from(runtimeForm.querySelectorAll("select, input"), control => {
+    if (control.type === "checkbox" || control.type === "radio") return control.checked;
+    return control.classList.contains("timeout-custom-input") && control.hidden ? null : control.value;
+  }));
+}
+
+function setRuntimeTab(key) {
+  for (const tab of runtimeForm.querySelectorAll("[data-runtime-tab]")) {
+    const selected = tab.dataset.runtimeTab === key;
+    tab.classList.toggle("selected", selected);
+    tab.setAttribute("aria-pressed", String(selected));
+    document.getElementById(tab.getAttribute("aria-controls")).hidden = !selected;
+  }
 }
 
 function formatRetryKind(kind) {
@@ -1356,6 +1507,8 @@ function runtimePayloadFromForm() {
 }
 
 function renderRuntimeSettingsSummary() {
+  setFormStatus(runtimeForm, savedRuntime && savedRuntime !== runtimeSnapshot(), !!savedRuntime, latestRuntimeSettings?.restart_required);
+  text("#runtime-endpoint", uiConfig.proxy_url || window.location.origin + "/v1");
   const summary = document.querySelector("#runtime-settings-summary");
   const configuredPort = Number(runtimePortInput.value);
   const activePort = Number(latestRuntimeSettings?.active_port);
@@ -1417,9 +1570,15 @@ function renderRuntimeSettings(settings) {
   document.querySelector("#runtime-config-location").textContent = settings.codex_config_file || settings.claude_config_file || uiConfig.config_location;
   const restartRequired = settings.restart_required === true;
   document.querySelector("#runtime-restart-notice").hidden = !restartRequired;
-  const state = document.querySelector("#runtime-settings-state");
-  state.classList.toggle("pending", restartRequired);
-  state.lastChild.textContent = restartRequired ? "等待重启" : "配置已生效";
+  for (const select of runtimeForm.querySelectorAll("select")) syncSelect(select);
+  for (const group of runtimeForm.querySelectorAll(".group")) {
+    group.hidden = !group.querySelector(".pref:not([hidden])");
+  }
+  document.querySelector("#logging-advice").hidden = !uiConfig.features.full_request_logging;
+  const forward = document.querySelector('[data-runtime-tab="forward"]');
+  forward.hidden = !document.querySelector("#runtime-forward .group:not([hidden])");
+  if (forward.hidden && forward.classList.contains("selected")) setRuntimeTab("connection");
+  savedRuntime = runtimeSnapshot();
   renderRuntimeSettingsSummary();
   if (latestStatus) renderProviderList();
 }
@@ -1517,28 +1676,45 @@ function requestActualProviderLabel(item) {
   return item?.state === "running" ? `正在使用 · ${provider}` : provider;
 }
 
-function positionSessionRoutePopover() {
-  if (!sessionRouteSettingsButton || sessionRoutePopover.hidden) return;
-  const anchorRect = sessionRouteSettingsButton.getBoundingClientRect();
-  const popoverRect = sessionRoutePopover.getBoundingClientRect();
-  const margin = 12;
-  const left = Math.min(
-    window.innerWidth - popoverRect.width - margin,
-    Math.max(margin, anchorRect.right - popoverRect.width),
-  );
-  const below = anchorRect.bottom + 8;
-  const above = anchorRect.top - popoverRect.height - 8;
-  const top = below + popoverRect.height <= window.innerHeight - margin
-    ? below
-    : Math.max(margin, above);
-  sessionRoutePopover.style.left = `${Math.round(left)}px`;
-  sessionRoutePopover.style.top = `${Math.round(top)}px`;
+let routeSaving = false;
+let draftRoute = null;
+
+function updateRouteSave() {
+  const source = routeSettingsTab === "source";
+  const control = source ? sourceRouteProviderSelect : sessionRouteProviderSelect;
+  const selection = source ? sourceRouteSelectedId : sessionRouteSelectedKey;
+  const original = source ? selectedSourceRouteItem()?.provider_id : selectedSessionRouteItem()?.route_provider_id;
+  const busy = source ? sourceRouteLoading : sessionRouteLoading;
+  routeSave.disabled = routeSaving || busy || !selection || control.disabled || control.selectedIndex < 0
+    || control.value === (original || "");
+  routeSave.textContent = routeSaving ? "正在保存…" : "保存路由";
 }
 
 function closeSessionRoutePopover() {
+  if (routeSaving) return;
+  draftRoute = null;
+  sessionRoutePopover.close();
   sessionRoutePopover.hidden = true;
   sessionRoutePopover.classList.remove("show");
   sessionRouteSettingsButton?.setAttribute("aria-expanded", "false");
+}
+
+function onRouteChange(event) {
+  const source = event.target === sourceRouteProviderSelect;
+  draftRoute = {
+    tab: routeSettingsTab,
+    id: source ? sourceRouteSelectedId : sessionRouteSelectedKey,
+    value: event.target.value,
+  };
+  updateRouteSave();
+}
+
+function renderRouteTarget(control, id, providerId) {
+  const target = draftRoute?.tab === routeSettingsTab && draftRoute.id === id ? draftRoute.value : providerId || "";
+  control.value = target;
+  control.disabled = routeSaving;
+  syncSelect(control);
+  updateRouteSave();
 }
 
 function selectedSessionRouteItem() {
@@ -1561,6 +1737,7 @@ function renderSessionRouteProviders() {
     empty.textContent = "请先选择会话";
     sessionRouteProviderSelect.append(empty);
     sessionRouteProviderSelect.disabled = true;
+    updateRouteSave();
     return;
   }
   const current = currentProvider(latestStatus);
@@ -1574,8 +1751,7 @@ function renderSessionRouteProviders() {
     option.textContent = `固定 · ${provider.name}`;
     sessionRouteProviderSelect.append(option);
   }
-  sessionRouteProviderSelect.value = session.route_provider_id || "";
-  sessionRouteProviderSelect.disabled = false;
+  renderRouteTarget(sessionRouteProviderSelect, session.session_key, session.route_provider_id);
 }
 
 function renderSessionRouteSettings() {
@@ -1668,7 +1844,7 @@ function renderRouteSettingsTab() {
   routeTabSource.setAttribute("aria-selected", String(!sessionActive));
   routePanelSession.hidden = !sessionActive;
   routePanelSource.hidden = sessionActive;
-  if (!sessionRoutePopover.hidden) positionSessionRoutePopover();
+  updateRouteSave();
 }
 
 function selectedSourceRouteItem() {
@@ -1685,6 +1861,7 @@ function renderSourceRouteProviders() {
     empty.textContent = "请先选择调用来源";
     sourceRouteProviderSelect.append(empty);
     sourceRouteProviderSelect.disabled = true;
+    updateRouteSave();
     return;
   }
   const current = currentProvider(latestStatus);
@@ -1698,8 +1875,7 @@ function renderSourceRouteProviders() {
     option.textContent = `固定 · ${provider.name}`;
     sourceRouteProviderSelect.append(option);
   }
-  sourceRouteProviderSelect.value = source.provider_id || "";
-  sourceRouteProviderSelect.disabled = false;
+  renderRouteTarget(sourceRouteProviderSelect, source.id, source.provider_id);
 }
 
 function renderSourceRouteSettings() {
@@ -1771,13 +1947,13 @@ async function updateSelectedSourceRoute() {
     );
     if (!response.ok) throw new Error(await responseDetail(response, `HTTP ${response.status}`));
     source.provider_id = selected;
-    renderSourceRouteSettings();
     showToast(
       "调用来源路由已保存",
       selected
         ? `来自 ${source.name} 的后续请求固定使用 ${latestStatus?.providers?.find((item) => item.provider_id === selected)?.name || selected}。`
         : `来自 ${source.name} 的后续请求恢复跟随全局供应商。`,
     );
+    return true;
   } catch (error) {
     source.provider_id = previous;
     renderSourceRouteSettings();
@@ -1794,7 +1970,9 @@ function openSessionRoutePopover() {
   sessionRoutePopover.classList.add("show");
   sessionRouteSettingsButton.setAttribute("aria-expanded", "true");
   renderRouteSettingsTab();
-  positionSessionRoutePopover();
+  sessionRoutePopover.showModal();
+  if (routeSettingsTab === "source") renderSourceRouteSettings();
+  else renderSessionRouteSettings();
   if (routeSettingsTab === "source") void readSourceRoutes();
   else void readSessionRoutes();
 }
@@ -1817,13 +1995,13 @@ async function updateSelectedSessionRoute() {
     );
     if (!response.ok) throw new Error(await responseDetail(response, `HTTP ${response.status}`));
     session.route_provider_id = selected;
-    renderSessionRouteSettings();
     showToast(
       "会话路由已保存",
       selected
         ? `后续请求固定使用 ${latestStatus?.providers?.find((item) => item.provider_id === selected)?.name || selected}。`
         : "后续请求恢复跟随当前供应商。",
     );
+    return true;
   } catch (error) {
     session.route_provider_id = previous;
     renderSessionRouteSettings();
@@ -1884,12 +2062,17 @@ async function readRequestSources() {
 
 function createRequestProviderCell(item) {
   const cell = document.createElement("div");
-  cell.className = "request-provider-cell";
+  cell.className = "request-provider-cell twice rvendor";
   const actual = document.createElement("span");
   actual.className = "request-provider-actual";
   actual.textContent = item.provider_name || item.provider_id || "未知供应商";
   actual.title = requestActualProviderLabel(item);
   cell.append(actual);
+  if (item.retry_count > 0) {
+    const retried = document.createElement("small");
+    retried.textContent = "重试 " + item.retry_count + " 次";
+    cell.append(retried);
+  }
   return cell;
 }
 
@@ -1902,10 +2085,12 @@ function updateStopButton(button, item) {
 function createStopButton(item) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "request-stop";
+  button.className = "request-stop end";
+  button.setAttribute("aria-label", "结束 " + (item.session_display_name || item.session_name || "本次请求"));
   button.title = item.state === "running" ? "仅结束本次请求，是否重试由客户端决定" : "请求已结束";
   updateStopButton(button, item);
   if (item.state === "running") button.addEventListener("click", async () => {
+    if (!window.confirm("结束这次转发？是否重新发起请求由客户端决定。")) return;
     try {
       const pending = window.requestTiming.stopRequest(item);
       updateStopButton(button, item);
@@ -1926,14 +2111,49 @@ function updateRequestClock(row, now) {
   const duration = row.querySelector(".request-duration");
   if (view.waiting) row.querySelector(".request-stage b").textContent = view.countdown;
   updateStopButton(row.querySelector(".request-stop"), item);
-  duration.firstChild.textContent = view.label;
-  duration.lastChild.textContent = view.secondary;
+  duration.firstChild.textContent = studioElapsed(view.label);
+  duration.lastChild.textContent = studioElapsed(view.secondary);
+}
+
+function studioElapsed(value) {
+  return (value || "").replace(/(\d+):(\d\d)$/, (_, m, s) => m + " 分 " + Number(s) + " 秒")
+    .replace(/(\d)s$/, "$1 秒").replace("累计 ", "共 ");
+}
+
+function pageSlice(items, page, size) {
+  const start = page * size;
+  return items.slice(start, start + size);
+}
+
+async function moveRequestPage(delta) {
+  const target = requestPage + delta;
+  if (target < 0 || target * REQUESTS_PER_PAGE >= requestTotalCount) return;
+  const needed = Math.min(requestTotalCount, (target + 1) * REQUESTS_PER_PAGE);
+  if (needed > requestActiveItems.length + requestHistoryItems.length && requestNextCursor) {
+    // A cursor fetch takes priority over a quiet poll. Its sequence invalidates the stale response.
+    if (requestLoading && !requestRefreshing) return;
+    const previous = requestSequence;
+    const from = requestPage;
+    await readRequests({ loadMore: true, quiet: true });
+    if (requestError || requestPage !== from || requestSequence !== previous + 1) return;
+  }
+  if (target * REQUESTS_PER_PAGE >= requestActiveItems.length + requestHistoryItems.length) return;
+  requestPage = target;
+  renderRequests();
+  if (window.innerWidth <= 760) document.querySelector(".req-shell").scrollIntoView({ block: "start" });
 }
 
 function renderRequests() {
   if (!requestList) return;
-  const previousScrollTop = requestTableShell?.scrollTop || 0;
-  const combined = [...requestActiveItems, ...requestHistoryItems];
+  const pages = Math.max(1, Math.ceil(requestTotalCount / REQUESTS_PER_PAGE));
+  const available = requestActiveItems.length + requestHistoryItems.length;
+  requestPage = Math.max(0, Math.min(requestPage, pages - 1, Math.ceil(available / REQUESTS_PER_PAGE) - 1));
+  const combined = pageSlice([...requestActiveItems, ...requestHistoryItems], requestPage, REQUESTS_PER_PAGE);
+  text("#requests-page", (requestPage + 1) + " / " + pages);
+  document.querySelector("#requests-prev").disabled = !requestPage;
+  document.querySelector("#requests-next").disabled = requestPage + 1 >= pages ||
+    (available <= (requestPage + 1) * REQUESTS_PER_PAGE && (!requestNextCursor || requestLoading));
+  document.querySelector("#request-clear").hidden = !requestQuery.value;
   const previous = new Map(Array.from(requestList.children, row => [row.dataset.key, row]));
   let position = 0;
   for (const item of combined) {
@@ -1952,7 +2172,7 @@ function renderRequests() {
       : ["client_disconnected", "session_superseded"].includes(item.error_kind) ? "cancelled"
       : item.succeeded === true ? "succeeded" : "failed";
     const row = document.createElement("div");
-    row.className = `request-row ${state}`;
+    row.className = "req-line " + state;
     row.dataset.key = key;
     row.requestItem = item;
     row.requestSignature = signature;
@@ -1961,37 +2181,35 @@ function renderRequests() {
     if (item.retry_count > 0) row.classList.add("retried");
 
     const status = document.createElement("span");
-    status.className = "request-state";
-    const dot = document.createElement("span");
-    dot.className = "request-state-dot";
-    dot.setAttribute("aria-hidden", "true");
-    const statusText = document.createElement("span");
-    statusText.textContent = state === "running"
-      ? view?.status || "运行中"
-      : state === "succeeded" ? "成功" : state === "stopped" ? "手动结束" : state === "cancelled" ? "取消" : "失败";
-    status.append(dot, statusText);
+    const tone = state === "running" ? (view?.waiting ? "gold" : "blue")
+      : state === "succeeded" ? "green" : state === "failed" ? "pink" : "ash";
+    status.className = "tagstate " + tone;
+    status.textContent = state === "running" ? view?.status || "运行中" :
+      ({ succeeded: "成功", stopped: "已结束", cancelled: "已取消", failed: "失败" })[state];
 
     const startedAt = document.createElement("time");
-    startedAt.className = "request-time";
-    startedAt.dateTime = new Date(Number(item.started_at)).toISOString();
-    startedAt.textContent = formatRetryTime(item.started_at);
-    if (item.finished_at && item.duration_ms != null) {
-      const end = document.createElement("small");
-      end.textContent = window.requestTiming?.clock(item.finished_at) || formatRetryTime(item.finished_at);
-      startedAt.append(end);
-      startedAt.title = formatRetryTime(item.started_at) + " → " + formatRetryTime(item.finished_at);
-    }
+    startedAt.className = "twice rdate";
+    const date = new Date(Number(item.started_at));
+    startedAt.dateTime = date.toISOString();
+    startedAt.textContent = localTimeValue(date);
+    const day = document.createElement("small");
+    day.textContent = localDateValue(date).slice(5);
+    startedAt.append(day);
+    startedAt.title = formatRetryTime(item.started_at) + (item.finished_at ? " → " + formatRetryTime(item.finished_at) : "");
 
     const session = document.createElement("span");
-    session.className = "request-session-cell";
+    session.className = "request-session-cell twice context";
     const sessionName = document.createElement("strong");
-    sessionName.className = "request-session";
+    sessionName.className = "request-session rowtitle ell";
     sessionName.textContent = item.session_display_name || item.session_name || "未知会话";
+    const suffix = item.source_name && " · " + item.source_name;
+    if (suffix && sessionName.textContent.endsWith(suffix)) sessionName.textContent = sessionName.textContent.slice(0, -suffix.length);
     session.append(sessionName);
-    if (item.session_label) {
+    const attribution = [item.source_name !== sessionName.textContent && item.source_name, item.session_label].filter(Boolean).join(" · ");
+    if (attribution) {
       const sessionLabel = document.createElement("small");
       sessionLabel.className = "request-session-label";
-      sessionLabel.textContent = item.session_label;
+      sessionLabel.textContent = attribution;
       session.append(sessionLabel);
     }
     session.title = item.session_tooltip || [sessionName.textContent, item.session_label].filter(Boolean).join(" · ");
@@ -1999,79 +2217,66 @@ function renderRequests() {
     const route = createRequestProviderCell(item);
 
     const model = document.createElement("span");
-    model.className = "request-model";
-    model.textContent = item.model || "unknown";
-    model.dataset.route = window.requestTiming?.modelRoute(item) || "";
-    model.classList.toggle("mismatch", item.upstream_model_mismatch === true);
-    model.title = [model.textContent, item.upstream_model, item.upstream_response_model].filter(Boolean).join(" → ");
+    model.className = "twice rmodel";
+    const modelName = document.createElement("span");
+    modelName.className = "ell";
+    modelName.textContent = item.model || "未知模型";
+    model.title = [modelName.textContent, item.upstream_model, item.upstream_response_model].filter(Boolean).join(" → ");
+    model.append(modelName);
 
-    const upstreamModel = document.createElement("span");
-    upstreamModel.className = `request-upstream-model${item.upstream_model ? " mapped" : ""}`;
-    upstreamModel.textContent = item.upstream_model || "—";
-    upstreamModel.title = item.upstream_model
-      ? `实际发送模型：${item.upstream_model}`
-      : "未发生模型映射";
-
-    const responseModel = document.createElement("div");
-    responseModel.className = `request-response-model${item.upstream_model_mismatch === true ? " mismatch" : ""}`;
-    responseModel.title = item.upstream_response_model
-      ? `上游响应模型：${item.upstream_response_model}`
-      : "上游未声明模型";
-    const responseModelName = document.createElement("span");
-    responseModelName.textContent = item.upstream_response_model || "—";
-    responseModel.append(responseModelName);
-    if (item.upstream_model_mismatch === true) {
-      const mismatch = document.createElement("small");
-      mismatch.textContent = "模型不一致";
-      responseModel.append(mismatch);
-    }
-
-    const reasoning = document.createElement("span");
+    const reasoning = document.createElement("small");
     reasoning.className = "request-reasoning";
     reasoning.classList.toggle("is-persistent", item.reasoning_mode === "persistent");
     const effort = item.reasoning_effort_update || item.reasoning_effort;
     reasoning.textContent = requestReasoningEffortLabel(effort, item.reasoning_mode);
     reasoning.title = item.reasoning_tooltip || effort || "未指定推理强度";
 
+    if (item.upstream_model_mismatch) {
+      reasoning.textContent += " · 模型不一致";
+      reasoning.classList.add("gold");
+    } else if (item.upstream_model && item.upstream_model !== item.model) {
+      reasoning.textContent += " → " + item.upstream_model;
+    }
+    model.append(reasoning);
     const duration = document.createElement("span");
-    duration.className = "request-duration";
+    duration.className = "request-duration twice rtime";
     const total = document.createElement("small");
-    total.textContent = view?.secondary || "";
+    total.textContent = studioElapsed(view?.secondary);
     const fallback = state === "running" ? Date.now() - Number(item.started_at) : item.duration_ms;
-    duration.append(document.createTextNode(view?.label ?? (fallback == null ? "—" : formatRequestDuration(fallback))), total);
+    duration.append(document.createTextNode(studioElapsed(view?.label ?? (fallback == null ? "—" : formatRequestDuration(fallback)))), total);
     if (view?.label === "—" && view.secondary) duration.title = "历史记录未保存本次耗时";
 
     const token = document.createElement("span");
-    token.className = "request-token";
+    token.className = "rtok ell";
     token.textContent = item.usage_source == null && Number(item.total_tokens || 0) === 0
       ? "—"
       : formatTokenCount(item.total_tokens);
     token.title = item.usage_source === "estimated" ? "估算 Token" : "Token";
 
-    const result = document.createElement("button");
-    result.type = "button";
-    result.className = "request-result";
+    const result = document.createElement("div");
+    result.className = "twice rphase";
     const main = document.createElement("span");
     const hint = document.createElement("small");
-    const running = state === "running";
-    if (running && view) {
-      main.className = "request-stage";
+    main.className = "ell";
+    if (state === "running" && view) {
+      main.classList.add("request-stage", tone);
       const phase = document.createElement("b");
       phase.textContent = view.stage;
-      const attempt = document.createElement("em");
-      attempt.textContent = view.attempt;
-      main.append(phase, attempt);
+      main.append(phase);
       hint.textContent = view.previous;
+      main.title = view.attempt + " · " + view.stage;
     } else {
-      main.textContent = requestResultLabel(item);
-      hint.textContent = view?.hint || "";
+      if (state === "succeeded") {
+        main.textContent = item.retry_count > 0 ? "重试后成功" : "一次成功";
+        if (item.retry_count > 0) main.classList.add("gold");
+      } else {
+        main.textContent = requestResultLabel(item);
+        main.classList.add(tone);
+      }
+      hint.textContent = item.status_code ? "HTTP " + item.status_code : "";
     }
-    result.append(main, hint);
-    result.disabled = !item.timeline_key;
-    if (item.timeline_key) {
-      result.setAttribute("aria-haspopup", "dialog");
-      result.addEventListener("click", () => window.dispatchEvent(new CustomEvent("local-proxy:request-details", { detail: item })));
-    }
+    result.append(main);
+    if (hint.textContent) result.append(hint);
     result.title = state === "succeeded"
       ? [`HTTP ${Number(item.status_code || 200)}`, view?.hint].filter(Boolean).join(" · ")
       : state === "cancelled"
@@ -2079,14 +2284,24 @@ function renderRequests() {
           ? "已由同会话新请求接管"
           : "客户端在响应完成前结束连接"
         : item.error_summary || result.textContent;
-    row.append(status, startedAt, session, route, model, upstreamModel, responseModel, reasoning, duration, token, result, createStopButton(item));
-    if (item.timeline_key) result.title += " · 点击查看请求详情";
+    const actions = document.createElement("div");
+    actions.className = "ract";
+    actions.append(createStopButton(item));
+    if (item.timeline_key) {
+      const inspect = () => window.dispatchEvent(new CustomEvent("local-proxy:request-details", { detail: item }));
+      result.title += " · 点击查看请求详情";
+      actions.append(providerButton("查看请求详情 · " + sessionName.textContent, "right", inspect));
+      row.dataset.inspect = "true";
+      row.addEventListener("click", event => {
+        if (!event.target.closest("button") && !window.getSelection()?.toString()) inspect();
+      });
+    }
+    row.append(status, startedAt, session, route, model, duration, token, result, actions);
     if (oldRow) oldRow.replaceWith(row);
     if (row !== requestList.children[position]) requestList.insertBefore(row, requestList.children[position] || null);
     position++;
   }
   for (const row of previous.values()) row.remove();
-  if (requestTableShell) requestTableShell.scrollTop = previousScrollTop;
   requestsEmpty.hidden = combined.length > 0;
   requestsEmpty.textContent = requestError
     ? requestError
@@ -2096,18 +2311,16 @@ function renderRequests() {
   const globalActiveCount = Number(latestStatus?.active_requests || 0);
   count.hidden = globalActiveCount === 0;
   count.textContent = String(globalActiveCount);
-  const requestRange = appliedTimeWindows.requests === "custom"
-    ? formatCustomRange(customTimeRanges.requests)
-    : null;
   document.querySelector("#requests-meta").textContent = requestError
     ? requestError
-    : `${requestTotalCount} 条记录 · 运行中 ${activeCount} 条 · ${requestRange || "最多保留 7 天"}`;
+    : "共 " + requestTotalCount + " 条 · 运行中 " + activeCount + " 条";
 }
 
 async function readRequests({ reset = false, loadMore = false, refresh = false, quiet = false } = {}) {
-  if (!requestList || (requestLoading && !reset)) return;
+  if (!requestList || (requestLoading && !reset && !(loadMore && requestRefreshing))) return;
   if (loadMore && !requestNextCursor) return;
   if (reset) {
+    requestPage = 0;
     requestActiveItems = [];
     requestHistoryItems = [];
     requestNextCursor = null;
@@ -2115,7 +2328,12 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
     requestLoadedMore = false;
     requestError = null;
   }
+  requestRefreshing = refresh;
   requestLoading = true;
+  if (loadMore) {
+    document.querySelector("#requests-next").disabled = true;
+    document.querySelector("#requests-page").textContent = "读取中…";
+  }
   if (!quiet) renderRequests();
   const sequence = ++requestSequence;
   void readRequestSources();
@@ -2161,6 +2379,7 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
   } finally {
     if (sequence === requestSequence) {
       requestLoading = false;
+      requestRefreshing = false;
       renderRequests();
     }
   }
@@ -2178,6 +2397,8 @@ function openAllRequests() {
 
 function switchView(viewName, { persist = true } = {}) {
   viewName = normalizeViewName(viewName, requestsViewEnabled());
+  if (!timeRangePopover.hidden) closeTimeRangePopover({ restoreSelection: true });
+  closeProviderActions();
   closeUsageHistoryPopover();
   if (viewName !== "requests") closeSessionRoutePopover();
   for (const button of document.querySelectorAll(".view-tab")) {
@@ -2200,9 +2421,20 @@ function switchView(viewName, { persist = true } = {}) {
     readRequests({ reset: true });
   }
   if (viewName === "monitor" && !monitorManagementLoading) void loadMonitorManagement();
+  updateViewOverflow();
+  if (viewName === "requests") [requestProvider, requestStatus, requestSource].forEach(syncSelect);
+  if (viewName === "settings" && retryFormLoaded) renderSettingsSummary();
   if (persist) persistView(viewName);
   window.dispatchEvent(new CustomEvent("local-proxy:classic-view-change"));
 }
+
+function updateViewOverflow() {
+  const activeTab = document.querySelector(".view-tab.active");
+  const more = document.querySelector("#more-pages");
+  more.classList.toggle("active", !activeTab?.offsetWidth);
+  more.firstElementChild.textContent = activeTab?.offsetWidth ? "更多" : activeTab?.firstChild.textContent.trim() || "更多";
+}
+window.addEventListener("resize", updateViewOverflow);
 
 function monitorStateLabel(state) {
   return ({
@@ -2426,7 +2658,7 @@ function showToast(title, message, tone = "success") {
 }
 
 function currentProvider(status) {
-  return status.providers.find((provider) => provider.current) || null;
+  return status?.providers?.find((provider) => provider.current) || null;
 }
 
 function formatTokenCount(value) {
@@ -3098,6 +3330,25 @@ function closeProviderHealthPopover() {
 }
 
 const providerPaths = {
+ time:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2',
+ pulse:'M2 12h5l3-8 4 16 3-8h5',
+ shield:'M12 2 3.5 5v6c0 6 4 9 8.5 11 4.5-2 8.5-5 8.5-11V5L12 2ZM8.5 11.5l2.5 2.6 5-5',
+ alert:'M12 3 1.5 21h21L12 3Zm0 6v5m0 3v.2',
+ bars:'M4 20V10m5 10V4m6 16v-7m5 7V7',
+ rotate:'M4 11a8 8 0 1 1 1.1 6.3M4 4v7h7',
+ device:'M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2Zm8 14v3m-5 0h10',
+ box:'M12 2 3 7v10l9 5 9-5V7Zm0 20V12L3 7m9 5 9-5M7.5 4.5l9 5',
+ terminal:'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Zm3 4 3 3-3 3m6 0h4',
+ phone:'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2Zm4 17h2',
+ user:'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21a8 8 0 0 1 16 0',
+ power:'M12 2v10m-5-7a9 9 0 1 0 10 0',
+ history:'M3 12a9 9 0 1 0 2-5.7L3 9m0-6v6h6m3-1v5l4 2',
+ data:'M4 6a8 3.5 0 1 0 16 0 8 3.5 0 1 0-16 0ZM4 6v12a8 3.5 0 0 0 16 0V6M4 12a8 3.5 0 0 0 16 0',
+ file:'M14 2H5v20h14V7Zm0 0v6h5M8 12h8m-8 4h6',
+ mail:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM2 6l10 8L22 6',
+ swap:'M3 7h17l-4-4m5 14H4l4 4',
+ globe:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Zm-20 0h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20Z',
+ tune:'M3 5h18M6 12h12m-9 7h6',
  plus:'M12 5v14M5 12h14',close:'m6 6 12 12M6 18 18 6',search:'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0Zm-2 4.8 5.7 5.5',
  edit:'m14.5 5.5 4 4M4 16l12.8-12.8a1.5 1.5 0 0 1 2.2 0L21 5.3a1.5 1.5 0 0 1 0 2.1L8.2 20.2l-5.2.9Z',
  key:'M15.5 15a6.5 6.5 0 1 0-6.1-4.2L2 18.2V22h4v-3h3v-3l2.7-2.3A6.5 6.5 0 0 0 15.5 15ZM16 7.6h.3',
@@ -3116,6 +3367,10 @@ const providerPaths = {
  back:'m10 6-6 6 6 6m-6-6h16',route:'M4 7h9l3 3M4 17h6l7-10h4m-4-3 4 3-4 3m-3 5 2 2h5m-4-3 4 3-4 3',
  upmove:'M12 20V4m-7 7 7-7 7 7',downmove:'M12 4v16m-7-7 7 7 7-7'
 };
+function classicIconPath(name) {
+  return providerPaths[name] || providerPaths.info;
+}
+
 function providerIcon(name){
  const dots=name==='grip'?[8,16].flatMap(x=>[5,12,19].map(y=>[x,y])):name==='more'?[[5,12],[12,12],[19,12]]:[];
  return '<svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(dots.length?dots.map(([x,y])=>'<circle cx="'+x+'" cy="'+y+'" r="1.9" fill="currentColor" stroke="none"/>').join(''):'<path d="'+providerPaths[name]+'"/>')+'</svg>';
@@ -3354,7 +3609,7 @@ function providerManagementRow(provider) {
 
 function renderProviderFailover() {
   const retry = latestStatus?.retry || {};
-  providerFailoverToggle.disabled = failoverSaving || !latestStatus;
+  providerFailoverToggle.disabled = failoverSaving || !latestStatus || retry.enabled === false;
   providerFailoverToggle.setAttribute("aria-checked", String(retry.failover_enabled === true));
   document.querySelector("#provider-failover-description").textContent = failoverSaving ? "正在保存…" : retry.failover_enabled
     ? (retry.enabled === false ? "需在重试设置开启自动重试" : "失败后自动切换") : "自动切换已关闭";
@@ -3385,8 +3640,16 @@ async function toggleProviderFailover() {
       body: JSON.stringify(payload), cache: "no-store",
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const status = await response.json();
+    const draft = savedRetry && JSON.stringify(retryPayloadFromForm()) !== JSON.stringify(savedRetry) ? retryPayloadFromForm() : null;
     retryFormLoaded = false;
-    renderStatus(await response.json());
+    renderStatus(status);
+    if (draft) {
+      const baseline = savedRetry;
+      populateRetryForm({ ...draft, failover_enabled: enabled });
+      savedRetry = baseline;
+      renderSettingsSummary();
+    }
     showToast(enabled ? "备用节点切换已开启" : "备用节点切换已关闭", "设置已保存，新请求将使用更新后的策略。");
   } catch (error) {
     showToast("备用节点切换设置失败", error.message, "error");
@@ -3710,7 +3973,8 @@ function renderStatus(status) {
   requestTabCount.hidden = Number(status.active_requests || 0) === 0;
   requestTabCount.textContent = String(status.active_requests || 0);
   populateRequestProviders();
-  if (!sessionRoutePopover.hidden) {
+  if (!sessionRoutePopover.hidden && !routeSaving && !draftRoute &&
+      !sessionRoutePopover.querySelector('[aria-expanded="true"]')) {
     if (routeSettingsTab === "source") renderSourceRouteProviders();
     else renderSessionRouteProviders();
   }
@@ -3771,6 +4035,7 @@ function renderStatus(status) {
     ? `${activeRecoveries.length} 个重试中`
     : retry.enabled === false ? "已关闭" : "已启用";
   if (!retryFormLoaded) populateRetryForm(retry);
+  else if (!document.querySelector("#settings-view").hidden) renderRetryPreview(retryPayloadFromForm());
 
   const drainingProviders = status.providers.filter(
     (provider) => Number(provider.draining_requests || 0) > 0,
@@ -3807,7 +4072,8 @@ async function readStatus({ quiet = false, force = false } = {}) {
       renderStatus(status);
       if (!document.querySelector("#requests-view").hidden) {
         void readRequests({ refresh: true, quiet: true });
-        if (!sessionRoutePopover.hidden) {
+        if (!sessionRoutePopover.hidden && !draftRoute && !routeSaving &&
+            !sessionRoutePopover.querySelector('[aria-expanded="true"]')) {
           if (routeSettingsTab === "source") void readSourceRoutes({ quiet: true });
           else void readSessionRoutes({ quiet: true });
         }
@@ -4517,13 +4783,17 @@ async function refreshProviders() {
 
 async function saveRetrySettings(event) {
   event.preventDefault();
-  const button = document.querySelector("#save-retry-settings");
+  if (document.querySelector("#save-retry-settings").disabled) return;
   const policy = retryPayloadFromForm();
+  if (policy.strategy === "fixed" && policy.max_delay_seconds < policy.delay_seconds) {
+    policy.max_delay_seconds = policy.delay_seconds;
+  }
   if (policy.max_delay_seconds < policy.delay_seconds) {
     showToast("设置无效", "最大等待不能小于首次等待。", "error");
     return;
   }
-  button.disabled = true;
+  retryForm.inert = true;
+  renderSettingsSummary();
   try {
     const response = await fetch(controlUrl("/api/retry-policy"), {
       method: "POST",
@@ -4539,7 +4809,8 @@ async function saveRetrySettings(event) {
   } catch (error) {
     showToast("保存失败", "本地中转没有接受这组设置。", "error");
   } finally {
-    button.disabled = false;
+    retryForm.inert = false;
+    renderSettingsSummary();
   }
 }
 
@@ -4612,11 +4883,12 @@ async function testRuntimeHealthUrl() {
 
 async function saveRuntimeSettings(event) {
   event.preventDefault();
-  const button = document.querySelector("#save-runtime-settings");
+  if (document.querySelector("#save-runtime-settings").disabled) return;
   let payload;
   try {
     payload = runtimePayloadFromForm();
   } catch (error) {
+    setRuntimeTab("connection");
     showToast("设置无效", error?.message || "超时必须是有效的整数分钟。", "error");
     return;
   }
@@ -4625,16 +4897,21 @@ async function saveRuntimeSettings(event) {
     return;
   }
   if (!payload.database_path) {
+    setRuntimeTab("local");
+    runtimeDatabaseInput.focus();
     showToast("数据来源无效", "请输入 CC Switch 数据库路径。", "error");
     return;
   }
   try {
     if (payload.health_status_url) payload.health_status_url = normalizedHealthUrl(payload.health_status_url);
   } catch (error) {
+    setRuntimeTab(runtimeHealthUrlInput.closest("[data-runtime-panel]").dataset.runtimePanel);
+    runtimeHealthUrlInput.focus();
     showToast("检测地址无效", error?.message || "请输入有效地址。", "error");
     return;
   }
-  button.disabled = true;
+  runtimeForm.inert = true;
+  renderRuntimeSettingsSummary();
   try {
     const previousConsoleUi = latestRuntimeSettings?.console_ui || "modern";
     const response = await fetch(controlUrl("/api/runtime-settings"), {
@@ -4666,7 +4943,8 @@ async function saveRuntimeSettings(event) {
   } catch (error) {
     showToast("保存失败", error?.message || "本地中转没有接受这组设置。", "error");
   } finally {
-    button.disabled = false;
+    runtimeForm.inert = false;
+    renderRuntimeSettingsSummary();
   }
 }
 
@@ -5126,6 +5404,20 @@ for (const control of runtimeForm.querySelectorAll("input, select")) {
   });
 }
 runtimeForm.addEventListener("submit", saveRuntimeSettings);
+runtimeForm.addEventListener("invalid", event => {
+  const page = event.target.closest("[data-runtime-panel]");
+  if (page?.hidden) setRuntimeTab(page.dataset.runtimePanel);
+}, true);
+for (const button of runtimeForm.querySelectorAll("[data-runtime-tab]")) {
+  button.addEventListener("click", () => setRuntimeTab(button.dataset.runtimeTab));
+}
+document.querySelector("#undo-retry").addEventListener("click", () => populateRetryForm(savedRetry));
+document.querySelector("#undo-runtime").addEventListener("click", () => renderRuntimeSettings(latestRuntimeSettings));
+document.querySelector("#retry-backups").addEventListener("click", () => {
+  switchView("providers");
+  if (!manageProvidersMode) toggleProviderManagement("backup");
+  else setProviderFilter("backup", true);
+});
 document.querySelector("#validate-database").addEventListener("click", validateRuntimeDatabase);
 document.querySelector("#test-health-url").addEventListener("click", testRuntimeHealthUrl);
 document.querySelector("#monitor-refresh")?.addEventListener("click", () => { void loadMonitorManagement(); void readHealthStatus({ quiet: true }); });
@@ -5166,15 +5458,41 @@ window.addEventListener("local-proxy:request-stopped", () => void readRequests({
 for (const control of [requestStatus, requestProvider, requestSource]) {
   control.addEventListener("change", () => void readRequests({ reset: true }));
 }
-for (const button of document.querySelectorAll("[data-time-range-edit]")) {
-  button.addEventListener("click", () => {
-    openTimeRangePopover(button.dataset.timeRangeEdit, button);
+document.querySelector("#range-today").addEventListener("click", () => {
+  const now = Date.now();
+  timeRangeStartDate.value = timeRangeEndDate.value = localDateValue(now);
+  timeRangeStartTime.value = "00:00:00";
+  timeRangeEndTime.value = localTimeValue(now);
+  timeRangeError.hidden = true;
+});
+window.addEventListener("local-proxy:trend-range", ({ detail }) => {
+  trendRangeApply = detail.apply;
+  const initial = detail.range;
+  openTimeRangePopover("trend", detail.anchor, initial && { start: initial.startAt, end: initial.endAt });
+});
+timeRangePopover.addEventListener("cancel", event => {
+  event.preventDefault();
+  closeTimeRangePopover({ restoreSelection: true });
+});
+for (const dialog of [sessionRoutePopover, timeRangePopover]) {
+  dialog.addEventListener("click", event => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    if (event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom) return;
+    if (dialog === sessionRoutePopover) closeSessionRoutePopover();
+    else closeTimeRangePopover({ restoreSelection: true });
   });
 }
 timeRangeClose.addEventListener("click", () => closeTimeRangePopover({ restoreSelection: true }));
 timeRangeCancel.addEventListener("click", () => closeTimeRangePopover({ restoreSelection: true }));
 timeRangeApply.addEventListener("click", applyCustomTimeRange);
+document.querySelector("#request-clear").addEventListener("click", () => {
+  requestQuery.value = "";
+  requestQuery.dispatchEvent(new Event("input"));
+  requestQuery.focus();
+});
 requestQuery.addEventListener("input", () => {
+  document.querySelector("#request-clear").hidden = !requestQuery.value;
   window.clearTimeout(requestSearchTimer);
   requestSearchTimer = window.setTimeout(
     () => void readRequests({ reset: true }),
@@ -5200,33 +5518,60 @@ sessionRouteSettingsButton.addEventListener("click", () => {
 });
 document.querySelector("#session-route-close").addEventListener("click", closeSessionRoutePopover);
 routeTabSession.addEventListener("click", () => {
+  if (routeSettingsTab === "session") return;
+  draftRoute = null;
   routeSettingsTab = "session";
   renderRouteSettingsTab();
+  renderSessionRouteSettings();
   void readSessionRoutes();
 });
 routeTabSource.addEventListener("click", () => {
+  if (routeSettingsTab === "source") return;
+  draftRoute = null;
   routeSettingsTab = "source";
   renderRouteSettingsTab();
+  renderSourceRouteSettings();
   void readSourceRoutes();
 });
 sessionRouteSessionSelect.addEventListener("change", () => {
+  draftRoute = null;
   sessionRouteSelectedKey = sessionRouteSessionSelect.value;
   renderSessionRouteProviders();
 });
-sessionRouteProviderSelect.addEventListener("change", () => void updateSelectedSessionRoute());
+sessionRouteProviderSelect.addEventListener("change", onRouteChange);
 sourceRouteSourceSelect.addEventListener("change", () => {
+  draftRoute = null;
   sourceRouteSelectedId = sourceRouteSourceSelect.value;
   renderSourceRouteProviders();
 });
-sourceRouteProviderSelect.addEventListener("change", () => void updateSelectedSourceRoute());
-requestTableShell.addEventListener("scroll", () => {
-  const remaining = requestTableShell.scrollHeight
-    - requestTableShell.scrollTop
-    - requestTableShell.clientHeight;
-  if (remaining < 64 && requestNextCursor && !requestLoading) {
-    void readRequests({ loadMore: true });
+sourceRouteProviderSelect.addEventListener("change", onRouteChange);
+document.querySelector("#route-cancel").addEventListener("click", closeSessionRoutePopover);
+sessionRoutePopover.addEventListener("cancel", event => {
+  event.preventDefault();
+  closeSessionRoutePopover();
+});
+routeSave.addEventListener("click", async () => {
+  if (routeSaving || routeSave.disabled) return;
+  routeSaving = true;
+  const source = routeSettingsTab === "source";
+  const controls = [routeTabSession, routeTabSource, sourceRouteSourceSelect, sessionRouteSessionSelect];
+  controls.forEach(button => { button.disabled = true; });
+  updateRouteSave();
+  try {
+    const saved = await (source ? updateSelectedSourceRoute() : updateSelectedSessionRoute());
+    if (saved) {
+      routeSaving = false;
+      closeSessionRoutePopover();
+    }
+  } finally {
+    routeSaving = false;
+    controls.forEach(button => { button.disabled = false; });
+    if (source) renderSourceRouteProviders();
+    else renderSessionRouteProviders();
   }
 });
+document.querySelector("#requests-next").addEventListener("click", () => void moveRequestPage(1));
+document.querySelector("#requests-prev").addEventListener("click", () => void moveRequestPage(-1));
 providerList.addEventListener("scroll", () => {
   if (activeSessionsPopover.classList.contains("show")) positionActiveSessionsPopover();
   if (usageHistoryPopover.classList.contains("show")) positionUsageHistoryPopover();
@@ -5276,15 +5621,6 @@ document.addEventListener("pointerdown", (event) => {
 window.addEventListener("resize", positionProviderActions);
 window.addEventListener("scroll", positionProviderActions, true);
 document.addEventListener("click", (event) => {
-  if (
-    !timeRangePopover.hidden
-    && !event.target.closest("#time-range-popover")
-    && !event.target.closest("[data-time-range-edit]")
-    && event.target !== usageWindow
-    && event.target !== requestWindow
-  ) {
-    closeTimeRangePopover({ restoreSelection: true });
-  }
   if (!event.target.closest(".theme-control")) setThemeMenuOpen(false);
   if (!event.target.closest("#recovery") && !event.target.closest("#recovery-popover")) {
     hideRecoveryDetails({ force: true });
@@ -5294,9 +5630,6 @@ document.addEventListener("click", (event) => {
   }
   if (!event.target.closest("#active-sessions-popover") && !event.target.closest(".active-badge")) {
     closeActiveSessionsPopover();
-  }
-  if (!event.target.closest("#session-route-popover") && !event.target.closest("#session-route-settings")) {
-    closeSessionRoutePopover();
   }
   if (!event.target.closest("#usage-history-popover") && !event.target.closest(".provider-token-cell")) {
     closeUsageHistoryPopover();
@@ -5347,8 +5680,6 @@ document.addEventListener("keydown", (event) => {
   }
 });
 window.addEventListener("resize", () => {
-  if (!timeRangePopover.hidden) positionTimeRangePopover();
-  if (!sessionRoutePopover.hidden) positionSessionRoutePopover();
   if (activeSessionsPopover.classList.contains("show")) positionActiveSessionsPopover();
   if (recoveryPopover.classList.contains("show")) positionRecoveryPopover();
   if (providerHealthPopover.classList.contains("show")) positionProviderHealthPopover();
@@ -5373,7 +5704,7 @@ async function initialize() {
   window.setInterval(() => {
     if (document.hidden || !requestActiveItems.length || document.querySelector("#requests-view").hidden) return;
     const now = Date.now();
-    requestList.querySelectorAll(".request-row.running").forEach(row => updateRequestClock(row, now));
+    requestList.querySelectorAll(".req-line.running").forEach(row => updateRequestClock(row, now));
   }, 1000);
   pollTimer = window.setInterval(() => readStatus({ quiet: true }), 1000);
   healthPollTimer = window.setInterval(

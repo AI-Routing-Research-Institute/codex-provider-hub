@@ -194,6 +194,36 @@ class MaskingTests(unittest.TestCase):
         self.assertEqual(result["latest_issue"]["state"], "failed")
         self.assertEqual(set(result["latest_issue"]), {"state", "at", "warning"})
         self.assertIsNone(self.service.report("claude")["latest_issue"])
+        self.assertEqual(result["filtered_count"], 51)
+        self.assertEqual(len(result["latest_issues"]), 1)
+        self.assertEqual(set(result["latest_issues"][0]), {
+            "id", "state", "at", "warning", "session_name", "request_id",
+        })
+        self.assertEqual(self.service.report("claude")["latest_issues"], [])
+
+    def test_latest_issues_include_one_record_per_state_without_originals(self):
+        self.service.failure(service="codex", request_id=1, provider="test")
+        self.service.failure(service="codex", request_id=2, provider="test")
+        _, context = self.prepare({"input": KEY})
+        self.service.warning(context, "response warning")
+        report = self.service.report("codex", state="warning", kind="key")
+        self.assertEqual(report["filtered_count"], 1)
+        self.assertEqual({row["state"] for row in report["latest_issues"]}, {"warning", "failed"})
+        self.assertEqual(len(report["latest_issues"]), 2)
+        self.assertNotIn(KEY, json.dumps(report))
+
+    def test_report_cursor_disambiguates_identical_timestamps(self):
+        with mock.patch("local_proxy.masking.time.time", return_value=time.time()):
+            ids = {self.prepare({"input": KEY})[1].record["id"] for _ in range(57)}
+            first = self.service.report("codex", state="masked", kind="key")
+            second = self.service.report("codex", state="masked", kind="key",
+                                         before=first["next_cursor"], before_id=first["next_cursor_id"])
+        self.assertEqual(first["filtered_count"], 57)
+        self.assertEqual(first["next_cursor_id"], first["items"][-1]["id"])
+        self.assertEqual(len(first["items"]), 50)
+        self.assertEqual(len(second["items"]), 7)
+        self.assertEqual({item["id"] for item in first["items"] + second["items"]}, ids)
+        self.assertIsNone(second["next_cursor_id"])
 
     def test_report_filters_by_masking_kind_and_combines_state(self):
         email = "person" + "@" + "example.test"
@@ -219,6 +249,8 @@ class MaskingTests(unittest.TestCase):
         self.assertIsNotNone(first["next_cursor"])
         second = self.service.report("codex", kind="key", before=first["next_cursor"])
         self.assertEqual(len(second["items"]), 5)
+        self.assertEqual(first["filtered_count"], 55)
+        self.assertEqual(second["filtered_count"], 55)
         self.assertIsNone(second["next_cursor"])
 
     def test_report_bounded_retention_protocols_and_no_secrets_on_disk(self):
@@ -431,7 +463,8 @@ class MaskingProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse((await self.client.get("/control/claude/api/masking/settings")).json()["enabled"])
         self.assertEqual((await self.client.get("/control/codex/api/masking/report?state=bad")).status_code, 422)
-        self.assertEqual((await self.client.get("/control/codex/api/masking/report?before=nan")).status_code, 422)
+        for query in ("before=nan", "before_id=" + "a" * 32, "before=123&before_id=malformed"):
+            self.assertEqual((await self.client.get("/control/codex/api/masking/report?" + query)).status_code, 422)
 
 
 if __name__ == "__main__":

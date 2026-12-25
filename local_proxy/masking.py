@@ -362,6 +362,7 @@ class MaskingService:
         state: str = "all",
         kind: str = "all",
         before: float | None = None,
+        before_id: str | None = None,
     ) -> dict[str, Any]:
         valid_kinds = {"all", *RULE_LABELS}
         if (
@@ -377,14 +378,23 @@ class MaskingService:
             summary = {"checked": 0, "masked": 0, "warning": 0, "failed": 0, "clean": 0}
             counts = Counter()
             request_counts = Counter()
-            latest_issue = None
+            recent_by_state = {}
+            filtered_count = 0
             for row in db.execute("SELECT state, data FROM reports WHERE service=? AND at>=?", (service, cutoff)):
                 summary["checked"] += 1
                 summary[row["state"]] += 1
                 entry = json.loads(row["data"])
-                if row["state"] in {"warning", "failed"} and (latest_issue is None or entry["at"] > latest_issue["at"]):
-                    latest_issue = {key: entry.get(key) for key in ("state", "at", "warning")}
+                status = row["state"]
+                if status in {"warning", "failed"}:
+                    previous = recent_by_state.get(status)
+                    if previous is None or entry["at"] > previous["at"]:
+                        recent_by_state[status] = {
+                            key: entry.get(key)
+                            for key in ("id", "state", "at", "warning", "session_name", "request_id")
+                        }
                 matched = entry.get("counts", {})
+                if (state == "all" or state == status) and (kind == "all" or matched.get(kind, 0) > 0):
+                    filtered_count += 1
                 counts.update(matched)
                 request_counts.update(kind for kind, count in matched.items() if count)
             query = "SELECT data FROM reports WHERE service=? AND at>=?"
@@ -398,15 +408,24 @@ class MaskingService:
                 query += " AND COALESCE(CAST(json_extract(data, ?) AS INTEGER), 0) > 0"
                 args.append(f"$.counts.{kind}")
             if before is not None:
-                query += " AND at<?"
-                args.append(before)
-            items = [json.loads(row[0]) for row in db.execute(query + " ORDER BY at DESC LIMIT 51", args)]
+                # Concurrent requests can share the boundary timestamp.
+                if before_id:
+                    query += " AND (at, id) < (?, ?)"
+                    args.extend((before, before_id))
+                else:
+                    query += " AND at<?"
+                    args.append(before)
+            items = [json.loads(row[0]) for row in db.execute(query + " ORDER BY at DESC, id DESC LIMIT 51", args)]
             self._expire_previews()
             for item in items:
                 item["originals_available"] = (service, item["id"]) in self._previews
+        recent = sorted(recent_by_state.values(), key=lambda item: item["at"], reverse=True)
+        latest_issue = {key: recent[0][key] for key in ("state", "at", "warning")} if recent else None
         return {"settings": self.settings(), "summary": summary, "types": dict(counts),
+                "latest_issues": recent, "filtered_count": filtered_count,
                 "type_requests": dict(request_counts), "latest_issue": latest_issue, "items": items[:50],
-                "next_cursor": items[49]["at"] if len(items) > 50 else None}
+                "next_cursor": items[49]["at"] if len(items) > 50 else None,
+                "next_cursor_id": items[49]["id"] if len(items) > 50 else None}
 
 
 class SSERestorer:

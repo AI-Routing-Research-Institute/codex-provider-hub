@@ -44,19 +44,20 @@ test("labels request reasoning effort", () => {
   assert.equal(context.api.requestReasoningEffortLabel("custom"), "custom");
 });
 
-test("uses twelve aligned request columns including response model audit and stop action", () => {
-  assert.match(htmlSource, />模型<\/span><span>映射模型<\/span><span>上游响应模型<\/span>/);
-  assert.match(htmlSource, /request-column-reasoning">推理强度/);
-  assert.match(source, /upstreamModel\.textContent = item\.upstream_model \|\| "—"/);
-  assert.match(source, /responseModel\.className = `request-response-model\$\{item\.upstream_model_mismatch === true/);
-  assert.match(source, /row\.append\(status, startedAt, session, route, model, upstreamModel, responseModel, reasoning, duration, token, result, createStopButton\(item\)\)/);
-  assert.match(htmlSource, /request-column-stop">操作/);
-  assert.match(stylesSource, /--request-columns:[^;]+;/);
-  assert.match(stylesSource, /\.request-upstream-model\.mapped \{ color: var\(--teal\); font-weight: 700; \}/);
-  assert.match(stylesSource, /\.request-response-model\.mismatch \{ color: var\(--amber\); font-weight: 700; \}/);
-  assert.match(stylesSource, /\.request-column-duration, \.request-column-token \{ text-align: right; \}/);
-  assert.match(stylesSource, /\.request-column-status, \.request-column-time, \.request-column-reasoning, \.request-column-result \{ text-align: center; \}/);
-  assert.doesNotMatch(stylesSource, /\.request-table-header span:nth-child/);
+test("nine aligned columns retain model audit, reasoning, duration, details and stop action", () => {
+  const studio = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "classic-studio.css"), "utf8");
+  const header = htmlSource.slice(htmlSource.indexOf('class="req-head"'), htmlSource.indexOf('id="request-list"'));
+  assert.equal(header.match(/<span/g).length, 9);
+  assert.match(header, /模型 \/ 推理/);
+  assert.match(source, /model\.title = \[modelName\.textContent, item\.upstream_model, item\.upstream_response_model\]/);
+  assert.match(source, /item\.upstream_model_mismatch[\s\S]*?模型不一致/);
+  assert.match(source, /model\.append\(reasoning\)/);
+  assert.match(source, /actions\.append\(createStopButton\(item\)\)/);
+  assert.match(source, /local-proxy:request-details/);
+  assert.match(source, /row\.append\(status, startedAt, session, route, model, duration, token, result, actions\)/);
+  assert.match(studio, /\.req-line,\.req-head \{ display:grid;[^}]*grid-template-columns:/);
+  assert.match(studio, /\.req-head \.ract/);
+  assert.ok(htmlSource.includes('id="requests-prev"') && htmlSource.includes('id="requests-next"'));
 });
 
 test("renders session attribution as two safe text lines with legacy fallback", () => {
@@ -97,10 +98,12 @@ test("modern and classic session cells share backend fields and ellipsis styles"
   assert.match(modern, /v-if="item\.session_label" class="request-session-label">\{\{ item\.session_label \}\}/);
   assert.match(modern, /item\.session_tooltip \|\|/);
   assert.doesNotMatch(modern, /v-html/);
-  for (const styles of [stylesSource, modernStyles]) {
-    assert.match(styles, /\.request-session-cell \{[^}]*min-width: 0/);
-    assert.match(styles, /\.request-session-label \{[^}]*text-overflow: ellipsis[^}]*white-space: nowrap/);
-  }
+  const classicStyles = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "classic-studio.css"), "utf8");
+  assert.match(source, /request-session-cell twice context/);
+  assert.match(classicStyles, /\.twice \{ min-width:0/);
+  assert.match(classicStyles, /\.twice small[^{]*\{[^}]*white-space:nowrap; overflow:hidden; text-overflow:ellipsis/);
+  assert.match(modernStyles, /\.request-session-cell \{[^}]*min-width: 0/);
+  assert.match(modernStyles, /\.request-session-label \{[^}]*text-overflow: ellipsis[^}]*white-space: nowrap/);
 });
 
 test("both request lists distinguish persistent mode, raw disabled and later effort updates", () => {
@@ -287,18 +290,39 @@ test("renders quiet request refreshes only after fresh data arrives", () => {
   assert.notEqual(statusStart, -1);
   assert.notEqual(statusEnd, -1);
 
-  assert.match(
-    source.slice(requestStart, requestEnd),
-    /requestLoading = true;\s*if \(!quiet\) renderRequests\(\)/,
-  );
+  const beforeFetch = source.slice(requestStart, source.indexOf("await fetchControl(", requestStart));
+  assert.deepEqual(beforeFetch.match(/.*renderRequests\(\);/g)?.map(line => line.trim()), ["if (!quiet) renderRequests();"]);
   assert.doesNotMatch(source.slice(statusStart, statusEnd), /renderRequests\(\)/);
 });
 
-test("keeps request pagination on the shared table scroll container", () => {
-  assert.match(source, /const requestTableShell = document\.querySelector\("\.request-table-shell"\)/);
-  assert.match(source, /requestTableShell\.addEventListener\("scroll"/);
-  assert.match(source, /requestTableShell\.scrollHeight\s*- requestTableShell\.scrollTop\s*- requestTableShell\.clientHeight/);
-  assert.doesNotMatch(source, /requestList\.addEventListener\("scroll"/);
+test("request pagination crosses an API cursor without extra scroll containers", async () => {
+  const api = { requestPage: 5, requestActiveItems: [0, 1], requestHistoryItems: Array.from({ length: 50 }, (_, i) => i + 2),
+    REQUESTS_PER_PAGE: 8, requestTotalCount: 65, requestNextCursor: 'page2', requestLoading: false,
+    requestError: null, requestSequence: 0, window: { innerWidth: 1200 }, renderRequests() {},
+    async readRequests(options) {
+      assert.equal(options.loadMore, true);
+      this.requestSequence++;
+      this.requestHistoryItems.push(...Array.from({ length: 13 }, (_, i) => i + 52));
+      this.requestNextCursor = null;
+    } };
+  api.readRequests = api.readRequests.bind(api);
+  vm.createContext(api);
+  vm.runInContext(source.slice(source.indexOf("function pageSlice"), source.indexOf("function renderRequests()")), api);
+  const shown = () => Array.from(api.pageSlice([...api.requestActiveItems, ...api.requestHistoryItems], api.requestPage, 8));
+  await api.moveRequestPage(1);
+  assert.deepEqual(shown(), [48, 49, 50, 51, 52, 53, 54, 55]);
+  assert.equal(api.requestSequence, 1);
+  await api.moveRequestPage(1);
+  await api.moveRequestPage(1);
+  assert.deepEqual(shown(), [64]);
+  await api.moveRequestPage(1);
+  assert.equal(api.requestPage, 8);
+  await api.moveRequestPage(-1);
+  assert.equal(api.requestPage, 7);
+  api.requestPage = 0;
+  await api.moveRequestPage(-1);
+  assert.equal(api.requestPage, 0);
+  assert.doesNotMatch(source, /(?:requestList|requestTableShell)\.addEventListener\("scroll"/);
 });
 
 test("uses route-aware draining request counts", () => {
@@ -335,4 +359,36 @@ test("deduplicates active session names for the provider hover list", () => {
     })),
     ["设备打卡", "Codex服务可用检测"],
   );
+});
+
+test("a cursor fetch supersedes a quiet poll without losing a click or rows", async () => {
+  const pending = [];
+  const api = {
+    requestList: {}, requestPage: 5, requestActiveItems: [0, 1],
+    requestHistoryItems: Array.from({ length: 50 }, (_, i) => i + 2),
+    REQUESTS_PER_PAGE: 8, requestTotalCount: 65, requestNextCursor: "page2", requestLoadedMore: false,
+    requestLoading: false, requestRefreshing: false, requestSequence: 0, requestError: null,
+    requestStatus: { value: "all" }, requestProvider: {}, requestSource: {}, requestQuery: { value: "" },
+    window: { innerWidth: 1200 }, document: { querySelector: () => ({}) },
+    renderRequests() {}, readRequestSources() {}, requestRecordKey: x => x,
+    timeRangeParams: () => new URLSearchParams(), controlUrl: x => x,
+    fetchControl: url => new Promise(resolve => pending.push({ url, send: payload => resolve({ ok: true, json: async () => payload }) })),
+  };
+  vm.createContext(api);
+  vm.runInContext(source.slice(source.indexOf("function pageSlice"), source.indexOf("function renderRequests()")) +
+    source.slice(source.indexOf("async function readRequests("), source.indexOf("function openAllRequests(")), api);
+  const poll = api.readRequests({ quiet: true, refresh: true });
+  assert.equal(api.requestRefreshing, true);
+  const change = api.moveRequestPage(1);
+  await api.moveRequestPage(1);
+  assert.equal(pending.length, 2);
+  assert.match(pending[1].url, /cursor=page2/);
+  pending[1].send({ items: Array.from({ length: 13 }, (_, i) => i + 52), total_count: 65 });
+  await change;
+  pending[0].send({ items: [100], total_count: 1 });
+  await poll;
+  assert.equal(api.requestPage, 6);
+  assert.equal(api.requestHistoryItems.length, 63);
+  assert.equal(api.requestTotalCount, 65);
+  assert.equal(api.requestLoading, false);
 });

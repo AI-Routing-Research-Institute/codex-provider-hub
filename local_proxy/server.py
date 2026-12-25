@@ -692,11 +692,14 @@ def _register_control_routes(
             before = float(before) if before else None
             if before is not None and (not 0 < before < 1e12):
                 raise ValueError("cursor")
+            before_id = request.query_params.get("before_id")
+            if before_id is not None and (before is None or not re.fullmatch(r"[0-9a-f]{32}", before_id)):
+                raise ValueError("cursor id")
             result = await asyncio.to_thread(
                 profile.masking_service.report, profile.service_id,
                 window=request.query_params.get("window", "24h"),
                 state=request.query_params.get("state", "all"),
-                kind=request.query_params.get("kind", "all"), before=before,
+                kind=request.query_params.get("kind", "all"), before=before, before_id=before_id,
             )
         except (TypeError, ValueError):
             return JSONResponse(status_code=422, content={"detail": "脱敏报告筛选条件无效"})
