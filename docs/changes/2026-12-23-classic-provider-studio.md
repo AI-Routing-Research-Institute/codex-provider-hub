@@ -57,4 +57,4 @@ headline = "供应商支持搜索和筛选，管理列表可调整顺序。新�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/126

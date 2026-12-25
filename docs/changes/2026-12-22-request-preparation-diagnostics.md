@@ -67,4 +67,4 @@ headline = "请求在转发前中断时，可以查看失败阶段和已读字�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/126

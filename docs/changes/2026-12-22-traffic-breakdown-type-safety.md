@@ -55,4 +55,4 @@ headline = "修复部分请求因扩展字段为数组或对象而在转发前�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/126
