@@ -10,7 +10,8 @@ from pathlib import Path
 import httpx
 
 from local_proxy.core import (
-    ProviderRouter, ProxyProvider, RecoveryHistoryStore, RetryPolicy, UpstreamResponseHeadersTimeout, UsageStore, _request_traffic_parts, create_proxy_app,
+    ProviderRouter, ProxyProvider, RecoveryHistoryStore, RetryPolicy, TokenUsage,
+    UpstreamResponseHeadersTimeout, UsageStore, _public_requests, _request_traffic_parts, create_proxy_app,
 )
 
 
@@ -272,6 +273,72 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
             provider_id="a", attempt=attempt, max_attempts=-1, delay_seconds=0.1,
             kind="http_503", summary="busy", stage="before_output", outcome="retrying",
         )
+
+    def test_cache_summary_matches_filtered_requests_across_pages(self):
+        now = time.time()
+
+        def record(offset, usage, *, provider="a", source="app", name="daily", retries=0):
+            finished = now - offset
+            self.store.record_request(
+                started_at=finished - 1, finished_at=finished, provider_id=provider,
+                thread_id=None, session_name=name, model="fixture", session_context={"source_id": source},
+                status_code=200, successful=True, outcome="succeeded", retry_count=retries, usage=usage,
+            )
+
+        record(10, TokenUsage(100, 10, 110, 80), retries=2)
+        record(20, TokenUsage(900, 7, 907, prompt_cache=(0, 900)))
+        record(30, TokenUsage(100, 0, 100, 40), source="other")
+        record(40, TokenUsage(100, 0, 100, 50), provider="b")
+        record(50, TokenUsage(100, 0, 100, 60), name="different")
+        record(7200, TokenUsage(100, 0, 100, 70))
+        filters = dict(window="1h", provider_id="a", source_id="app", query="daily")
+        first = self.store.request_history(**filters, limit=1)
+        second = self.store.request_history(**filters, cursor=first["next_cursor"], limit=1)
+        expected = {"request_count": 2, "input_tokens": 1000, "cached_tokens": 80}
+        for page, read in [(first, 80), (second, 0)]:
+            self.assertEqual(page["total_count"], 2)
+            self.assertEqual(page["cache_summary"], expected)
+            row, = page["items"]
+            self.assertTrue(row["cache_reported"])
+            self.assertEqual(row["cached_tokens"], read)
+            self.assertNotIn("request_parts", row)
+        public = _public_requests(self.router, self.store, **filters)
+        self.assertEqual(public["cache_summary"], expected)
+        self.assertEqual(_public_requests(self.router, self.store, **filters, status_filter="recovered")["cache_summary"],
+                         {"request_count": 1, "input_tokens": 100, "cached_tokens": 80})
+        self.assertEqual(_public_requests(self.router, self.store, **filters, status_filter="first_success")["cache_summary"],
+                         {"request_count": 1, "input_tokens": 900, "cached_tokens": 0})
+        for status in ("running", "retrying", "failed"):
+            self.assertIsNone(_public_requests(self.router, self.store, status_filter=status)["cache_summary"])
+
+    def test_cache_summary_skips_unknown_invalid_and_estimated_counts_and_deduplicates_legacy(self):
+        now = time.time()
+        invalid = [
+            None, TokenUsage(0, 2, 2), TokenUsage(8, 2, 10), TokenUsage(8, 2, 10, 9),
+            TokenUsage(8, 2, 10, 5, source="estimated"), TokenUsage(8, 2, 10, prompt_cache=(0, 10)),
+        ]
+        for offset, usage in enumerate(invalid):
+            self.store.record_request(
+                started_at=now - 60, finished_at=now - offset, provider_id="a", thread_id=None,
+                session_name="unknown", model="fixture", status_code=503, successful=False,
+                outcome="failed", retry_count=0, usage=usage,
+            )
+        self.store.record(provider_id="a", model="fixture", status_code=200, usage=TokenUsage(8, 2, 10))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE request_history SET request_parts_json = 'broken' WHERE id = 3")
+        unknown = self.store.request_history()
+        self.assertEqual(unknown["total_count"], len(invalid) + 1)
+        self.assertIsNone(unknown["cache_summary"])
+        self.assertFalse(any(item["cache_reported"] for item in unknown["items"]))
+        usage = TokenUsage(8, 2, 10, 6)
+        linked = self.store.record(provider_id="a", model="fixture", status_code=200, usage=usage)
+        self.store.record_request(
+            started_at=now, provider_id="a", thread_id=None, session_name="linked", model="fixture",
+            status_code=200, successful=True, outcome="succeeded", retry_count=0, usage=usage, usage_id=linked,
+        )
+        self.store.record(provider_id="a", model="legacy", status_code=200, usage=TokenUsage(10, 2, 12, 5))
+        self.assertEqual(self.store.request_history()["cache_summary"],
+                         {"request_count": 2, "input_tokens": 18, "cached_tokens": 11})
 
     def test_history_id_search_accepts_visible_number_and_avoids_partial_ids(self):
         self.history(time.time() - 100, request_id=7937)

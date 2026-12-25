@@ -25,17 +25,31 @@ export function shareWidth(value, total) {
   return `${Math.min(100, part / whole * 100)}%`
 }
 
-// Local masking reuse measures text segments. Only the upstream can report
-// a token hit. Earlier Codex records did not distinguish missing from zero.
-export function upstreamCache(current) {
-  if (current?.usage_source !== 'upstream') return null
-  const cache = current.request_parts?.prompt_cache
-  const read = cache ? cache.read_tokens : (current.cached_tokens > 0 ? current.cached_tokens : null)
-  const total = cache ? cache.input_tokens : current.input_tokens
+export function cacheRate(read, total) {
   if (!Number.isSafeInteger(read) || !Number.isSafeInteger(total) || read < 0 || total <= 0 || read > total) return null
   const percent = read / total * 100
+  return percent > 0 && percent < 0.01 ? '<0.01%' : percent > 99.99 && read < total ? '>99.99%' : Number(percent.toFixed(2)) + '%'
+}
+
+// Local masking reuse measures text segments. Only the upstream can report
+// a token hit. Earlier Codex records did not distinguish missing from zero.
+export function upstreamCacheStats(current) {
+  if (current?.usage_source !== 'upstream' || current.state === 'running') return null
+  const cache = current.request_parts?.prompt_cache
+  const reported = current.cache_reported ?? (current.cached_tokens > 0)
+  if (!cache && reported !== true) return null
+  const read = cache ? cache.read_tokens : current.cached_tokens
+  const total = cache ? cache.input_tokens : current.input_tokens
+  const rate = cacheRate(read, total)
+  return rate ? { read, total, rate } : null
+}
+
+export function upstreamCache(current) {
+  const stats = upstreamCacheStats(current)
+  if (!stats) return null
+  const { read, total, rate } = stats
   return {
-    rate: percent > 0 && percent < 0.01 ? '<0.01%' : percent > 99.99 && read < total ? '>99.99%' : Number(percent.toFixed(2)) + '%',
+    rate,
     read: read.toLocaleString('zh-CN'),
     total: total.toLocaleString('zh-CN'),
     uncached: (total - read).toLocaleString('zh-CN'),

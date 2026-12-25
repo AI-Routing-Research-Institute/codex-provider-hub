@@ -35,20 +35,3 @@ const info = computed(() => props.current.request_parts?.masking)
 const masking = computed(() => maskingSummary(info.value))
 const warning = computed(() => info.value?.memory_warning || ['warning', 'failed'].includes(info.value?.state))
 </script>
-
-<style scoped>
-.rt-cache {
-  display: grid;
-  gap: 6px;
-  margin-top: 12px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--sub, var(--muted));
-  font-variant-numeric: tabular-nums;
-}
-.rt-cache-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
-.rt-cache-row > span:first-child { min-width: 6em; white-space: nowrap; }
-.rt-cache-row > span:last-child { flex: 1 1 12em; overflow-wrap: anywhere; }
-.rt-cache-row b { font-size: 14px; font-weight: 600; color: var(--text); }
-.rt-cache-warning { color: var(--warn, var(--amber)); }
-</style>

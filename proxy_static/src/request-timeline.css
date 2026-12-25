@@ -23,13 +23,58 @@
 .request-row.stopped .request-state, .request-row.stopped .request-token { color: var(--muted); }
 .request-table-shell { container-type: inline-size; }
 @container (max-width: 1330px) {
-  .request-table-shell .request-table-header, .request-table-shell .request-row { min-width: 970px; column-gap: 8px; grid-template-columns: 80px 88px minmax(104px, 1.2fr) minmax(94px, 1fr) minmax(90px, 1fr) 60px 82px 68px 152px 58px; }
+  .request-table-shell .request-table-header, .request-table-shell .request-row { min-width: 970px; column-gap: 8px; grid-template-columns: 80px 88px minmax(104px, 1.2fr) minmax(94px, 1fr) minmax(90px, 1fr) 60px 82px 86px 152px 58px; }
   .request-table-header > :nth-child(6), .request-table-header > :nth-child(7) { display: none; }
   .request-row .request-upstream-model, .request-row .request-response-model { display: none; }
   .request-row .request-model { display: grid; }
   .request-row .request-model::after { content: attr(data-route); font-size: var(--font-meta, 11px); color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
   .request-row .request-model.mismatch::after { color: var(--amber); }
 }
+
+/* Both consoles link this stylesheet, including the standalone classic entry. */
+.rt-cache {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--sub, var(--muted));
+  font-variant-numeric: tabular-nums;
+}
+.rt-cache-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+.rt-cache-row > span:first-child { min-width: 6em; white-space: nowrap; }
+.rt-cache-row > span:last-child { flex: 1 1 12em; overflow-wrap: anywhere; }
+.rt-cache-row b { font-size: 14px; font-weight: 600; color: var(--text); }
+.rt-cache-warning { color: var(--warn, var(--amber)); }
+.cache-summary strong { color:var(--ink, var(--text)); font-weight:600; font-variant-numeric:tabular-nums; }
+.rtok:focus-visible, .request-token:focus-visible { outline:2px solid var(--accent, var(--teal)); outline-offset:2px; border-radius:4px; }
+.request-token .cache-rate { display:block; margin-top:2px; font-size:12px; font-weight:400; color:var(--muted); white-space:nowrap; }
+:root .cache-rate[data-tone=high] { color:#08785d; }
+:root .cache-rate[data-tone=good] { color:#365fab; }
+:root .cache-rate[data-tone=normal] { color:#495670; }
+:root .cache-rate[data-tone=low] { color:#9b571c; }
+:root[data-theme=dark] .cache-rate[data-tone=high] { color:#72dab4; }
+:root[data-theme=dark] .cache-rate[data-tone=good] { color:#a2c3ff; }
+:root[data-theme=dark] .cache-rate[data-tone=normal] { color:#c5ccdc; }
+:root[data-theme=dark] .cache-rate[data-tone=low] { color:#efbb80; }
+#request-token-tip {
+  position:fixed; z-index:1000; pointer-events:none; box-sizing:border-box; width:min(224px, 100vw - 16px);
+  padding:13px 16px; background:#fff; color:#566681; border:1px solid #dae1ee; border-radius:12px;
+  box-shadow:0 10px 32px #11204424; font-size:12px; line-height:1.9; font-variant-numeric:tabular-nums;
+  --tip-ink:#182339; --tip-track:#e6ebf4; --tip-fill:#168b76;
+}
+:root[data-theme=dark] #request-token-tip {
+  background:#1c2231; border-color:#343e56; color:#abb6ce; box-shadow:0 10px 32px #0005;
+  --tip-ink:#f0f2fb; --tip-track:#323e55; --tip-fill:#72dab4;
+}
+#request-token-tip strong { display:block; margin-bottom:5px; color:var(--tip-ink); font-size:14px; font-weight:600; }
+#request-token-tip div { display:flex; justify-content:space-between; gap:10px; }
+#request-token-tip b { font-weight:500; color:var(--tip-ink); }
+#request-token-tip div:last-of-type { border-top:1px solid var(--tip-track); padding-top:6px; margin-top:6px; }
+#request-token-tip progress { display:block; appearance:none; border:0; width:100%; height:5px; margin-top:5px; border-radius:5px; overflow:hidden; background:var(--tip-track); }
+#request-token-tip progress::-webkit-progress-bar { background:var(--tip-track); }
+#request-token-tip progress::-webkit-progress-value { background:var(--tip-fill); }
+#request-token-tip progress::-moz-progress-bar { background:var(--tip-fill); }
 
 dialog.rt-panel { position:fixed; inset:0 0 auto auto; width:min(464px, 100vw); height:auto; max-width:100%; max-height:100dvh; border:0; border-left:1px solid var(--line); margin:0; padding:0; background:var(--surface); color:var(--text); text-align:left; box-shadow:-16px 0 48px #0002; font-size:13px; }
 .rt-panel::backdrop { background:#0b141969; }

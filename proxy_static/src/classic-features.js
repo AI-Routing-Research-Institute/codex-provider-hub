@@ -8,9 +8,10 @@ import './classic-studio.css'
 import { initClassicPickers } from './classic-picker.js'
 import RequestTimeline from './components/RequestTimeline.vue'
 import { clock, timing, errorName, modelRoute } from './request-timing.js'
+import { requestCache, cacheSummary, showTokenUsage } from './request-cache.js'
 import { isStopping, stopRequest } from './request-stop.js'
 
-window.requestTiming = { clock, timing, errorName, modelRoute, isStopping, stopRequest }
+window.requestTiming = { clock, timing, errorName, modelRoute, isStopping, stopRequest, requestCache, cacheSummary, showTokenUsage }
 
 if (document.readyState === 'loading' || !window.providerIcon) {
   document.addEventListener('DOMContentLoaded', initClassicPickers, { once: true })

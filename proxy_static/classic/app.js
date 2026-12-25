@@ -94,6 +94,7 @@ let requestActiveItems = [];
 let requestHistoryItems = [];
 let requestNextCursor = null;
 let requestTotalCount = 0;
+let requestCacheSummary = null;
 const REQUESTS_PER_PAGE = 8;
 let requestPage = 0;
 let requestLoading = false;
@@ -450,6 +451,7 @@ function applyUiConfig(config) {
   peerLink.textContent = uiConfig.peer_console_label || "切换控制台";
   text("#proxy-url", uiConfig.proxy_url || "—");
   text("#wire-api", uiConfig.protocol_label || "—");
+  text(".req-head .rtok", uiConfig.service_id === "claude" ? "Token" : "Token / 缓存");
   text("#runtime-config-label", uiConfig.config_location_label);
   text("#runtime-config-hint", uiConfig.config_location_hint);
   text("#runtime-data-directory", uiConfig.data_directory);
@@ -2145,6 +2147,7 @@ async function moveRequestPage(delta) {
 
 function renderRequests() {
   if (!requestList) return;
+  const showCache = uiConfig.service_id !== "claude" && !!window.requestTiming?.requestCache;
   const pages = Math.max(1, Math.ceil(requestTotalCount / REQUESTS_PER_PAGE));
   const available = requestActiveItems.length + requestHistoryItems.length;
   requestPage = Math.max(0, Math.min(requestPage, pages - 1, Math.ceil(available / REQUESTS_PER_PAGE) - 1));
@@ -2159,7 +2162,7 @@ function renderRequests() {
   for (const item of combined) {
     const key = requestRecordKey(item);
     const oldRow = previous.get(key);
-    const signature = JSON.stringify([!!window.requestTiming, item]);
+    const signature = JSON.stringify([!!window.requestTiming, showCache, item]);
     previous.delete(key);
     if (oldRow && oldRow.requestSignature === signature) {
       if (requestList.children[position] !== oldRow) requestList.insertBefore(oldRow, requestList.children[position] || null);
@@ -2247,11 +2250,24 @@ function renderRequests() {
     if (view?.label === "—" && view.secondary) duration.title = "历史记录未保存本次耗时";
 
     const token = document.createElement("span");
-    token.className = "rtok ell";
-    token.textContent = item.usage_source == null && Number(item.total_tokens || 0) === 0
-      ? "—"
-      : formatTokenCount(item.total_tokens);
-    token.title = item.usage_source === "estimated" ? "估算 Token" : "Token";
+    const hasUsage = item.usage_source != null || Number(item.total_tokens || 0) > 0;
+    token.className = "rtok twice";
+    token.textContent = hasUsage ? formatTokenCount(item.total_tokens) : "—";
+    const cache = showCache && window.requestTiming.requestCache(item);
+    if (showCache && hasUsage) {
+      const rate = document.createElement("small");
+      rate.className = "cache-rate";
+      rate.textContent = "缓存 " + (cache?.rate || "—");
+      token.append(rate);
+      if (cache) {
+        rate.dataset.tone = cache.tone;
+        token.tabIndex = 0;
+        const show = () => window.requestTiming.showTokenUsage(token, item);
+        token.addEventListener("mouseenter", show);
+        token.addEventListener("focus", show);
+      }
+    }
+    if (!cache) token.title = item.usage_source === "estimated" ? "估算 Token" : "Token";
 
     const result = document.createElement("div");
     result.className = "twice rphase";
@@ -2314,6 +2330,14 @@ function renderRequests() {
   document.querySelector("#requests-meta").textContent = requestError
     ? requestError
     : "共 " + requestTotalCount + " 条 · 运行中 " + activeCount + " 条";
+  const summary = showCache && !requestError && window.requestTiming.cacheSummary(requestCacheSummary);
+  const footer = document.querySelector("#requests-cache");
+  footer.hidden = !summary;
+  if (summary) {
+    footer.title = summary.title;
+    footer.querySelector("strong").textContent = summary.rate;
+    footer.querySelector("span").textContent = summary.amount;
+  }
 }
 
 async function readRequests({ reset = false, loadMore = false, refresh = false, quiet = false } = {}) {
@@ -2325,6 +2349,7 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
     requestHistoryItems = [];
     requestNextCursor = null;
     requestTotalCount = 0;
+    requestCacheSummary = null;
     requestLoadedMore = false;
     requestError = null;
   }
@@ -2370,7 +2395,10 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
       requestHistoryItems = incoming;
       requestNextCursor = payload.next_cursor || null;
     }
-    if (!loadMore) requestTotalCount = Number(payload.total_count || 0);
+    if (!loadMore) {
+      requestTotalCount = Number(payload.total_count || 0);
+      requestCacheSummary = payload.cache_summary || null;
+    }
     requestError = null;
   } catch (error) {
     if (sequence !== requestSequence) return;

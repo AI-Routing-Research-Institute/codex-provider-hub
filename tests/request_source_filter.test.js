@@ -34,7 +34,7 @@ function modernFixture({ failSources = false, pending } = {}) {
       return {active: [], items: [{model: "filtered"}], total_count: 1, next_cursor: "next"};
     },
   });
-  vm.runInContext(script + "\nthis.ui = { sourceFilter, sourceOptions, sourceError, providerFilter, query, nextCursor, historyItems, error, loadRequests, loadMore, loadSources, requestParams };", context);
+  vm.runInContext(script + "\nthis.ui = { sourceFilter, sourceOptions, sourceError, providerFilter, query, nextCursor, historyItems, cacheTotals, error, loadRequests, loadMore, loadSources, requestParams };", context);
   return {ui: context.ui, calls, watchers};
 }
 
@@ -92,7 +92,7 @@ function classicFixture() {
   const context = vm.createContext({
     requestSource, requestSourcesLoading: false, requestSourcesReadAt: 0,
     requestList: {}, requestLoading: false, requestActiveItems: [], requestHistoryItems: [],
-    requestNextCursor: null, requestTotalCount: 0, requestLoadedMore: false, requestError: null, requestSequence: 0,
+    requestNextCursor: null, requestTotalCount: 0, requestCacheSummary: null, requestLoadedMore: false, requestError: null, requestSequence: 0,
     requestStatus: {value: "all"}, requestProvider: {value: "relay"}, requestQuery: {value: "needle"},
     document: {createElement: () => ({}), querySelector: () => ({})}, URLSearchParams,
     controlUrl: url => url, renderRequests() {}, showToast() {},
@@ -107,6 +107,33 @@ function classicFixture() {
   vm.runInContext(loader + requests + "\nthis.ui = {readRequestSources, readRequests};", context);
   return {context, calls, requestSource};
 }
+
+test("cache totals belong to the filter, not the cursor page, in both consoles", async () => {
+  const summary = { request_count: 2, input_tokens: 1000, cached_tokens: 400 };
+  const response = url => ({
+    items: [], total_count: 2, next_cursor: "more",
+    cache_summary: url.includes("source_id=second") && !url.includes("cursor=") ? summary : null,
+  });
+  const {context} = classicFixture();
+  context.requestRecordKey = row => row.id;
+  context.fetchControl = async url => ({ok: true, json: () => response(url)});
+  await context.ui.readRequests({reset: true});
+  assert.deepEqual(context.requestCacheSummary, summary);
+  await context.ui.readRequests({loadMore: true});
+  assert.deepEqual(context.requestCacheSummary, summary);
+  context.requestSource.value = "first";
+  await context.ui.readRequests({reset: true});
+  assert.equal(context.requestCacheSummary, null);
+  const {ui} = modernFixture({pending: response});
+  ui.sourceFilter.value = "second";
+  await ui.loadRequests();
+  assert.deepEqual(ui.cacheTotals.value, summary);
+  await ui.loadMore();
+  assert.deepEqual(ui.cacheTotals.value, summary);
+  ui.sourceFilter.value = "first";
+  await ui.loadRequests();
+  assert.equal(ui.cacheTotals.value, null);
+});
 
 test("classic source selection preserves disabled keys and filters initial and paginated requests", async () => {
   const {context, calls, requestSource} = classicFixture();
