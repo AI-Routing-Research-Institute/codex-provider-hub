@@ -509,14 +509,31 @@ class ProviderCatalog:
                 raise ValueError("无效的 API Key 顺序")
             if not isinstance(additions, list) or not all(isinstance(k, str) and k.strip() for k in additions):
                 raise ValueError("新增 Key 必须为非空字符串")
-            ordered = [by_id[k] for k in keep]
-            seen = {item["value"] for item in ordered}
+            # Older clients append new keys. The classic editor can interleave them
+            # without requesting the plaintext of any retained credential.
+            candidates = [by_id[k] for k in keep]
+            retained = {item["value"]: item for item in candidates}
             for raw in additions:
                 value = raw.strip()
-                if value not in seen:
-                    ordered.append({"id": _api_key_id(value), "value": value, "enabled": True,
-                                    "label": "", "created_at": time.time()})
-                    seen.add(value)
+                candidates.append(retained.get(value) or {
+                    "id": _api_key_id(value),
+                    "value": value,
+                    "enabled": True,
+                    "label": "",
+                    "created_at": time.time(),
+                })
+            order = draft.get("order", list(range(len(candidates))))
+            if (not isinstance(order, list) or len(order) != len(candidates)
+                    or any(type(i) is not int for i in order)
+                    or set(order) != set(range(len(candidates)))):
+                raise ValueError("无效的 API Key 顺序")
+            ordered = []
+            seen = set()
+            for index in order:
+                item = candidates[index]
+                if item["value"] not in seen:
+                    ordered.append(item)
+                    seen.add(item["value"])
             if ordered != entries:
                 auth = dict(existing_auth)
                 auth.pop(existing_env_key, None)

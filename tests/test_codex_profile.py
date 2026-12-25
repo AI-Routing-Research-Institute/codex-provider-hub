@@ -103,6 +103,7 @@ class CodexProfileTests(unittest.TestCase):
             is_cc_switch_current=False,
             transport="curl_cffi",
         )
+        self.assertEqual(profile.provider_public_fields(standard_provider)["endpoint_scheme"], "https")
         self.assertIs(profile.client_selector(standard_provider), standard_client)
         self.assertIs(profile.client_selector(compatible_provider), compatible_client)
 

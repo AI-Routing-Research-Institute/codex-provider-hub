@@ -60,53 +60,95 @@ test("classic provider editor labels the model as a launch default", () => {
   assert.match(source, /model: providerEditorModel\.value\.trim\(\)/);
 });
 
-test("classic provider management keeps edit and delete in the operation menu", () => {
+function loadFunction(name, globals = {}) {
+  const start = source.indexOf("function " + name + "(");
+  assert.notEqual(start, -1, name);
+  return vm.runInNewContext("(" + source.slice(start, source.indexOf("\n}", start) + 2) + ")", globals);
+}
+
+test("classic management has direct editing and protects the current supplier from deletion", () => {
   assert.match(html, /id="provider-actions-menu"[^>]+aria-label="供应商操作"/);
-  assert.match(source, /addAction\("编辑供应商", \(\) => openProviderEditor\(provider\.provider_id\)\)/);
+  assert.match(source, /openProviderEditor\(provider\.provider_id\), "editbtn", "编辑"/);
   assert.match(source, /provider\.current \? "删除供应商（请先切换）" : "删除供应商"/);
   assert.match(source, /addAction\([\s\S]*deleteProviderEditor\(provider\),[\s\S]*provider\.current,[\s\S]*"danger"/);
-  assert.match(source, /providerEditorDelete\.hidden = true/);
+  assert.doesNotMatch(html, /id="provider-editor-delete"/);
 });
 
 test("classic API key action menu floats and disables single-key ordering actions", () => {
-  assert.match(source, /tools\.className = "provider-key-menu"/);
-  assert.match(source, /row\.append\(tools\)/);
-  assert.doesNotMatch(source, /providerEditorKeyList\.append\(tools\)/);
-  assert.match(source, /singleKey \|\| index === 0/);
-  assert.match(source, /singleKey \|\| index === providerEditorKeys\.length - 1/);
+  assert.match(html, /<\/form>\s*<div id="provider-key-menu" class="menu" role="menu"/);
+  assert.match(source, /const above = rect\.top - height/);
+  assert.match(source, /"移除这条 Key", "bin", \(\) => change\(null\), singleKey/);
+  assert.match(source, /"下移", "downmove", \(\) => change\(index \+ 1\), index === providerEditorKeys.length - 1/);
   assert.match(source, /role", "menuitem"/);
   assert.match(source, /event\.key === "ArrowDown"/);
   assert.match(source, /closeProviderKeyMenu\(true\)/);
-  assert.match(styles, /\.provider-key-menu\s*\{[^}]*position:\s*absolute/s);
-  assert.match(styles, /\.provider-key-menu\.opens-up/);
-  assert.match(styles, /\.provider-key-menu-option:disabled/);
+  assert.match(styles, /\.menu \{[^}]*position:fixed/);
 });
 
 test("classic provider editor provides masked multi key management and collapsible advanced settings", () => {
   assert.match(html, /id="provider-editor-key-manager"/);
   assert.match(html, /id="provider-editor-key-list"/);
-  assert.match(html, /id="provider-editor-new-keys"[^>]+placeholder="粘贴一条或多条 Key，每行一条"/);
-  assert.match(html, /<details class="provider-editor-advanced">/);
+  assert.match(html, /id="provider-editor-backup"/);
+  assert.match(html, /<details>\s*<summary>.*高级设置/);
   assert.match(source, /\/keys\/\$\{encodeURIComponent\(key\.id\)\}\/reveal/);
   assert.match(source, /providerEditorKeys = provider\.api_keys \|\| \[\]/);
-  assert.match(source, /providerKeyEntry\.hidden = true/);
+  assert.match(source, /input\.readOnly = !key\.draft/);
+  assert.match(source, /if \(sequence !== revealGeneration\) return/);
+  assert.match(source, /providerEditorCancel\.addEventListener\("click", \(\) => closeProviderEditor\(\)\)/);
   assert.match(source, /providerEditorInitialSnapshot = providerEditorSnapshot\(\)/);
-  assert.match(source, /有尚未保存的修改，确定放弃并关闭吗/);
-  assert.match(html, /id="provider-editor-clear-keys"/);
-  assert.match(styles, /\.provider-key-manager\s*\{/);
+  assert.match(source, /await confirmProviderChange\("放弃本次修改？"/);
+  assert.match(html, /id="provider-confirm"/);
+  assert.match(source, /清空全部 Key/);
+});
+
+test("classic draft combines retained key ids and new values in the displayed order", () => {
+  const draft = loadFunction("providerKeyDraft");
+  const original = ["a", "b", "c"];
+  const keys = [
+    {draft:true, value:"  new  "}, {id:"b", masked:"hidden"},
+    {draft:true, value:" "}, {draft:true, value:"another"}, {id:"a"},
+  ];
+  assert.deepEqual(JSON.parse(JSON.stringify(draft(original, keys))), {
+    original, keep:["b","a"], add:["new","another"], order:[2,0,3,1],
+  });
+  assert.deepEqual(Array.from(draft(original, []).order), []);
 });
 
 test("classic provider cards keep natural row height and left list scroll", () => {
-  assert.match(styles, /\.provider-workspace\s*\{[^}]*grid-template-rows:\s*minmax\(0, 1fr\)[^}]*overflow:\s*hidden/s);
-  assert.match(styles, /\.provider-cards\s*\{[^}]*flex:\s*1 1 0[^}]*grid-auto-rows:\s*max-content[^}]*overflow-x:\s*hidden[^}]*overflow-y:\s*auto/s);
-  assert.match(styles, /\.provider-workspace \.provider-list-shell\s*\{[^}]*flex:\s*1 1 0[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
-  assert.match(styles, /\.provider-workspace \.provider-card\s*\{[^}]*min-height:\s*156px/s);
-  assert.match(styles, /\.provider-card-name-line\s*\{[^}]*flex-wrap:\s*wrap/s);
-  assert.match(source, /providerMetaHeader\.textContent = managing \? "管理供应商" : "供应商列表"/);
-  assert.match(source, /if \(!manageProvidersMode\) topActions\.append\(state\)/);
-  assert.match(source, /topActions\.append\(menuButton\);\s*footer\.append\(state\)/);
-  assert.match(source, /meta\.children\.length \|\| provider\.draining_requests \|\| manageProvidersMode/);
+  assert.match(source, /providerList\.append\(providerManagementRow\(provider\)\)/);
+  assert.match(styles, /\.cards \{[^}]*grid-auto-rows:max-content/);
+  assert.match(styles, /\.cards \{[^}]*overflow:auto/);
+  assert.match(styles, /\.list \{[^}]*overflow:auto/);
   assert.doesNotMatch(html, /id="manage-hint"/);
+});
+
+test("classic empty state distinguishes filtering from an unconfigured directory", () => {
+  const message = loadFunction("providerEmptyMessage");
+  assert.equal(message("missing", "backup", true, true), "没有匹配的供应商");
+  assert.equal(message("", "backup", false, true), "暂无备用节点");
+  assert.match(message("", "all", false, true), /进入管理/);
+  assert.match(message("", "all", true, true), /新增/);
+  assert.doesNotMatch(message("", "all", true, false), /新增/);
+  assert.match(html, /id="provider-show-all"[^>]*>查看全部/);
+});
+
+test("classic backup filter, address search and filtered reorders preserve every id", () => {
+  const fixture = [
+    {provider_id:"a", name:"A", endpoint:"a.test", backup_enabled:true},
+    {provider_id:"b", name:"B", endpoint:"b.test", hidden:true, backup_enabled:true},
+    {provider_id:"c", name:"C", endpoint:"c.test"},
+    {provider_id:"d", name:"D", endpoint:"D.test", endpoint_scheme:"http", backup_enabled:true},
+  ];
+  const filter = loadFunction("filterProviders", {providerAddress:loadFunction("providerAddress")});
+  const ids = rows => rows.map(p => p.provider_id);
+  assert.deepEqual(ids(filter(fixture, false, "backup", "")), ["a", "d"]);
+  assert.deepEqual(ids(filter(fixture, true, "backup", "")), ["a", "b", "d"]);
+  assert.deepEqual(ids(filter(fixture, true, "all", "http://d")), ["d"]);
+  assert.deepEqual(ids(filter(fixture, true, "all", "none")), []);
+  const move = loadFunction("orderedProviderIds");
+  assert.deepEqual(move(ids(fixture), "d", "a", false), ["d", "a", "b", "c"]);
+  assert.deepEqual(move(ids(fixture), "a", "d", true), ["b", "c", "d", "a"]);
+  assert.deepEqual(move(ids(fixture), "missing", "a", true), ids(fixture));
 });
 
 test("classic session routing separates session and client-source routing tabs", () => {

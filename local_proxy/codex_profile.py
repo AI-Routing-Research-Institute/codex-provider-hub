@@ -420,6 +420,7 @@ def build_codex_profile(
             ),
             "credential_kind": str(getattr(provider, "credential_kind", "api_key")),
             "api_key_count": len(provider.credentials),
+            "endpoint_scheme": provider.base_url.partition(":")[0],
             "model_mapping_count": len(provider.model_mappings),
         },
         session_name_resolver=session_name_index.resolve,

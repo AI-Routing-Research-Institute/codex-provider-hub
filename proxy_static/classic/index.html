@@ -18,7 +18,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=36">
+  <link rel="stylesheet" href="./static/styles.css?v=38">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -26,6 +26,7 @@
     <section class="app-window" aria-label="本地中转控制台">
       <header class="titlebar">
         <div class="brand">
+          <svg class="studio-brand" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#abbaff"/><path d="m15 10-8 8 8 8m6-16 8 8-8 8" stroke="#172249" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/><path d="m20 11-4 14" stroke="#172249" stroke-linecap="round" stroke-width="2.2"/></svg>
           <div class="brand-mark" aria-hidden="true">CX</div>
           <div class="brand-copy">
             <h1>本地中转</h1>
@@ -68,18 +69,13 @@
         <button class="view-tab" type="button" data-view="monitor" aria-selected="false" hidden>监控管理</button>
       </nav>
 
-      <div id="providers-view" class="workspace view-panel provider-workspace">
-        <section class="provider-pane" aria-labelledby="providers-title">
-          <div class="toolbar">
-            <div class="toolbar-copy">
-              <h2 id="providers-title">供应商</h2>
-              <p id="provider-count">正在读取 CC Switch...</p>
-            </div>
-            <div class="toolbar-actions">
-              <div class="time-window-control usage-window-wrap">
-                <label class="usage-window-control">
-                  <span class="visually-hidden">Token 统计时间范围</span>
-                  <span class="usage-window-icon" aria-hidden="true">◷</span>
+      <div id="providers-view" class="view-panel provider-studio">
+        <div class="title">
+          <h1 id="providers-title">供应商</h1>
+          <div class="tools">
+            <div id="provider-period" class="flex">
+              <label class="dayselect action flex">
+                <span data-provider-icon="calendar"></span>
                   <select id="usage-window" aria-label="Token 统计时间范围">
                     <option value="today">今日</option>
                     <option value="24h">近 24 小时</option>
@@ -88,75 +84,89 @@
                     <option value="all">全部</option>
                     <option value="custom">自定义时间…</option>
                   </select>
-                </label>
-                <button class="time-range-edit" type="button" data-time-range-edit="usage" title="设置自定义 Token 时间" aria-label="设置自定义 Token 时间" aria-controls="time-range-popover">▦</button>
-              </div>
-              <label class="search">
-                <span class="visually-hidden">搜索供应商</span>
-                <span class="search-icon" aria-hidden="true">⌕</span>
-                <input id="search" type="search" placeholder="搜索名称或地址" autocomplete="off">
+                <span data-provider-icon="down"></span>
               </label>
-              <button id="provider-failover-toggle" class="provider-failover-toggle" type="button" role="switch" aria-checked="false">
-                <span class="provider-failover-copy"><strong>备用节点切换</strong><small id="provider-failover-description">正在读取设置…</small></span>
-                <span class="provider-failover-track" aria-hidden="true"><span></span></span>
-              </button>
-              <button id="manage-providers" class="secondary-button" type="button" aria-pressed="false">管理</button>
-              <button id="refresh-button" class="icon-button" type="button" title="重新读取 CC Switch" aria-label="重新读取 CC Switch">↻</button>
+              <button class="iconbtn" type="button" data-time-range-edit="usage" title="设置自定义 Token 时间" aria-label="设置自定义 Token 时间" aria-controls="time-range-popover"><span data-provider-icon="edit"></span></button>
             </div>
-            <div id="provider-catalog-actions" class="provider-management-bar" hidden>
-              <div class="provider-management-heading">
-                <strong>供应商管理</strong>
-                <span>本地目录</span>
+            <button id="provider-failover-toggle" class="toggle-label" type="button" role="switch" aria-checked="false" aria-describedby="provider-failover-description">
+              自动切换备用节点<span class="switch" aria-hidden="true"></span>
+            </button>
+            <span id="provider-failover-description" class="visually-hidden"></span>
+            <span class="rule"></span>
+            <button id="manage-providers" class="action primary" type="button" aria-pressed="false">管理</button>
+          </div>
+        </div>
+        <div id="provider-actions-menu" class="menu" role="menu" aria-label="供应商操作" hidden></div>
+        <div id="provider-board" class="dashboard">
+          <section class="left" aria-labelledby="providers-title">
+            <div class="stats panel" aria-live="polite">
+              <div><span>Token 总量</span><b id="usage-total">0</b></div>
+              <div><span>输入</span><b id="usage-input">0</b></div>
+              <div><span>输出</span><b id="usage-output">0</b></div>
+              <div><span>缓存命中</span><b id="usage-cached">0</b></div>
+              <div><span>请求次数</span><b id="usage-requests">0</b></div>
+            </div>
+            <div id="provider-bar" class="bar dailybar">
+              <div class="tabs" role="group" aria-label="筛选供应商">
+                <button class="tab active" type="button" aria-pressed="true" data-provider-filter="all">全部 <b>0</b></button>
+                <button class="tab" type="button" aria-pressed="false" data-provider-filter="backup">备用节点 <b>0</b></button>
               </div>
-              <div class="provider-catalog-controls">
-                <button id="add-provider" class="secondary-button provider-add-button" type="button"><span aria-hidden="true">＋</span>新增</button>
-                <div class="provider-import-actions">
-                  <label class="provider-import-mode"><span>导入方式</span><select id="provider-import-mode" title="CCS 导入方式" aria-label="CCS 导入方式"><option value="skip">仅新增</option><option value="overwrite">覆盖已有</option></select></label>
-                  <button id="import-providers" class="secondary-button" type="button">导入 CCS</button>
+              <div class="tools">
+                <div class="directory-search">
+                  <span data-provider-icon="search"></span>
+                  <input id="search" type="search" placeholder="搜索名称或地址" aria-label="搜索供应商" autocomplete="off">
+                  <button class="iconbtn" id="provider-reset-search" type="button" aria-label="清空搜索" hidden><span data-provider-icon="close"></span></button>
                 </div>
+                <button id="add-provider" class="action primary" type="button" hidden><span data-provider-icon="plus"></span>新增</button>
               </div>
             </div>
-          </div>
-          <div class="usage-summary" aria-live="polite">
-            <div class="usage-metric total"><span>Token 总量</span><strong id="usage-total">0</strong></div>
-            <div class="usage-metric"><span>输入</span><strong id="usage-input">0</strong></div>
-            <div class="usage-metric"><span>输出</span><strong id="usage-output">0</strong></div>
-            <div class="usage-metric"><span>缓存</span><strong id="usage-cached">0</strong></div>
-            <div class="usage-estimate-wrap"><span id="usage-range-label" class="time-range-label" hidden></span><span id="usage-estimated-note" hidden>含估算请求</span><button id="usage-share-button" class="secondary-button usage-share-button" type="button" title="生成今日 00:00 至现在的 Token 战报，不跟随当前统计范围" aria-haspopup="dialog" disabled>今日战报</button></div>
-          </div>
-          <div class="provider-list-shell">
-            <div class="provider-grid-heading"><strong id="provider-meta-header">供应商目录</strong><span id="provider-grid-hint">点击卡片或名称切换当前供应商</span></div>
-            <div id="provider-list" class="provider-list provider-cards" aria-live="polite"></div>
-            <div id="empty-state" class="empty-state" hidden>没有匹配的供应商</div>
-          </div>
-        </section>
-
-        <aside class="routing-panel" aria-labelledby="routing-title">
-          <div class="routing-heading">
-            <h2 id="routing-title">当前路由</h2>
-            <span class="live-pill"><span class="dot"></span>即时生效</span>
-          </div>
-          <div class="route-provider">
-            <span>新请求将转发到</span>
-            <strong id="current-name">正在读取</strong>
-            <code id="current-endpoint">—</code>
-          </div>
-          <div class="metric-list">
-            <div class="metric"><span>活动请求</span><strong id="active-requests">0</strong></div>
-            <div class="metric"><span>上次请求</span><strong id="last-request">尚无请求</strong></div>
-            <div class="metric"><span>认证信息</span><strong id="auth-state">—</strong></div>
-            <div class="metric"><span>请求协议</span><strong id="wire-api">—</strong></div>
-            <div class="metric"><span>自动恢复</span><strong id="retry-state">已启用</strong></div>
-          </div>
-          <div id="recovery" class="recovery" aria-live="polite">
-            <div class="recovery-heading">
-              <strong id="recovery-title">自动恢复已就绪</strong>
-              <button id="recovery-details-button" class="recovery-details-button" type="button" aria-label="查看最近 24 小时恢复记录" aria-controls="recovery-popover" aria-expanded="false" hidden>i</button>
+            <div id="provider-scroll">
+              <div class="gridline labels" hidden><span></span><span>供应商</span><span>接口地址</span><span>API Key</span><span>备用节点</span><span>操作</span></div>
+              <div id="provider-list" class="cards" aria-live="polite"></div>
+              <div id="empty-state" class="empty" hidden>
+                <span data-provider-icon="search"></span>
+                <span id="provider-empty-message" role="status"></span>
+                <button id="provider-show-all" type="button" class="link" hidden>查看全部</button>
+              </div>
             </div>
-            <span id="recovery-detail">临时故障会在输出开始前自动重试。</span>
-          </div>
-          <div id="draining" class="draining"><strong>没有旧请求正在处理</strong><span>切换不会中断已经开始的流式响应。</span></div>
-        </aside>
+            <div class="foot pair" hidden>
+              <span class="note"><span data-provider-icon="info"></span>拖动左侧手柄调整顺序，备用节点按列表顺序尝试。</span>
+              <div class="tools" id="provider-catalog-actions" hidden>
+                <select id="provider-import-mode" title="从 CCS 导入时的处理方式" aria-label="CCS 导入方式"><option value="skip">仅新增</option><option value="overwrite">覆盖已有</option></select>
+                <button id="import-providers" class="plain" type="button"><span data-provider-icon="downmove"></span>从 CCS 导入</button>
+              </div>
+            </div>
+          </section>
+          <aside class="panel route" aria-labelledby="routing-title">
+            <div class="route-header">
+              <div class="pair"><h2 id="routing-title">当前路由</h2><span class="current" id="using-provider" hidden><i class="dot"></i>使用中</span></div>
+              <div id="current-name" class="route-name ell">正在读取</div>
+              <div id="current-endpoint" class="route-url ell">—</div>
+            </div>
+            <div class="facts">
+              <div class="pair"><span>进行中请求</span><b id="active-requests">0</b></div>
+              <div class="pair"><span>上次请求</span><b id="last-request">暂无请求</b></div>
+              <div class="pair"><span>请求协议</span><b id="wire-api">—</b></div>
+              <div class="pair"><span id="auth-label">API Key</span><b id="auth-state">—</b></div>
+            </div>
+            <div class="reserve">
+              <div class="pair"><h3>可切换的备用节点</h3><span id="reserve-count"></span></div>
+              <div id="reserve-list"></div>
+              <button type="button" class="mini" id="manage-reserves">管理备用节点<span data-provider-icon="arrow"></span></button>
+            </div>
+            <div id="route-notices">
+              <div id="retry-state" hidden></div>
+              <div id="recovery" class="recovery" aria-live="polite">
+                <div class="recovery-heading">
+                  <strong id="recovery-title">自动恢复已就绪</strong>
+                  <button id="recovery-details-button" class="recovery-details-button" type="button" aria-label="查看最近 24 小时恢复记录" aria-controls="recovery-popover" aria-expanded="false" hidden>i</button>
+                </div>
+                <span id="recovery-detail">临时故障会在输出开始前自动重试。</span>
+              </div>
+              <div id="draining" class="draining"><strong>没有旧请求正在处理</strong><span>切换不会中断已经开始的流式响应。</span></div>
+            </div>
+          </aside>
+        </div>
       </div>
 
       <div id="sources-view" class="classic-feature-surface view-panel" hidden></div>
@@ -417,6 +427,15 @@
       <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
       <footer class="footer">
+        <div class="provider-studio bottom" id="provider-tools">
+          <div class="flex quiet-tools">
+            <button id="refresh-button" class="iconbtn" type="button" title="重新读取 CC Switch" aria-label="重新读取 CC Switch">↻</button>
+            <span id="provider-count" role="status">正在读取供应商…</span>
+            <span id="usage-range-label" hidden></span><span id="usage-estimated-note" hidden></span>
+            <button id="usage-share-button" class="plain" type="button" title="生成今日 00:00 至现在的 Token 战报，不跟随当前统计范围" aria-haspopup="dialog" disabled>今日战报</button>
+          </div>
+          <div class="flex"><span data-provider-icon="link"></span><span id="provider-endpoint"></span></div>
+        </div>
         <span id="footer-message">Key 不会显示，也不会写入页面或日志</span>
         <div class="footer-actions">
           <button id="copy-config" class="text-button" type="button">复制客户端配置</button>
@@ -431,7 +450,6 @@
     <ol id="recovery-error-list"></ol>
   </div>
 
-  <div id="provider-actions-menu" class="provider-actions-popover" role="menu" aria-label="供应商操作" hidden></div>
   <div id="provider-health-popover" class="provider-health-popover" role="dialog" aria-modal="false" aria-label="服务器检测详情"></div>
   <div id="active-sessions-popover" class="active-sessions-popover" role="tooltip" aria-label="当前运行的会话"></div>
   <div id="session-route-popover" class="session-route-popover" role="dialog" aria-modal="false" aria-label="设置会话路由" hidden>
@@ -471,41 +489,65 @@
   </div>
   <div id="history-detail-popover" class="history-detail-popover" role="tooltip"></div>
 
-  <dialog id="provider-editor" class="provider-editor" aria-labelledby="provider-editor-title">
-    <form id="provider-editor-form" method="dialog">
-      <div class="provider-editor-heading">
-        <div><strong id="provider-editor-title">供应商</strong><span id="provider-editor-mode">新增本地供应商</span></div>
-        <button id="provider-editor-close" class="usage-history-close" type="button" title="关闭供应商编辑" aria-label="关闭供应商编辑">×</button>
-      </div>
+  <dialog id="provider-editor" class="provider-studio" aria-labelledby="provider-editor-title">
+    <form id="provider-editor-form" novalidate>
+      <header class="dialogtop">
+        <div id="provider-mark"></div><h2 id="provider-editor-title">新增供应商</h2>
+        <button id="provider-editor-close" class="iconbtn" type="button" aria-label="关闭"><span data-provider-icon="close"></span></button>
+      </header>
       <input id="provider-editor-id" type="hidden">
-      <div class="provider-editor-content">
-        <label class="provider-editor-field"><span>名称</span><input id="provider-editor-name" type="text" maxlength="240" required autocomplete="off"></label>
-        <label class="provider-editor-field"><span>Base URL</span><input id="provider-editor-base-url" type="url" required spellcheck="false" autocomplete="off" placeholder="https://api.example.com/v1"></label>
-        <section id="provider-editor-key-manager" class="provider-key-manager">
-          <div class="provider-key-heading">
-            <strong>API Key <small id="provider-editor-key-count"></small></strong>
-            <div class="provider-key-utilities">
-              <button type="button" id="provider-editor-add-keys" class="secondary-button">＋ 添加</button>
-              <details class="provider-key-more"><summary aria-label="更多 API Key 操作" title="更多 API Key 操作">⋯</summary><button type="button" id="provider-editor-clear-keys" class="provider-key-clear">清空所有 Key</button></details>
-            </div>
+      <div class="formbody">
+        <div class="field">
+          <label for="provider-editor-name">供应商名称</label>
+          <div class="entry"><span data-provider-icon="cloud"></span><input id="provider-editor-name" type="text" placeholder="例如 星河 API" maxlength="240" required autocomplete="off"></div>
+          <div class="error" role="alert"></div>
+        </div>
+        <div class="field">
+          <label for="provider-editor-base-url">接口地址 <small>Base URL</small></label>
+          <div class="entry"><span data-provider-icon="link"></span><input id="provider-editor-base-url" type="url" required spellcheck="false" autocomplete="off" placeholder="https://api.example.com/v1"></div>
+          <div class="error" role="alert"></div>
+        </div>
+        <section id="provider-editor-key-manager" class="keybox">
+          <div class="keybar">
+            <label for="provider-key-0">API Key <span id="provider-editor-key-count"></span></label>
+            <button id="provider-editor-add-keys" type="button" class="link"><span data-provider-icon="plus"></span>添加 Key</button>
           </div>
-          <div id="provider-editor-key-list" class="provider-key-list"></div>
-          <label id="provider-key-entry" class="provider-editor-field" hidden><span>待添加的 Key</span><textarea id="provider-editor-new-keys" rows="2" spellcheck="false" autocomplete="off" placeholder="粘贴一条或多条 Key，每行一条"></textarea></label>
-          <small>保存后生效，多条 Key 按列表顺序参与重试。</small>
+          <div id="provider-editor-key-list"></div>
+          <div class="error" role="alert"></div><p class="helper" id="provider-key-help"></p>
         </section>
-        <details class="provider-editor-advanced">
-          <summary>高级设置</summary>
-          <label class="provider-editor-field"><span>Wire API</span><select id="provider-editor-wire-api"><option value="responses">responses</option></select></label>
-          <label class="provider-editor-field"><span>请求传输方式</span><select id="provider-editor-transport"><option value="httpx">标准模式（httpx）</option><option value="curl_cffi">兼容模式（curl_cffi）</option></select></label>
-          <label class="provider-editor-field"><span>启动默认模型 <small>转发时不覆盖客户端模型</small></span><input id="provider-editor-model" type="text" maxlength="240" spellcheck="false" autocomplete="off" placeholder="例如 deepseek-v4-pro"></label>
-          <label class="provider-editor-field"><span>HTTP Headers <small>JSON 对象</small></span><textarea id="provider-editor-headers" rows="3" spellcheck="false">{}</textarea></label>
-          <label class="provider-editor-field"><span>Query Params <small>JSON 对象</small></span><textarea id="provider-editor-query" rows="3" spellcheck="false">{}</textarea></label>
+        <div class="setting">
+          <div><b>作为备用节点</b><p>其他供应商请求失败时，可切换到这里。</p></div>
+          <button class="switch" id="provider-editor-backup" type="button" role="switch" aria-label="作为备用节点" aria-checked="false"></button>
+        </div>
+        <details>
+          <summary><span data-provider-icon="right"></span>高级设置</summary>
+          <div class="advanced">
+            <div class="connection-options">
+              <div class="field"><label for="provider-editor-wire-api">接口协议</label><div class="entry"><input id="provider-editor-wire-api" value="responses" readonly></div></div>
+              <div class="field"><label for="provider-editor-transport">请求传输方式</label><select id="provider-editor-transport"><option value="httpx">标准模式（httpx）</option><option value="curl_cffi">兼容模式（curl_cffi）</option></select></div>
+            </div>
+            <div class="field"><label for="provider-editor-model">启动默认模型 <small>转发时不覆盖客户端模型</small></label><div class="entry"><input id="provider-editor-model" type="text" maxlength="240" spellcheck="false" autocomplete="off" placeholder="例如 deepseek-v4-pro"></div></div>
+            <div class="field"><label for="provider-editor-headers">请求头 <small>JSON 对象</small></label><textarea id="provider-editor-headers" rows="2" spellcheck="false">{}</textarea></div>
+            <div class="field"><label for="provider-editor-query">查询参数 <small>JSON 对象</small></label><textarea id="provider-editor-query" rows="2" spellcheck="false">{}</textarea></div>
+          </div>
         </details>
-        <p id="provider-editor-error" class="provider-editor-error" role="alert" hidden></p>
+        <p id="provider-editor-error" class="error" role="alert" hidden></p>
       </div>
-      <div class="provider-editor-actions">
-        <button id="provider-editor-delete" class="danger-button" type="button" hidden>删除供应商</button>
-        <div class="provider-editor-primary-actions"><button id="provider-editor-cancel" class="secondary-button" type="button">取消</button><button id="provider-editor-save" class="primary-button" type="submit">保存</button></div>
+      <footer class="actions">
+        <span class="flex lil"><span data-provider-icon="lock"></span>保存在本地目录</span>
+        <button id="provider-editor-cancel" class="plain" type="button">取消</button>
+        <button id="provider-editor-save" class="action primary save" type="submit">保存</button>
+      </footer>
+    </form>
+    <div id="provider-key-menu" class="menu" role="menu" aria-label="API Key 操作" hidden></div>
+  </dialog>
+  <dialog id="provider-confirm" class="provider-studio" aria-labelledby="provider-confirm-title" aria-describedby="provider-confirm-note">
+    <form method="dialog">
+      <h2 id="provider-confirm-title"></h2>
+      <p id="provider-confirm-note"></p>
+      <div class="actions">
+        <button type="submit" class="action" value="cancel" autofocus>取消</button>
+        <button type="submit" class="action danger" value="confirm"></button>
       </div>
     </form>
   </dialog>
@@ -545,7 +587,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=42" defer></script>
+  <script src="./static/app.js?v=44" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

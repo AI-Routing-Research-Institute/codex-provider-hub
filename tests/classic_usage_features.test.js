@@ -137,12 +137,14 @@ test("masking mounts only in its peer menu and unmounts on exit", () => {
 });
 
 test("request count follows the selected usage range without changing active request actions", () => {
-  const start = source.indexOf('const requestCell = document.createElement("span");');
-  const end = source.indexOf("const tokenCell =", start);
+  const start = source.indexOf("const last = usage.last_request_at");
+  const end = source.indexOf("const tokenNotes =", start);
   const block = source.slice(start, end);
   function renderCell(count, active, enabled = true) {
     const context = vm.createContext({
-      document: { createElement() { return { children: [], append(child) { this.children.push(child); }, setAttribute() {}, addEventListener() {} }; } },
+      document: { createElement() { return { children: [], append(...nodes) { this.children.push(...nodes); } }; } },
+      tokenCell: { append() {} }, stats: { children: [], append(child) { this.children.push(child); } },
+      formatTokenCount: () => "0", relativeProviderTime: () => "—",
       uiConfig: { features: { usage_history: enabled } },
       usage: { request_count: count },
       provider: { provider_id: "a", name: "A", active_requests: active },
@@ -150,14 +152,14 @@ test("request count follows the selected usage range without changing active req
       scheduleActiveSessionsPopoverClose() {},
       appliedTimeWindows: { usage: "7d" }, usageWindowLabel: value => value,
     });
-    vm.runInContext(`${block}\nthis.cell = requestCell;`, context);
+    vm.runInContext(`${block}\nthis.cell = stats.children[1];`, context);
     return context.cell.children;
   }
   const active = renderCell(1234, 2);
   assert.equal(active.length, 2);
   assert.equal(active[0].textContent, "请求次数");
   assert.equal(active[1].textContent, "1,234");
-  assert.equal(active[1].children[0].textContent, " 次");
+  assert.equal(active[1].children.length, 0);
   assert.match(active[1].title, /7d/);
   assert.equal(renderCell(0, 0)[1].textContent, "0");
   assert.equal(renderCell(12, 0, false)[1].textContent, "—");
