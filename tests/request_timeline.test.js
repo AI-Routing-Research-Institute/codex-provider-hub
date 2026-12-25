@@ -6,6 +6,39 @@ const path = require("node:path");
 const test = require("node:test");
 const helpers = import("../proxy_static/src/request-timing.js");
 
+test("Codex cache rates use actual input, distinguish explicit zero and reject invalid data", async () => {
+  const { upstreamCache } = await helpers;
+  const row = { usage_source: "upstream", input_tokens: 4000, cached_tokens: 3072 };
+  assert.deepEqual(upstreamCache(row), { rate: "76.8%", read: "3,072", total: "4,000", uncached: "928" });
+  const detailed = (read_tokens, input_tokens = 4000) => ({
+    ...row, request_parts: { prompt_cache: { read_tokens, input_tokens } },
+  });
+  assert.equal(upstreamCache(detailed(0)).rate, "0%");
+  assert.equal(upstreamCache(detailed(4000)).rate, "100%");
+  assert.equal(upstreamCache(detailed(1, 100000)).rate, "<0.01%");
+  assert.equal(upstreamCache(detailed(99999, 100000)).rate, ">99.99%");
+  assert.equal(upstreamCache({ ...row, cached_tokens: 0 }), null);
+  assert.equal(upstreamCache({ ...row, usage_source: "estimated" }), null);
+  assert.equal(upstreamCache({ state: "running" }), null);
+  for (const invalid of [detailed(4001), detailed(-1), detailed(0, 0), detailed("20"), detailed(null)]) {
+    assert.equal(upstreamCache(invalid), null);
+  }
+});
+
+test("masking reports local prefix reuse separately from upstream tokens", async () => {
+  const { maskingSummary, upstreamCache } = await helpers;
+  const info = { stable: true, state: "masked", hits: 3, delta_bytes: -124, texts: 73, leading: 71 };
+  assert.equal(maskingSummary(info), "替换 3 处 · 正文 −124 B · 前缀复用 71/73 段");
+  assert.equal(upstreamCache({ request_parts: { masking: info } }), null);
+  assert.equal(maskingSummary(null), "");
+  assert.equal(maskingSummary({ state: "failed" }), "脱敏异常，已发送原文");
+  assert.equal(maskingSummary({ state: "warning" }), "未执行脱敏，已发送原文");
+  assert.equal(maskingSummary({ stable: false, hits: 0 }), "未命中敏感内容 · 单次请求隔离");
+  assert.match(maskingSummary({ ...info, delta_bytes: 12, memory_warning: true }), /正文 \+12 B.*本地记忆受限/);
+  const file = path.join(__dirname, "..", "proxy_static", "src", "components", "RequestTimeline.vue");
+  assert.equal(fs.readFileSync(file, "utf8").match(/<RequestCache :current="current"/g).length, 2);
+});
+
 test("a long-running attempt keeps ticking independently of total duration", async () => {
   const { timing } = await helpers;
   const item = { state: "running", phase: "receiving", started_at: 0, retry_count: 3, attempt_started_at: 100000 };

@@ -25,6 +25,35 @@ export function shareWidth(value, total) {
   return `${Math.min(100, part / whole * 100)}%`
 }
 
+// Local masking reuse measures text segments. Only the upstream can report
+// a token hit. Earlier Codex records did not distinguish missing from zero.
+export function upstreamCache(current) {
+  if (current?.usage_source !== 'upstream') return null
+  const cache = current.request_parts?.prompt_cache
+  const read = cache ? cache.read_tokens : (current.cached_tokens > 0 ? current.cached_tokens : null)
+  const total = cache ? cache.input_tokens : current.input_tokens
+  if (!Number.isSafeInteger(read) || !Number.isSafeInteger(total) || read < 0 || total <= 0 || read > total) return null
+  const percent = read / total * 100
+  return {
+    rate: percent > 0 && percent < 0.01 ? '<0.01%' : percent > 99.99 && read < total ? '>99.99%' : Number(percent.toFixed(2)) + '%',
+    read: read.toLocaleString('zh-CN'),
+    total: total.toLocaleString('zh-CN'),
+    uncached: (total - read).toLocaleString('zh-CN'),
+  }
+}
+
+export function maskingSummary(info) {
+  if (!info) return ''
+  if (info.state === 'failed') return '脱敏异常，已发送原文'
+  if (info.state === 'warning') return '未执行脱敏，已发送原文'
+  const parts = [info.hits ? '替换 ' + info.hits + ' 处' : '未命中敏感内容']
+  if (info.delta_bytes) parts.push('正文 ' + (info.delta_bytes > 0 ? '+' : '−') + formatBytes(Math.abs(info.delta_bytes)))
+  if (info.stable && info.texts) parts.push('前缀复用 ' + info.leading + '/' + info.texts + ' 段')
+  else if (!info.stable) parts.push('单次请求隔离')
+  if (info.memory_warning) parts.push('本地记忆受限')
+  return parts.join(' · ')
+}
+
 export function shareLabel(value, total) {
   const part = Number(value)
   const whole = Number(total)

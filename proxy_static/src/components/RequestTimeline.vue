@@ -66,6 +66,7 @@
             <div><small>累计发送</small><b>{{ byteLabel(data.traffic?.attempt_send_bytes) }}</b></div>
             <div><small>累计接收</small><b>{{ byteLabel(data.traffic?.response_read_bytes) }}</b></div>
           </div>
+          <RequestCache :current="current" />
           <template v-if="partsTotal">
             <div class="segments" role="img" :aria-label="breakdownLabel">
               <i v-for="part in coloredParts" :key="part.key" :style="{width:partWidth(part.value), background:part.color}" :title="part.label + ' · ' + partShare(part.value)"></i>
@@ -124,6 +125,7 @@
             <div><span>累计尝试请求体</span><strong>{{ byteLabel(data.traffic?.attempt_send_bytes) }}</strong></div>
             <div><span>上游响应已读取</span><strong>{{ byteLabel(data.traffic?.response_read_bytes) }}</strong></div>
           </div>
+          <RequestCache :current="current" />
           <div v-if="current.request_parts?.parsed" class="rt-traffic-breakdown">
             <div class="rt-traffic-caption">
               <b>正文构成</b>
@@ -205,6 +207,7 @@ import { controlFetch } from '../api.js'
 import { isStopping, stopRequest } from '../request-stop.js'
 import { clock, elapsed, errorName, formatBytes, groupEvents, shareLabel, shareWidth, timing } from '../request-timing.js'
 import StudioIcon from './StudioIcon.vue'
+import RequestCache from './RequestCache.vue'
 const props = defineProps({ item: { type: Object, required: true }, classic: Boolean })
 const emit = defineEmits(['close', 'stopped'])
 const stopError = ref('')

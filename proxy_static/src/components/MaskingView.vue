@@ -101,6 +101,7 @@
             <small>{{ recordTime(selected.at) }}　{{ selected.provider || '—' }}　{{ selected.duration_ms ?? '—' }} ms</small>
           </div>
           <div v-if="selected.warning" class="tip warn"><StudioIcon name="alert" /><span>{{ selected.warning }}</span></div>
+          <div v-if="selected.memory_warning" class="tip warn"><StudioIcon name="alert" /><span>本地记忆读写受限，脱敏照常执行。重启后可能需要重新识别。</span></div>
           <template v-if="displayHits">
             <div class="block-title">本地识别内容<span>共 {{ number(displayHits) }} 处</span></div>
             <OriginalPreview v-for="group in previewGroups" :key="selected.id + group.token" :record="selected" :group="group" classic />
@@ -188,6 +189,7 @@
           <div v-if="selected" :key="selected.id" class="mp-detail-body mr-detail-content">
             <div class="mr-detail-meta"><span>客户端 <strong>{{ selected.client }}</strong></span><span>供应商 <strong>{{ selected.provider }}</strong></span><span>处理 <strong>{{ selected.duration_ms ?? '—' }} ms</strong></span></div>
             <p v-if="selected.state === 'clean'">本次检查未命中，按原文发送。</p>
+            <p v-if="selected.memory_warning" class="mp-notice warning">本地记忆读写受限，脱敏照常执行。重启后可能需要重新识别。</p>
             <div v-if="selected.state === 'warning' || selected.state === 'failed'" class="mp-detail-warning" :class="selected.state" role="status">
               <strong>{{ selected.state === 'failed' ? '检查未完成' : selected.warning?.startsWith('回复') ? '回复还原提醒' : '已跳过检查' }}</strong>
               <span>{{ selected.warning }}</span>
