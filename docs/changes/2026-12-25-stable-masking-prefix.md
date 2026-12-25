@@ -55,7 +55,8 @@ status = "verified"
 - 首轮本机离线回放使用只读历史样本和隔离的临时目录。94 份请求的映射均可还原，91 对只追加历史的请求中，旧版前缀一致 0 对，初版修复后 91 对。未重新发送给实际供应商。后续以自动化用例验证，界面和实际上游缓存率由用户重启后确认。
 - `python -c "from scripts.team_policy import run_full_verification; run_full_verification()"` 通过。依赖安装、Vite 生产构建、14 项 JS 语法检查、Python 全套用例和 28 个 JS 测试文件完成，既有失败和新增失败均为 0。npm 安装报告 5 项已有依赖风险，未变更依赖版本。
 - `git diff --check` 与变更说明状态校验通过。按用户要求未启动实机页面或重启正在使用的中转。
+- 交付时执行 `python scripts/team_policy.py verify-ruleset --repo AI-Routing-Research-Institute/codex-provider-hub` 和 `python scripts/team_policy.py validate-pr --base origin/main --head HEAD`，均通过。提交 `a065470` 的 pre-push 全量验证通过，既有失败和新增失败均为 0。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/127
