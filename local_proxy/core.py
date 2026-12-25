@@ -664,6 +664,9 @@ class TokenUsage:
     reasoning_tokens: int = 0
     source: str = "upstream"
     estimate_method: str | None = None
+    # Preserve explicit cache reads, including zero, separately from the
+    # aggregate counters that default to zero even when usage is missing.
+    prompt_cache: tuple[int, int] | None = field(default=None, compare=False)
 
 
 def _ensure_recovery_schema(connection: sqlite3.Connection) -> None:
@@ -1310,6 +1313,10 @@ class UsageStore:
             _sanitize_retry_summary(error_summary) if error_summary else None
         )
         token_usage = usage or TokenUsage(0, 0, 0, source="none")
+        if token_usage.source == "upstream" and token_usage.prompt_cache is not None:
+            read, total = token_usage.prompt_cache
+            if 0 <= read <= total and total > 0:
+                request_parts = dict(request_parts or {}, prompt_cache={"read_tokens": read, "input_tokens": total})
         values = (
             request_id,
             attempt_started_at,
@@ -1757,7 +1764,7 @@ class UsageStore:
                 row = db.execute(
                     "SELECT started_at, finished_at, provider_id, origin_request_id, attempt_started_at, "
                     "status_code, succeeded, outcome, duration_ms, retry_count, error_kind, error_summary, "
-                    "request_body_bytes, request_parts_json, attempt_request_bytes, "
+                    "input_tokens, cached_tokens, usage_source, request_body_bytes, request_parts_json, attempt_request_bytes, "
                     "attempt_response_bytes, attempt_response_complete "
                     f"FROM request_history WHERE {where} AND finished_at>=?", (*values, cutoff)
                 ).fetchone()
@@ -3153,20 +3160,24 @@ def _usage_from_payload(root: dict[str, Any]) -> TokenUsage | None:
         )
         if not known:
             continue
-        input_tokens = _token_int(node.get("input_tokens", node.get("prompt_tokens", 0)))
+        raw_input = node.get("input_tokens", node.get("prompt_tokens"))
+        input_tokens = _token_int(raw_input)
         output_tokens = _token_int(node.get("output_tokens", node.get("completion_tokens", 0)))
         total_tokens = _token_int(node.get("total_tokens", input_tokens + output_tokens))
         input_details = node.get("input_tokens_details", node.get("prompt_tokens_details", {}))
         output_details = node.get("output_tokens_details", node.get("completion_tokens_details", {}))
-        cached_tokens = _token_int(input_details.get("cached_tokens", 0)) if isinstance(input_details, dict) else 0
+        reported = input_details.get("cached_tokens") if isinstance(input_details, dict) else None
         reasoning_tokens = _token_int(output_details.get("reasoning_tokens", 0)) if isinstance(output_details, dict) else 0
         return TokenUsage(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens or input_tokens + output_tokens,
-            cached_tokens=cached_tokens,
+            cached_tokens=_token_int(reported),
             reasoning_tokens=reasoning_tokens,
             source="upstream",
+            prompt_cache=((reported, input_tokens)
+                          if type(reported) is int and type(raw_input) is int and 0 <= reported <= input_tokens
+                          else None),
         )
     return None
 
@@ -3333,6 +3344,7 @@ class RouteSnapshot:
     failover_enabled: bool = False
     credential_index: int = 0
     cooldown_wait_seconds: float = 0.0
+    masking_route: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -4037,6 +4049,9 @@ class ProviderRouter:
                 failover_enabled=failover_enabled,
                 credential_index=credential_index,
                 cooldown_wait_seconds=cooldown_wait,
+                # Keep the configured primary in the scope even if a cooling
+                # credential made this request start on another pool member.
+                masking_route=tuple(sorted({selected_provider.provider_id, *failover_provider_ids})),
             )
             if lifecycle is not None:
                 lifecycle.snapshot = snapshot
@@ -6843,21 +6858,9 @@ async def _forward_request_with_lease(
         trimmed = await asyncio.to_thread(limit_conversation_history, request_body, request.headers)
         if trimmed is not None:
             upstream_request_body = trimmed
-    if masking_service is not None and masking_service.enabled and request.method == "POST":
-        try:
-            upstream_request_body, request.state.masking_context = await asyncio.to_thread(
-                masking_service.prepare, upstream_request_body, session_name=report_session_name,
-                path=upstream_path, service=masking_service_id,
-                request_id=snapshot.request_id,
-                client=context.get("source_name") or context.get("name") or request.headers.get("originator") or "未识别客户端",
-                provider=provider.name,
-            )
-        except Exception:
-            with suppress(Exception):
-                request.state.masking_context = await asyncio.to_thread(
-                    masking_service.failure, service=masking_service_id, session_name=report_session_name,
-                    request_id=snapshot.request_id, provider=provider.name,
-                )
+    mask_request = masking_service is not None and masking_service.enabled and request.method == "POST"
+    before_masking = upstream_request_body
+    prepared_route = None
     reroute_before_attempt = True
     attempts_on_provider = 0
     recorded_model = model
@@ -6936,6 +6939,37 @@ async def _forward_request_with_lease(
             for key, value in provider.default_query.items()
             if key not in existing_keys
         )
+        # Retries in the configured pool share the same bytes, even on a
+        # different credential. A manual switch outside the pool is a new
+        # destination and must start from the original body.
+        route = (snapshot.masking_route if provider.provider_id in snapshot.masking_route
+                 else (provider.provider_id,))
+        if mask_request and route != prepared_route:
+            prior = getattr(request.state, "masking_context", None)
+            prepared_route = route
+            upstream_request_body = before_masking
+            request.state.masking_context = None
+            try:
+                upstream_request_body, request.state.masking_context = await asyncio.to_thread(
+                    masking_service.prepare, before_masking, session_name=report_session_name,
+                    path=upstream_path, service=masking_service_id, request_id=snapshot.request_id,
+                    client=context.get("source_name") or context.get("name") or request.headers.get("originator") or "未识别客户端",
+                    provider=provider.name, route=route, source_id=context.get("source_id"),
+                    thread_id=(thread_id or request.headers.get("thread-id") or request.headers.get("thread_id")
+                               or request.headers.get("session-id") or request.headers.get("session_id")),
+                    previous=prior,
+                )
+            except Exception:
+                with suppress(Exception):
+                    request.state.masking_context = await asyncio.to_thread(
+                        masking_service.failure, service=masking_service_id, session_name=report_session_name,
+                        request_id=snapshot.request_id, provider=provider.name,
+                    )
+            masked = request.state.masking_context
+            if masked is not None:
+                request_parts["masking"] = masked.metrics()
+            else:
+                request_parts.pop("masking", None)
         request_body_for_attempt = upstream_request_body
         attempt_model = model
         mapping_applied = False
@@ -7022,6 +7056,7 @@ async def _forward_request_with_lease(
         await _update_inflight_request_async(
             usage_store,
             snapshot.request_id,
+            request_parts_json=_safe_json_mapping(lifecycle.request_parts),
             attempt_request_bytes=lifecycle.attempt_request_bytes,
         )
         if lifecycle.request_debug is not None:
