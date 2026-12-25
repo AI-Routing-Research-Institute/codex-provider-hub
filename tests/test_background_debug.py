@@ -79,6 +79,22 @@ class BackgroundDebugTests(unittest.TestCase):
                 self.assertGreater(db.execute("SELECT count(*) FROM debug_body_chunks").fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM debug_body_chunks WHERE typeof(data)!='blob'").fetchone()[0], 0)
 
+    def test_request_body_and_failure_metadata_are_flushed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self.make_store(Path(tmp))
+            s = session(store)
+            s.body(b'{"partial":"request"}')
+            s.update(body_capture_state="partial")
+            s.update(exception_type="TypeError", exception_message="safe diagnostic")
+            s.finish(finished_at=102, state="failed", outcome="failed")
+            store.drain()
+
+            detail = store.get(s.key)
+            self.assertEqual(detail["body_capture_state"], "partial")
+            self.assertEqual(detail["exception_type"], "TypeError")
+            self.assertEqual(detail["exception_message"], "safe diagnostic")
+            self.assertEqual(detail["request_body"]["text"], '{"partial":"request"}')
+
     def test_byte_limits_and_retention_cleanup_including_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = self.make_store(Path(tmp), max_body_bytes=1024, retention=2)

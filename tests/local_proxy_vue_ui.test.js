@@ -663,8 +663,8 @@ test("modern toasts open at the top center without moving classic toasts", () =>
   assert.match(classicSource, /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "svg"\)/);
   assert.match(classicSource, /tone === "error" \? "M12 7v6m0 4h\.01" : "m6\.5 12\.5 3\.5 3\.5 7\.5-8"/);
   assert.doesNotMatch(classicSource, /icon\.textContent = tone === "error"/);
-  assert.match(classicHtml, /styles\.css\?v=36/);
-  assert.match(classicHtml, /app\.js\?v=42/);
+  assert.match(classicHtml, /styles\.css\?v=39/);
+  assert.match(classicHtml, /app\.js\?v=45/);
   assert.doesNotMatch(classicStyles, /\.toast-region\s*\{[^}]*top:/s);
 });
 
@@ -740,7 +740,8 @@ test("provider key editor keeps entry actions in one row", () => {
   assert.match(providers, /class="provider-key-actions"/);
   assert.match(providers, /class="provider-key-entry"/);
   assert.match(providers, /class="provider-editor-check provider-clear-key"/);
-  assert.match(classicHtml, /id="provider-key-entry"[^>]+hidden/);
+  assert.match(classicHtml, /id="provider-editor-key-list"/);
+  assert.match(classic, /row\.append\(input, actions\)/);
   assert.match(classic, /actions\.className = "provider-key-actions"/);
   assert.match(styles, /\.provider-key-entry \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto/);
 });

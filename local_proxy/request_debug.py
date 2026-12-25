@@ -163,7 +163,10 @@ class RequestDebugStore:
                     error_summary TEXT,
                     request_headers_json TEXT NOT NULL,
                     request_body BLOB,
-                    request_body_truncated INTEGER NOT NULL DEFAULT 0
+                    request_body_truncated INTEGER NOT NULL DEFAULT 0,
+                    body_capture_state TEXT NOT NULL DEFAULT 'pending',
+                    exception_type TEXT,
+                    exception_message TEXT
                 );
                 CREATE INDEX IF NOT EXISTS debug_requests_started_at
                     ON debug_requests(started_at DESC);
@@ -222,6 +225,13 @@ class RequestDebugStore:
                 connection.execute("UPDATE debug_requests SET body_bytes=COALESCE(length(CAST(request_body AS BLOB)),0)")
             if "capture_error" not in request_columns:
                 connection.execute("ALTER TABLE debug_requests ADD COLUMN capture_error TEXT")
+            for field, declaration in (
+                ("body_capture_state", "TEXT NOT NULL DEFAULT 'unknown'"),
+                ("exception_type", "TEXT"),
+                ("exception_message", "TEXT"),
+            ):
+                if field not in request_columns:
+                    connection.execute(f"ALTER TABLE debug_requests ADD COLUMN {field} {declaration}")
             for field in ("body_bytes", "response_bytes", "forwarded_bytes"):
                 if field not in attempt_columns:
                     connection.execute(f"ALTER TABLE debug_attempts ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
@@ -298,8 +308,8 @@ class RequestDebugStore:
                 INSERT INTO debug_requests (
                     request_key, run_id, request_id, service_id, started_at, updated_at,
                     method, path, query, thread_id, session_name, phase, state,
-                    request_headers_json, request_body
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', 'running', ?, ?)
+                    request_headers_json, request_body, body_capture_state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', 'running', ?, ?, 'pending')
                 ON CONFLICT(request_key) DO UPDATE SET updated_at = excluded.updated_at
                 """,
                 (
@@ -328,6 +338,7 @@ class RequestDebugStore:
             "error_summary", "provider_id", "model", "upstream_model", "reasoning_effort",
             "thread_id", "session_name",
             "capture_error",
+            "body_capture_state", "exception_type", "exception_message",
         }
         assignments: list[str] = ["updated_at = ?"]
         values: list[Any] = [time.time()]
@@ -350,12 +361,28 @@ class RequestDebugStore:
                 values,
             )
 
-    def update_request_body(self, key: str, body: bytes) -> None:
-        bounded, truncated = _bounded_body(body, self.max_body_bytes)
+    def update_request_body(
+        self,
+        key: str,
+        body: bytes,
+        *,
+        truncated: bool = False,
+    ) -> None:
+        bounded, body_truncated = _bounded_body(body, self.max_body_bytes)
+        body_truncated = body_truncated or bool(truncated)
         with self._lock, closing(self._connect()) as connection, connection:
             connection.execute(
-                "UPDATE debug_requests SET updated_at = ?, request_body = ?, request_body_truncated = ?, body_bytes=? WHERE request_key = ?",
-                (time.time(), sqlite3.Binary(bounded), int(truncated), len(bounded), key),
+                "UPDATE debug_requests SET updated_at = ?, request_body = ?, request_body_truncated = ?, body_bytes=?, body_capture_state='complete' WHERE request_key = ?",
+                (time.time(), sqlite3.Binary(bounded), int(body_truncated), len(bounded), key),
+            )
+
+    def set_request_body_capture_state(self, key: str, state: str) -> None:
+        if state not in {"complete", "partial", "failed", "too_large"}:
+            raise ValueError("invalid request body capture state")
+        with self._lock, closing(self._connect()) as connection, connection:
+            connection.execute(
+                "UPDATE debug_requests SET updated_at = ?, body_capture_state = ? WHERE request_key = ?",
+                (time.time(), state, key),
             )
 
     def start_attempt(
@@ -479,7 +506,8 @@ class RequestDebugStore:
                        finished_at, thread_id, session_name, model, upstream_model,
                        reasoning_effort, provider_id, phase, state, status_code, outcome,
                        error_kind, error_summary, body_bytes AS request_body_bytes,
-                       request_body_truncated, capture_error
+                       request_body_truncated, capture_error, body_capture_state,
+                       exception_type, exception_message
                 FROM debug_requests ORDER BY started_at DESC, request_key DESC LIMIT ?
                 """,
                 (bounded,),
@@ -516,6 +544,9 @@ class RequestDebugStore:
             "request_body_bytes": int(body_bytes or 0),
             "request_body_truncated": bool(row["request_body_truncated"]),
             "capture_error": row["capture_error"],
+            "body_capture_state": row["body_capture_state"] if "body_capture_state" in row.keys() else "unknown",
+            "exception_type": row["exception_type"] if "exception_type" in row.keys() else None,
+            "exception_message": row["exception_message"] if "exception_message" in row.keys() else None,
         }
 
     def get(self, debug_id: str) -> dict[str, Any] | None:
@@ -602,8 +633,11 @@ class RequestDebugSession:
     def update(self, **fields: Any) -> None:
         self.store.update_request(self.key, **fields)
 
-    def body(self, value: bytes) -> None:
-        self.store.update_request_body(self.key, value)
+    def body(self, value: bytes, *, truncated: bool = False) -> None:
+        self.store.update_request_body(self.key, value, truncated=truncated)
+
+    def body_capture_state(self, state: str) -> None:
+        self.store.set_request_body_capture_state(self.key, state)
 
     def attempt(self, **kwargs: Any) -> "RequestDebugAttempt":
         return self.store.start_attempt(self.key, **kwargs)

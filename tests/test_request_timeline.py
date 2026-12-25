@@ -94,6 +94,28 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(parts["components"]["conversation"], len(body) - image_node_bytes)
         self.assertEqual(sum(parts["components"].values()), len(body))
 
+    def test_non_string_type_fields_do_not_break_image_size_estimation(self):
+        root = {
+            "model": "test",
+            "input": [{
+                "role": "user",
+                "content": [
+                    {"type": ["extension", "array"], "text": "kept as normal content"},
+                    {"type": {"extension": "object"}, "text": "also normal content"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+                ],
+            }],
+        }
+        body = json.dumps(root, separators=(",", ":")).encode()
+
+        parts = _request_traffic_parts(body, root)
+
+        self.assertTrue(parts["parsed"])
+        self.assertEqual(parts["image_count"], 1)
+        self.assertGreater(parts["components"]["conversation"], 0)
+        self.assertGreater(parts["components"]["images"], 0)
+        self.assertEqual(sum(parts["components"].values()), len(body))
+
     async def test_detail_sums_attempt_traffic_and_exposes_retry_sizes(self):
         body = (
             b'{"model":"test","instructions":"system text",'
@@ -250,6 +272,15 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
             provider_id="a", attempt=attempt, max_attempts=-1, delay_seconds=0.1,
             kind="http_503", summary="busy", stage="before_output", outcome="retrying",
         )
+
+    def test_history_id_search_accepts_visible_number_and_avoids_partial_ids(self):
+        self.history(time.time() - 100, request_id=7937)
+        self.history(time.time() - 90, request_id=79375)
+        for term in ("7937", "#7937"):
+            result = self.store.request_history(query=term)
+            self.assertEqual(len(result["items"]), 1)
+            self.assertTrue(result["items"][0]["timeline_key"].endswith("@7937"))
+        self.assertFalse(self.store.request_history(query="#793")["items"])
 
     def test_legacy_pagination_retention_and_ambiguous_start(self):
         started = time.time() - 2 * 86400

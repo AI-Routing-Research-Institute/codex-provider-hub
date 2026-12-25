@@ -61,7 +61,9 @@ test("classic monitor menu restores saved views safely and exposes the runtime t
     assert.equal(context.normalizeViewName("monitor"), expected);
   }
   assert.match(classicHtml, /data-view="monitor"[^>]*hidden/);
-  assert.match(classicHtml, /id="runtime-show-monitor-management" type="checkbox" checked/);
+  const toggle = classicHtml.match(/<input\b[^>]*\bid="runtime-show-monitor-management"[^>]*>/)?.[0] || "";
+  assert.match(toggle, /type="checkbox"/);
+  assert.match(toggle, /\schecked\b/);
   assert.match(classicApp, /show_monitor_management: runtimeShowMonitorManagementInput\.checked/);
   assert.match(classicApp, /settings\.show_monitor_management === false/);
   assert.match(classicApp, /await readRuntimeSettings\(\{ quiet: true \}\);\s*restoreView\(\)/);

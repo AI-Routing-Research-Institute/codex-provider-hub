@@ -56,6 +56,24 @@ class ProviderKeyCatalogTests(unittest.TestCase):
             self.assertEqual(catalog.list_api_keys(record.provider_id), [])
 
 
+    def test_editor_interleaves_keys_and_validates_complete_order_before_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            catalog = ProviderCatalog(Path(directory) / "providers.sqlite3")
+            catalog.initialize()
+            fields = {"name": "Example", "base_url": "https://example.test/v1"}
+            record = catalog.create_from_payload(dict(fields, api_key="first"))
+            ids = [item["id"] for item in catalog.list_api_keys(record.provider_id)]
+            draft = {"original": ids, "keep": ids, "add": ["second", "third"]}
+            for order in ([0, 1], [1, 1, 0], [0, 1, 3], [-1, 1, 2], [False, 1, 2], None, "012"):
+                with self.subTest(order=order), self.assertRaisesRegex(ValueError, "顺序"):
+                    catalog.update_from_payload(record.provider_id, dict(fields, key_draft=dict(draft, order=order)))
+            self.assertEqual(load_local_proxy_providers(catalog)[0].credentials, ("first",))
+            draft["order"] = [2, 0, 1]
+            catalog.update_from_payload(record.provider_id, dict(fields, key_draft=draft))
+            self.assertEqual(load_local_proxy_providers(catalog)[0].credentials, ("third", "first", "second"))
+            self.assertEqual(catalog.list_api_keys(record.provider_id)[1]["id"], ids[0])
+
+
 class ProviderKeyRouterTests(unittest.TestCase):
     def test_retry_advances_keys_before_backup_provider(self) -> None:
         selected = ProxyProvider(

@@ -19,7 +19,9 @@ test("classic full logging loads and saves both values and hides unsupported set
       if (!nodes.has(selector)) nodes.set(selector, { classList: { toggle() {} }, lastChild: {}, toggleAttribute() {}, dataset: {} });
       return nodes.get(selector);
     } },
-    latestStatus: null,
+    latestStatus: null, latestRuntimeSettings: null, savedRuntime: null,
+    runtimeForm: { querySelectorAll: () => [] }, runtimeSnapshot: () => "[]", setFormStatus() {},
+    window: { location: { origin: "http://localhost" } }, text() {},
     runtimeHealthUrlInput: { value: "" }, runtimePortInput: { value: "17890" },
     runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},

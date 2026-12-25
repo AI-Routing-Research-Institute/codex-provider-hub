@@ -1,14 +1,22 @@
 import { createApp, h, onBeforeUnmount, onMounted, ref, Teleport } from 'vue'
 import SourcesView from './components/SourcesView.vue'
 import MaskingView from './components/MaskingView.vue'
-import UsageTrendView from './components/UsageTrendView.vue'
+import StudioUsage from './components/StudioUsage.vue'
 import ShareCardDialog from './components/ShareCardDialog.vue'
 import './classic-features.css'
+import './classic-studio.css'
+import { initClassicPickers } from './classic-picker.js'
 import RequestTimeline from './components/RequestTimeline.vue'
 import { clock, timing, errorName, modelRoute } from './request-timing.js'
 import { isStopping, stopRequest } from './request-stop.js'
 
 window.requestTiming = { clock, timing, errorName, modelRoute, isStopping, stopRequest }
+
+if (document.readyState === 'loading' || !window.providerIcon) {
+  document.addEventListener('DOMContentLoaded', initClassicPickers, { once: true })
+} else {
+  initClassicPickers()
+}
 
 export function classicUsageState(root = document) {
   const tab = root.querySelector('[data-view="usage"]')
@@ -63,12 +71,12 @@ export function mountClassicFeatures(root = document, events = window) {
         shareButton.disabled = true
       })
       return () => [
-        active.value ? h(Teleport, { to: '#classic-usage-view' }, [h(UsageTrendView)]) : null,
+        active.value ? h(Teleport, { to: '#classic-usage-view' }, [h(StudioUsage)]) : null,
         shareOpen.value ? h(ShareCardDialog, { onClose: closeShare }) : null,
-        sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView)]) : null,
-        maskingActive.value ? h(Teleport, { to: '#classic-masking-view' }, [h(MaskingView)]) : null,
+        sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView, { classic: true })]) : null,
+        maskingActive.value ? h(Teleport, { to: '#classic-masking-view' }, [h(MaskingView, { classic: true })]) : null,
         selectedRequest.value ? h(RequestTimeline, {
-          item: selectedRequest.value,
+          item: selectedRequest.value, classic: true,
           onStopped: () => events.dispatchEvent(new CustomEvent('local-proxy:request-stopped')),
           onClose: () => { selectedRequest.value = null }
         }) : null

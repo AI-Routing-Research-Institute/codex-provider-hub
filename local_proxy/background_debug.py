@@ -186,9 +186,12 @@ class BackgroundDebugSession:
     def update(self, **fields):
         self._enqueue(lambda: self._target.update(**fields))
 
-    def body(self, data):
+    def body(self, data, *, truncated=False):
         data = bytes(data[:self.store.max_body_bytes + 1])
-        self._enqueue(lambda: self._target.body(data), len(data))
+        self._enqueue(lambda: self._target.body(data, truncated=truncated), len(data))
+
+    def body_capture_state(self, state):
+        self._enqueue(lambda: self._target.body_capture_state(state))
 
     def attempt(self, **kwargs):
         attempt = BackgroundDebugAttempt(self)

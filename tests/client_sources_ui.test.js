@@ -9,7 +9,7 @@ const root = path.join(__dirname, "..", "proxy_static");
 const vue = fs.readFileSync(path.join(root, "src/components/SourcesView.vue"), "utf8");
 const tokenFormatter = fs.readFileSync(path.join(root, "src/token-format.js"), "utf8").replace(/^export /gm, "");
 
-function fixture() {
+function fixture(classic = false) {
   const sent = [];
   const clipboard = [];
   const hooks = [];
@@ -20,7 +20,7 @@ function fixture() {
   let fail = false;
   const script = vue.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "");
   const context = vm.createContext({
-    ref: value => ({ value }), computed: fn => ({get value() { return fn(); }}), nextTick: async () => {}, onBeforeUnmount: fn => hooks.push(fn), onMounted() {}, crypto: webcrypto, Uint8Array,
+    defineProps: () => ({ classic }), ref: value => ({ value }), computed: fn => ({get value() { return fn(); }}), nextTick: async () => {}, onBeforeUnmount: fn => hooks.push(fn), onMounted() {}, crypto: webcrypto, Uint8Array,
     window: { confirm: () => true, clearTimeout() {}, setTimeout() { return 1; }, clearInterval() {}, setInterval() { return 1; } }, navigator: { clipboard: { writeText: async key => { if (clipboardError) throw new Error("denied"); clipboard.push(key); } } },
     jsonOptions: (method, body) => ({ method, body }),
     controlFetch: async (url, options) => {
@@ -217,4 +217,28 @@ test("source cards keep cumulative usage and omit the 24-hour curve", () => {
   assert.match(vue, /累计 Token/);
   assert.match(vue, /调用次数/);
   assert.match(vue, /最后调用/);
+});
+
+test("classic source creation generates a masked key and a late close cannot erase a reopened form", async () => {
+  const { ui } = fixture(true);
+  await ui.openAdd();
+  const key = ui.form.value.key;
+  assert.match(key, /^sk-[0-9a-f]{48}$/);
+  assert.equal(ui.reveal.value, false);
+  ui.generate();
+  assert.notEqual(ui.form.value.key, key);
+  assert.equal(ui.reveal.value, false);
+  ui.closeEditor();
+  assert.equal(ui.form.value.key, "");
+  await ui.openAdd();
+  ui.onEditorClosed();
+  assert.match(ui.form.value.key, /^sk-[0-9a-f]{48}$/);
+  ui.form.value.name = "测试应用";
+  await ui.save();
+  const source = ui.items.value[0];
+  await ui.edit(source);
+  assert.equal(ui.form.value.key, "");
+  await ui.remove(source);
+  assert.equal(ui.editorDialog.value.open, false);
+  assert.equal(ui.items.value.length, 0);
 });

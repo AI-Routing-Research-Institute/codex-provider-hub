@@ -43,7 +43,7 @@ function fixture({ enabled = true, active = false, hostExists = true } = {}) {
     ref: value => ({ value }),
     onMounted: callback => mounted.push(callback),
     onBeforeUnmount: callback => unmounted.push(callback),
-    Teleport: "Teleport", UsageTrendView: "UsageTrendView", ShareCardDialog: "ShareCardDialog", SourcesView: "SourcesView", MaskingView: "MaskingView",
+    Teleport: "Teleport", StudioUsage: "StudioUsage", ShareCardDialog: "ShareCardDialog", SourcesView: "SourcesView", MaskingView: "MaskingView",
   });
   vm.runInContext(entry.slice(entry.indexOf("export function")).replaceAll("export function", "function").replace(/\nmountClassicFeatures\(\)\s*$/, ""), context);
   return { nodes, document, events, context, getRender: () => render() };
@@ -56,7 +56,7 @@ test("classic adds a usage tab after requests and a fixed today share action", (
   assert.match(html, /今日 00:00 至现在[^\n]+不跟随当前统计范围/);
   assert.match(html, /type="module" src="\.\/static\/assets\/classic-features\.js"/);
   assert.match(html, /href="\.\/static\/assets\/classic-features\.css"/);
-  assert.match(entry, /import UsageTrendView from '\.\/components\/UsageTrendView\.vue'/);
+  assert.match(entry, /import StudioUsage from '\.\/components\/StudioUsage\.vue'/);
   assert.match(entry, /import ShareCardDialog from '\.\/components\/ShareCardDialog\.vue'/);
   assert.doesNotMatch(entry, /from '\.\/App\.vue'|import '\.\/styles\.css'/);
 });
@@ -67,7 +67,7 @@ test("usage mounts only while enabled and active, and unmounts when leaving", ()
   assert.equal(f.getRender()[0], null);
   f.nodes["#classic-usage-view"].hidden = false;
   f.events.fire("local-proxy:classic-view-change");
-  assert.equal(f.getRender()[0].children[0].type, "UsageTrendView");
+  assert.equal(f.getRender()[0].children[0].type, "StudioUsage");
   f.nodes["#classic-usage-view"].hidden = true;
   f.events.fire("local-proxy:classic-view-change");
   assert.equal(f.getRender()[0], null);
@@ -81,7 +81,7 @@ test("usage mounts only while enabled and active, and unmounts when leaving", ()
 test("restored active view mounts immediately and disabled history blocks both features", () => {
   const restored = fixture({ active: true });
   restored.context.mountClassicFeatures(restored.document, restored.events);
-  assert.equal(restored.getRender()[0].children[0].type, "UsageTrendView");
+  assert.equal(restored.getRender()[0].children[0].type, "StudioUsage");
   const disabled = fixture({ enabled: false, active: true });
   disabled.context.mountClassicFeatures(disabled.document, disabled.events);
   disabled.nodes["#usage-share-button"].fire("click");
@@ -137,12 +137,14 @@ test("masking mounts only in its peer menu and unmounts on exit", () => {
 });
 
 test("request count follows the selected usage range without changing active request actions", () => {
-  const start = source.indexOf('const requestCell = document.createElement("span");');
-  const end = source.indexOf("const tokenCell =", start);
+  const start = source.indexOf("const last = usage.last_request_at");
+  const end = source.indexOf("const tokenNotes =", start);
   const block = source.slice(start, end);
   function renderCell(count, active, enabled = true) {
     const context = vm.createContext({
-      document: { createElement() { return { children: [], append(child) { this.children.push(child); }, setAttribute() {}, addEventListener() {} }; } },
+      document: { createElement() { return { children: [], append(...nodes) { this.children.push(...nodes); } }; } },
+      tokenCell: { append() {} }, stats: { children: [], append(child) { this.children.push(child); } },
+      formatTokenCount: () => "0", relativeProviderTime: () => "—",
       uiConfig: { features: { usage_history: enabled } },
       usage: { request_count: count },
       provider: { provider_id: "a", name: "A", active_requests: active },
@@ -150,14 +152,14 @@ test("request count follows the selected usage range without changing active req
       scheduleActiveSessionsPopoverClose() {},
       appliedTimeWindows: { usage: "7d" }, usageWindowLabel: value => value,
     });
-    vm.runInContext(`${block}\nthis.cell = requestCell;`, context);
+    vm.runInContext(`${block}\nthis.cell = stats.children[1];`, context);
     return context.cell.children;
   }
   const active = renderCell(1234, 2);
   assert.equal(active.length, 2);
   assert.equal(active[0].textContent, "请求次数");
   assert.equal(active[1].textContent, "1,234");
-  assert.equal(active[1].children[0].textContent, " 次");
+  assert.equal(active[1].children.length, 0);
   assert.match(active[1].title, /7d/);
   assert.equal(renderCell(0, 0)[1].textContent, "0");
   assert.equal(renderCell(12, 0, false)[1].textContent, "—");
@@ -174,7 +176,10 @@ test("feature CSS is isolated and built as an explicit packaged entry", () => {
   assert.match(css, /@import "\.\/masking\.css"/);
   assert.match(application, /dist\/static\/assets\/classic-features\.js/);
   assert.match(application, /dist\/static\/assets\/classic-features\.css/);
-  assert.match(css, /\.classic-feature-surface \.usage-summary \{/);
+  assert.match(entry, /import '\.\/classic-studio\.css'/);
+  const studio = fs.readFileSync(path.join(root, "src", "classic-studio.css"), "utf8");
+  assert.match(studio, /\.studio-page \{[\s\S]*?\.usage-split \{ grid-template-columns:/);
+  assert.doesNotMatch(css, /#classic-usage-view\s*\{[^}]*overflow:\s*(auto|scroll)/);
   assert.match(css, /\.classic-feature-surface \.share-card-modal \{/);
   assert.doesNotMatch(css, /(?:^|\n)\.usage-summary \{|(?:^|\n):root/);
   const trend = fs.readFileSync(path.join(root, "src", "components", "UsageTrendView.vue"), "utf8");
