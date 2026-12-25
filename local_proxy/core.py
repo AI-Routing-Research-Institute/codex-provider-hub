@@ -3032,7 +3032,10 @@ def _request_traffic_parts(payload: bytes, root: Any | None = None) -> dict[str,
             item = pending.pop()
             if isinstance(item, dict):
                 item_type = item.get("type")
-                if item_type in {"input_image", "image_url", "image"} or "image_url" in item:
+                if (
+                    isinstance(item_type, str)
+                    and item_type in {"input_image", "image_url", "image"}
+                ) or "image_url" in item:
                     image_size += encoded_size(item)
                     count += 1
                     continue
@@ -6772,7 +6775,9 @@ async def _forward_request_with_lease(
             phase=lifecycle.failure_stage,
         )
         raise
+    lifecycle.request_body_bytes = len(request_body)
     lifecycle.failure_stage = "解析请求体及元数据"
+    await _debug_body_async(lifecycle.request_debug, request_body)
     responses_path = upstream_path.strip("/").casefold()
     responses_request = responses_path == "responses"
     decoded_request = await asyncio.to_thread(_decode_json, request_body)
@@ -6783,12 +6788,10 @@ async def _forward_request_with_lease(
         decoded=decoded_request,
     )
     request_parts = _request_traffic_parts(request_body, decoded_request)
-    lifecycle.request_body_bytes = len(request_body)
     lifecycle.request_parts = request_parts
     reasoning_effort = reasoning.effort
     if lifecycle.request_debug is not None:
         with suppress(Exception):
-            await asyncio.to_thread(lifecycle.request_debug.body, request_body)
             await asyncio.to_thread(
                 lifecycle.request_debug.update,
                 model=model,

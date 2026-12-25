@@ -94,6 +94,28 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(parts["components"]["conversation"], len(body) - image_node_bytes)
         self.assertEqual(sum(parts["components"].values()), len(body))
 
+    def test_non_string_type_fields_do_not_break_image_size_estimation(self):
+        root = {
+            "model": "test",
+            "input": [{
+                "role": "user",
+                "content": [
+                    {"type": ["extension", "array"], "text": "kept as normal content"},
+                    {"type": {"extension": "object"}, "text": "also normal content"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+                ],
+            }],
+        }
+        body = json.dumps(root, separators=(",", ":")).encode()
+
+        parts = _request_traffic_parts(body, root)
+
+        self.assertTrue(parts["parsed"])
+        self.assertEqual(parts["image_count"], 1)
+        self.assertGreater(parts["components"]["conversation"], 0)
+        self.assertGreater(parts["components"]["images"], 0)
+        self.assertEqual(sum(parts["components"].values()), len(body))
+
     async def test_detail_sums_attempt_traffic_and_exposes_retry_sizes(self):
         body = (
             b'{"model":"test","instructions":"system text",'

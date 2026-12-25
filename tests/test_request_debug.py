@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import sqlite3
 import tempfile
@@ -6,6 +7,7 @@ import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 import httpx
 
@@ -243,6 +245,49 @@ class RequestDebugEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail["body_capture_state"], "failed")
         self.assertEqual(detail["request_body_bytes"], 0)
         self.assertEqual(detail["request_body"]["bytes"], 0)
+
+    async def test_body_is_saved_before_metadata_statistics_run(self) -> None:
+        async def upstream(_: httpx.Request) -> httpx.Response:
+            self.fail("a statistics error must happen before an upstream attempt")
+
+        upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        body = json.dumps({"model": "test", "input": [{"role": "user"}]}).encode()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            debug_store = RequestDebugStore(Path(temp_dir) / "request-debug.sqlite3")
+            provider = ProxyProvider(
+                provider_id="provider-a",
+                name="Provider A",
+                base_url="https://example.test/v1",
+                is_cc_switch_current=True,
+                api_key="test-secret",
+            )
+            app = create_proxy_app(
+                ProviderRouter((provider,)),
+                client=upstream_client,
+                request_debug_store=debug_store,
+            )
+            client = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            )
+            try:
+                with mock.patch(
+                    "local_proxy.core._request_traffic_parts",
+                    side_effect=TypeError("synthetic statistics failure"),
+                ):
+                    with self.assertRaisesRegex(TypeError, "synthetic statistics failure"):
+                        await client.post("/v1/responses", content=body)
+            finally:
+                await client.aclose()
+                await upstream_client.aclose()
+
+            detail = debug_store.get(debug_store.list(limit=1)[0]["debug_id"])
+            self.assertIsNotNone(detail)
+            assert detail is not None
+            self.assertEqual(detail["request_body"]["base64"], base64.b64encode(body).decode())
+            self.assertEqual(detail["request_body_bytes"], len(body))
+            self.assertEqual(detail["body_capture_state"], "complete")
+            self.assertEqual(detail["exception_type"], "TypeError")
 
     async def test_proxy_writes_and_exposes_debug_detail(self) -> None:
         async def upstream(_: httpx.Request) -> httpx.Response:
