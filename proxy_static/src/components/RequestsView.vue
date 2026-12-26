@@ -41,11 +41,17 @@
             {{ item.usage_source == null && !item.total_tokens ? '—' : formatTokenCount(item.total_tokens) }}
             <small v-if="showCache && (item.usage_source != null || item.total_tokens)" class="cache-rate" :data-tone="item.cache?.tone">缓存 {{ item.cache?.rate || '—' }}</small>
           </span>
-          <button type="button" class="request-result" :title="item.error_summary || (item.timeline_key ? '查看请求详情' : '')"
+          <button type="button" class="request-result" :data-stream="item.view.progress?.kind"
+            :class="{ 'is-idle': item.view.progress?.idle }"
+            :title="item.state === 'running' ? item.view.stageTitle : item.error_summary || (item.timeline_key ? '查看请求详情' : '')"
             :disabled="!item.timeline_key" aria-haspopup="dialog" @click="selectedRequest = item">
             <span v-if="item.state === 'running'" class="request-stage"><b>{{ item.view.stage }}</b><em>{{ item.view.attempt }}</em></span>
             <span v-else>{{ resultLabel(item) }}</span>
-            <small>{{ item.state === 'running' ? item.view.previous : item.view.hint }}</small>
+            <small v-if="item.view.progress" class="stream-traffic">
+              <span>{{ item.view.progress.received }}</span>
+              <span v-if="item.view.progress.idle">{{ item.view.progress.idle }}</span>
+            </small>
+            <small v-else>{{ item.state === 'running' ? item.view.previous : item.view.hint }}</small>
           </button>
           <button type="button" class="request-stop" :disabled="item.state !== 'running' || !item.timeline_key || isStopping(item)"
             :title="item.state === 'running' ? '仅结束本次请求，是否重试由客户端决定' : '请求已结束'"

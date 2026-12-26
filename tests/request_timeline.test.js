@@ -84,6 +84,38 @@ test("a long-running attempt keeps ticking independently of total duration", asy
   assert.equal(timing(item, 172000).label, "1:12");
 });
 
+test("stream activity uses only the current attempt, not total elapsed or reasoning settings", async () => {
+  const { timing } = await helpers;
+  const row = {
+    state: "running", phase: "preflighting_sse", started_at: 0, attempt_started_at: 100000,
+    last_activity_at: 110000, attempt_response_bytes: 122880, stream_activity: "reasoning",
+    retry_count: 1, error_kind: "http_503", error_summary: "busy",
+  };
+  const current = timing(row, 154999);
+  assert.equal(current.stage, "模型推理中");
+  assert.equal(current.progress.received, "已收 120 KB");
+  assert.equal(current.progress.idle, "");
+  assert.match(current.stageTitle, /第 2 次.*模型推理中.*本次已接收 120 KB.*最近收包.*上次 HTTP 503.*busy/);
+  const idle = timing(row, 155000);
+  assert.equal(idle.progress.idle, "45 秒无新数据");
+  assert.equal(idle.label, "55s");
+  assert.equal(idle.secondary, "累计 2:35");
+  assert.equal(timing(row, 156250).progress.idle, "46 秒无新数据");
+  const next = timing({ ...row, phase: "receiving", stream_activity: "output", last_activity_at: 156100 }, 156250);
+  assert.equal(next.stage, "正文输出中");
+  assert.equal(next.progress.idle, "");
+  assert.equal(timing({ ...row, stream_activity: "tool" }, 150000).stage, "生成工具调用");
+  assert.equal(timing({ ...row, stream_activity: "pending" }, 150000).stage, "检查首包");
+  assert.equal(timing({ ...row, last_activity_at: 99000 }, 155000).progress.idle, "");
+  for (const override of [
+    { stream_activity: undefined, reasoning_effort: "xhigh" }, { attempt_response_bytes: null },
+    { attempt_response_bytes: 0 }, { attempt_response_bytes: -1 }, { phase: "waiting_first_chunk" },
+    { phase: "connecting" }, { phase: "retrying" }, { state: "succeeded" }, { state: "failed" },
+  ]) {
+    assert.equal(timing({ ...row, ...override }, 160000).progress, null);
+  }
+});
+
 test("waiting shows a countdown separately and never invents another attempt", async () => {
   const { timing } = await helpers;
   const item = { state: "running", phase: "retrying", retry_at: 92000, started_at: 0, retry_count: 1 };

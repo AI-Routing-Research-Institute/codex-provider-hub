@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 
+from local_proxy.request_debug import RequestDebugStore
 from local_proxy.core import (
     ProviderRouter, ProxyProvider, RecoveryHistoryStore, RetryPolicy, TokenUsage,
     UpstreamResponseHeadersTimeout, UsageStore, _public_requests, _request_traffic_parts, create_proxy_app,
@@ -27,12 +28,13 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
             ProxyProvider("b", "Second", "https://b.test/v1", False, api_key="fixture"),
         ))
 
-    def client(self, handle, sleep, attempts=-1):
+    def client(self, handle, sleep, attempts=-1, *, policy=None, debug=None):
         upstream = httpx.AsyncClient(transport=httpx.MockTransport(handle))
         self.addAsyncCleanup(upstream.aclose)
         app = create_proxy_app(
             self.router, client=upstream, usage_store=self.store,
-            retry_policy=RetryPolicy(max_attempts=attempts, delay_seconds=5, strategy="fixed"),
+            retry_policy=policy or RetryPolicy(max_attempts=attempts, delay_seconds=5, strategy="fixed"),
+            request_debug_store=debug,
             retry_sleep=sleep,
         )
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
@@ -210,12 +212,15 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
             key = item["timeline_key"]
             self.assertEqual(item["phase"], "retrying")
             self.assertIsNone(item["attempt_started_at"])
+            self.assertIsNone(item["attempt_response_bytes"])
+            self.assertIsNone(item["stream_activity"])
             self.assertGreater(item["retry_at"], item["started_at"])
             self.assertEqual(item["retry_count"], 1)
             url = f"{base}/{key}/attempts"
             detail = await client.get(url)
             self.assertNotIn("private-example-token", detail.text)
             failure, = detail.json()["events"]
+            self.assertEqual(detail.json()["traffic"]["response_read_bytes"], failure["attempt_response_bytes"])
             self.assertEqual(failure["response_status"], 503)
             self.assertEqual(failure["attempt"], 1)
             self.assertLessEqual(failure["attempt_started_at"], failure["recorded_at"])
@@ -386,6 +391,110 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.store.request_history(status="recovered", query="503")["items"])
         data = self.store.request_timeline(cancelled["timeline_key"], self.router)
         self.assertEqual(data["counts"], {"http_503": 1})
+
+    async def check_stream_progress(self, *, preflight, debug=None):
+        # Inspect each pause through both public endpoints, including incomplete events.
+        steps = [
+            (b': keepalive\r\n\r\ndata: {"type":"response.created"}\r\n\r\n', "pending"),
+            (b'data: {"type":"response.output_item.added","item":{"type":"reas', "pending"),
+            (b'oning"}}\r\n\r\n', "reasoning"),
+            (b'data: {"type":"response.reasoning_summary_text.delta","delta":"private"}\n\n', "reasoning"),
+            (b'data: {"type":"response.output_text.delta","delta":"  "}\n\n', "reasoning"),
+            (b'data: {"type":"response.output_text.delta","delta":"hello"}\n\n', "output"),
+            (b': ping\n\n', "output"),
+        ]
+        terminal = b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+        paused = [asyncio.Event() for _ in steps]
+        resume = [asyncio.Event() for _ in steps]
+
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for i, (chunk, _) in enumerate(steps):
+                    yield chunk
+                    paused[i].set()
+                    await resume[i].wait()
+                yield terminal
+
+        async def handle(request):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream())
+
+        client = self.client(handle, asyncio.sleep, policy=RetryPolicy(enabled=preflight), debug=debug)
+        task = asyncio.create_task(client.post("/v1/responses", json={"model": "test", "stream": True}))
+        received = b""
+        try:
+            for i, (chunk, activity) in enumerate(steps):
+                await asyncio.wait_for(paused[i].wait(), 5)
+                received += chunk
+                item, = (await client.get("/control/api/requests")).json()["active"]
+                url = f"/control/api/requests/{item['timeline_key']}/attempts"
+                detail = (await client.get(url)).json()
+                phase = "preflighting_sse" if preflight and activity != "output" else "receiving"
+                for row in (item, detail["current"]):
+                    self.assertEqual(row["phase"], phase)
+                    self.assertEqual(row["stream_activity"], activity)
+                    self.assertEqual(row["attempt_response_bytes"], len(received))
+                    self.assertGreaterEqual(row["last_activity_at"], row["attempt_started_at"])
+                    self.assertNotIn("private", json.dumps(row))
+                self.assertEqual(detail["traffic"]["response_read_bytes"], len(received))
+                resume[i].set()
+            response = await asyncio.wait_for(task, 5)
+            self.assertEqual(response.content, received + terminal)
+            closed = (await client.get(url)).json()
+            self.assertEqual(closed["current"]["attempt_response_bytes"], len(response.content))
+            self.assertTrue(closed["current"]["succeeded"])
+            self.assertNotIn("stream_activity", closed["current"])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_progress_counts_split_preflight_once_without_debug_logging(self):
+        await self.check_stream_progress(preflight=True)
+
+    async def test_progress_counts_once_with_debug_logging(self):
+        await self.check_stream_progress(preflight=True, debug=RequestDebugStore(self.path.with_name("debug.sqlite3")))
+
+    async def test_progress_without_retry_preflight(self):
+        await self.check_stream_progress(preflight=False)
+
+    async def test_reasoning_before_error_can_fail_over_and_resets_progress(self):
+        self.router.set_backup_provider_ids(["b"])
+        hosts = []
+        reasoning = b'event: response.reasoning_text.delta\ndata: {"delta":"private"}\n\n'
+        failure = b'data: {"type":"error","code":"server_error","message":"busy"}\n\n'
+        tool = b'data: {"type":"response.function_call_arguments.delta","delta":"{}"}\n\n'
+        done = b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+        snapshots = []
+
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                if len(hosts) == 1:
+                    yield reasoning
+                    snapshots.append(router.status().active_request_details[0])
+                    yield failure
+                else:
+                    snapshots.append(router.status().active_request_details[0])
+                    yield tool
+                    snapshots.append(router.status().active_request_details[0])
+                    yield done
+
+        router = self.router
+
+        async def handle(request):
+            hosts.append(request.url.host)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream())
+
+        client = self.client(handle, lambda _: asyncio.sleep(0), policy=RetryPolicy(
+            max_attempts=2, failover_enabled=True, failover_attempts_per_provider=1,
+        ))
+        response = await client.post("/v1/responses", json={"model": "test", "stream": True})
+        self.assertEqual(hosts, ["a.test", "b.test"])
+        self.assertEqual(response.content, tool + done)
+        self.assertEqual([s.stream_activity for s in snapshots], ["reasoning", None, "tool"])
+        self.assertEqual([s.attempt_response_bytes for s in snapshots], [len(reasoning), 0, len(tool)])
+        row, = self.store.request_history(status="succeeded")["items"]
+        detail = self.store.request_timeline(row["timeline_key"], self.router)
+        self.assertEqual(detail["current"]["attempt_response_bytes"], len(tool + done))
+        self.assertEqual(detail["traffic"]["response_read_bytes"], len(reasoning + failure + tool + done))
 
     async def check_stop(self, phase):
         paused, closed = asyncio.Event(), asyncio.Event()

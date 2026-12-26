@@ -2106,12 +2106,26 @@ function createStopButton(item) {
   return button;
 }
 
-function updateRequestClock(row, now) {
+function updateStreamProgress(result, view) {
+  const progress = view.progress;
+  const stage = result.querySelector("b");
+  const received = result.querySelector(".stream-received");
+  const idle = result.querySelector(".stream-idle");
+  if (stage.textContent !== view.stage) stage.textContent = view.stage;
+  if (received.textContent !== progress.received) received.textContent = progress.received;
+  if (idle.textContent !== progress.idle) idle.textContent = progress.idle;
+  result.dataset.stream = progress.kind;
+  result.classList.toggle("is-idle", !!progress.idle);
+  result.title = view.stageTitle + " · 点击查看请求详情";
+}
+
+function updateRequestClock(row, now, currentView) {
   const item = row.requestItem;
   if (!item || !window.requestTiming) return;
-  const view = window.requestTiming.timing(item, now);
+  const view = currentView || window.requestTiming.timing(item, now);
   const duration = row.querySelector(".request-duration");
   if (view.waiting) row.querySelector(".request-stage b").textContent = view.countdown;
+  if (view.progress) updateStreamProgress(row.querySelector(".rphase"), view);
   updateStopButton(row.querySelector(".request-stop"), item);
   duration.firstChild.textContent = studioElapsed(view.label);
   duration.lastChild.textContent = studioElapsed(view.secondary);
@@ -2162,9 +2176,17 @@ function renderRequests() {
   for (const item of combined) {
     const key = requestRecordKey(item);
     const oldRow = previous.get(key);
-    const signature = JSON.stringify([!!window.requestTiming, showCache, item]);
+    const now = Date.now();
+    const liveView = item.state === "running" && window.requestTiming?.timing(item, now);
+    // Keep the stop/details buttons mounted as the stream advances.
+    const signatureItem = liveView?.progress
+      ? { ...item, phase: "streaming", stream_activity: undefined, attempt_response_bytes: undefined, last_activity_at: undefined }
+      : item;
+    const signature = JSON.stringify([!!window.requestTiming, showCache, signatureItem]);
     previous.delete(key);
     if (oldRow && oldRow.requestSignature === signature) {
+      oldRow.requestItem = item;
+      if (liveView?.progress) updateRequestClock(oldRow, now, liveView);
       if (requestList.children[position] !== oldRow) requestList.insertBefore(oldRow, requestList.children[position] || null);
       position++;
       continue;
@@ -2179,7 +2201,7 @@ function renderRequests() {
     row.dataset.key = key;
     row.requestItem = item;
     row.requestSignature = signature;
-    const view = window.requestTiming?.timing(item, Date.now());
+    const view = liveView || window.requestTiming?.timing(item, now);
     if (view?.waiting) row.classList.add("waiting");
     if (item.retry_count > 0) row.classList.add("retried");
 
@@ -2279,8 +2301,8 @@ function renderRequests() {
       const phase = document.createElement("b");
       phase.textContent = view.stage;
       main.append(phase);
-      hint.textContent = view.previous;
-      main.title = view.attempt + " · " + view.stage;
+      hint.textContent = view.progress?.received || view.previous;
+      if (!view.progress) main.title = view.stageTitle;
     } else {
       if (state === "succeeded") {
         main.textContent = item.retry_count > 0 ? "重试后成功" : "一次成功";
@@ -2304,13 +2326,20 @@ function renderRequests() {
     actions.className = "ract";
     actions.append(createStopButton(item));
     if (item.timeline_key) {
-      const inspect = () => window.dispatchEvent(new CustomEvent("local-proxy:request-details", { detail: item }));
+      const inspect = () => window.dispatchEvent(new CustomEvent("local-proxy:request-details", { detail: row.requestItem }));
       result.title += " · 点击查看请求详情";
       actions.append(providerButton("查看请求详情 · " + sessionName.textContent, "right", inspect));
       row.dataset.inspect = "true";
       row.addEventListener("click", event => {
         if (!event.target.closest("button") && !window.getSelection()?.toString()) inspect();
       });
+    }
+    if (view?.progress) {
+      hint.className = "stream-received";
+      const idle = document.createElement("small");
+      idle.className = "stream-idle";
+      result.append(idle);
+      updateStreamProgress(result, view);
     }
     row.append(status, startedAt, session, route, model, duration, token, result, actions);
     if (oldRow) oldRow.replaceWith(row);

@@ -51,6 +51,7 @@
                 <div class="pair"><b>{{ current.provider_name || item.provider_name }}</b><span>{{ view.waiting ? view.countdown : duration(view.current) }}</span></div>
                 <div :class="stateTone">
                   {{ cancelledDuringWait ? '等待期间结束，未发起下一次尝试' : result }}{{ current.succeeded ? ' · 成功' : '' }}
+                  <small v-if="view.progress" :class="{ gold: view.progress.idle }">{{ view.progress.detail }}</small>
                   <template v-if="!live && current.error_summary"> · {{ current.error_summary }}
                     <button type="button" class="mini-copy" :aria-label="copyLabel('last') + '失败原因'" @click="copy(current.error_summary, 'last')">
                       <StudioIcon :name="copied === 'last' ? 'check' : 'copy'" />
@@ -115,7 +116,8 @@
         <div class="rt-meta">
           <span>开始 {{ clock(current.started_at) }}</span>
           <span v-if="!live">结束 {{ clock(current.finished_at) }}</span>
-          <span v-if="current.phase === 'receiving'">最近收包 {{ clock(current.last_activity_at) }}</span>
+          <span v-if="view.progress" :class="{ 'stream-idle': view.progress.idle }">{{ view.progress.detail }}</span>
+          <span v-else-if="current.phase === 'receiving'">最近收包 {{ clock(current.last_activity_at) }}</span>
           <span v-if="data?.planned_delay_ms">计划等待合计 {{ elapsed(data.planned_delay_ms) }}</span>
         </div>
         <section v-if="data" class="rt-traffic">
@@ -278,7 +280,7 @@ const eventTime = event => event.attempt_started_at == null ? '耗时未记录' 
 const timeInfo = computed(() => [
   '开始 ' + clock(current.value.started_at),
   !live.value && '结束 ' + clock(current.value.finished_at),
-  current.value.phase === 'receiving' && '最近收包 ' + clock(current.value.last_activity_at),
+  view.value.progress?.detail || (current.value.phase === 'receiving' && '最近收包 ' + clock(current.value.last_activity_at)),
   data.value?.planned_delay_ms > 0 && '计划等待合计 ' + duration(elapsed(data.value.planned_delay_ms)),
 ].filter(Boolean).join(' · '))
 const attemptInfo = computed(() => {

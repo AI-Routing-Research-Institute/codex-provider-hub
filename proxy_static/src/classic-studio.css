@@ -653,6 +653,14 @@
   .req-shell .bar .tools { min-width:0 }
   .req-line .twice>* { overflow:hidden; min-width:0; text-overflow:ellipsis; white-space:nowrap; max-width:100% }
   .req-line .rphase b { font-weight:inherit }
+  .req-line .rphase[data-stream] { flex-direction:column; align-items:flex-start; gap:2px; font-variant-numeric:tabular-nums }
+  .req-line .rphase[data-stream] small { display:block; font-size:12px; color:var(--sub); line-height:1.3 }
+  .req-line .rphase[data-stream] .stream-idle:empty { display:none }
+  .req-line .rphase[data-stream=reasoning] b { color:#c4a8ff }
+  .req-line .rphase[data-stream]:is([data-stream=output],[data-stream=tool]) b { color:var(--green) }
+  .req-line .rphase[data-stream].is-idle { gap:0 }
+  .req-line .rphase[data-stream].is-idle b,.req-line .rphase[data-stream] .stream-idle { color:var(--warn) }
+  .req-line .rphase[data-stream] .stream-idle { font-size:11px }
   .req-line .request-provider-actual { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
   .req-line .rtime { white-space:nowrap }
   .req-line .end:disabled { color:#77849e; cursor:default; background:none }
@@ -947,6 +955,7 @@ body:has(dialog.sheet[open]) { overflow:hidden }
   .studio-usage .stats.overview.five>div:nth-child(4) { border-left:none; padding-left:0 }
 }
 :root[data-theme=light] {
+  .studio-page .req-line .rphase[data-stream=reasoning]:not(.is-idle) b { color:#7042b1 }
   .stage,.studio-page,.studio-dialog,.studio-choices { --warn:#95550a; --raise:#f1f5ff; --line-strong:#c9d2e6; --soft-text:#647490 }
   .studio-choices,.studio-dialog:is(#session-route-popover,#time-range-popover),dialog.sheet { background:#fff; border-color:var(--rule); box-shadow:0 16px 55px #12265126 }
   .studio-choices button { color:var(--text) }

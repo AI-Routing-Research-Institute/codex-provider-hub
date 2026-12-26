@@ -149,7 +149,7 @@ test("both request lists show the stream failure and retain the detailed error",
   assert.equal(modernApi.requestState(failed), "failed");
   assert.equal(modernApi.resultLabel(failed), failed.failure_label);
   assert.equal(context.api.requestResultLabel(failed), failed.failure_label);
-  assert.match(modern, /class="request-result" :title="item\.error_summary/);
+  assert.match(modern, /:title="item\.state === 'running' \? item\.view\.stageTitle : item\.error_summary/);
   assert.match(source, /item\.error_summary \|\| result\.textContent/);
   const retrying = { ...failed, state: "running", outcome: "retrying", retry_count: 5 };
   assert.equal(modernApi.resultLabel(retrying), "第 6 次尝试");
