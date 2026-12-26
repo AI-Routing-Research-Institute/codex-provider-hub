@@ -1,5 +1,6 @@
 +++
 id = "2026-12-26-live-reasoning-progress"
+headline = "请求列表和详情可查看推理、工具调用、正文输出及已接收数据量，连续 45 秒无新数据时显示提醒"
 type = "feature"
 release_bump = "minor"
 status = "verified"
@@ -57,4 +58,4 @@ status = "verified"
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/129

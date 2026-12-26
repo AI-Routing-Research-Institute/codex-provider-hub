@@ -1,5 +1,6 @@
 +++
 id = "2026-12-26-request-stop-popover"
+headline = "在结束按钮旁核对会话和请求编号，列表刷新后仍锁定原请求，支持按 Esc 或点击外部取消"
 type = "fix"
 release_bump = "patch"
 status = "verified"
@@ -57,4 +58,4 @@ status = "verified"
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/129
