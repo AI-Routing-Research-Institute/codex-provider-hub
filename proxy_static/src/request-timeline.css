@@ -83,6 +83,64 @@
 #request-token-tip progress::-webkit-progress-value { background:var(--tip-fill); }
 #request-token-tip progress::-moz-progress-bar { background:var(--tip-fill); }
 
+/* Confirmation stays next to its trigger without resizing the request row. */
+#requests-view :is(.req-line, .request-row):has([data-stop-key][aria-expanded=true]) {
+  background:#f2f5ff; box-shadow:inset 3px 0 #d75974;
+}
+:root[data-theme=dark] #requests-view :is(.req-line, .request-row):has([data-stop-key][aria-expanded=true]) {
+  background:#1d2333; box-shadow:inset 3px 0 #ec96a6;
+}
+#requests-view .request-row:has([data-stop-key][aria-expanded=true])::before { background:transparent; }
+:root[data-theme=dark] .request-stop[aria-expanded=true] { color:#ffc5cc; background:#4a2b39; border-color:#925364; }
+#request-stop-popover {
+  --stop-bg:#fff; --stop-line:#d5dded; --stop-ink:#19243c; --stop-sub:#51607b; --stop-label:#3e4b64;
+  --stop-tint:#ffe9ed; --stop-glyph:#c13453; --stop-border:#f5cfda;
+  --cancel-bg:#f4f6fb; --cancel-line:#d6deec; --cancel-hover:#e9eef9;
+  --confirm-bg:#c83451; --confirm-text:#fff; --confirm-hover:#b32641;
+  position:fixed; z-index:1100; box-sizing:border-box; width:min(302px, 100vw - 24px);
+  padding:16px; border:1px solid var(--stop-line); border-radius:14px;
+  background:var(--stop-bg); color:var(--stop-ink); box-shadow:0 13px 38px #13204424,0 2px 7px #16244612;
+  font:13px/1.5 "Segoe UI Variable Text","Segoe UI","Noto Sans SC","Microsoft YaHei UI",sans-serif;
+  text-align:left; cursor:default; white-space:normal;
+}
+:root[data-theme=dark] #request-stop-popover {
+  --stop-bg:#1e2434; --stop-line:#404b64; --stop-ink:#f5f7ff; --stop-sub:#b1bdd7; --stop-label:#c4ccdf;
+  --stop-tint:#402c3a; --stop-glyph:#ffa6b2; --stop-border:#533846;
+  --cancel-bg:#262e40; --cancel-line:#3a465e; --cancel-hover:#313c54;
+  --confirm-bg:#ffa4b0; --confirm-text:#451622; --confirm-hover:#ffbdc6;
+  box-shadow:0 13px 38px #03061080,0 2px 7px #05081555,inset 0 1px #ffffff05;
+}
+#request-stop-popover::after {
+  content:""; position:absolute; box-sizing:border-box; width:11px; height:11px;
+  left:calc(var(--pointer) - 6.5px); bottom:-6px; transform:rotate(45deg);
+  background:var(--stop-bg); border:solid var(--stop-line); border-width:0 1px 1px 0;
+}
+#request-stop-popover.below::after { top:-6px; bottom:auto; transform:rotate(225deg); }
+#request-stop-popover .stop-head { display:flex; align-items:center; gap:11px; }
+#request-stop-popover .stop-icon {
+  display:grid; place-items:center; flex:none; width:36px; height:36px; border-radius:11px;
+  color:var(--stop-glyph); background:var(--stop-tint); box-shadow:inset 0 0 0 1px var(--stop-border);
+}
+#request-stop-popover .stop-info { min-width:0; }
+#stop-heading { font-size:15px; line-height:1.45; font-weight:600; }
+#stop-target { display:flex; align-items:center; gap:7px; margin-top:3px; color:var(--stop-sub); font-size:12px; line-height:17px; white-space:nowrap; }
+#stop-target .stop-name { overflow:hidden; text-overflow:ellipsis; }
+#stop-note { margin:11px 0 15px; line-height:1.6; color:var(--stop-label); }
+#request-stop-popover .stop-actions { display:flex; justify-content:flex-end; gap:8px; }
+#request-stop-popover button {
+  display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box;
+  height:32px; min-width:60px; border:1px solid var(--cancel-line); border-radius:8px; padding:0 13px;
+  font:inherit; line-height:1.1; font-weight:540; color:var(--stop-ink); background:var(--cancel-bg); cursor:pointer;
+}
+#request-stop-popover button:hover { background:var(--cancel-hover); }
+#request-stop-popover button:focus-visible { outline:2px solid var(--stop-sub); outline-offset:2px; }
+#request-stop-popover .stop-confirm { background:var(--confirm-bg); color:var(--confirm-text); border-color:transparent; }
+#request-stop-popover .stop-confirm:hover { background:var(--confirm-hover); }
+@media (max-width:365px) {
+  #request-stop-popover { padding:14px; }
+  #stop-note { font-size:12px; }
+}
+
 dialog.rt-panel { position:fixed; inset:0 0 auto auto; width:min(464px, 100vw); height:auto; max-width:100%; max-height:100dvh; border:0; border-left:1px solid var(--line); margin:0; padding:0; background:var(--surface); color:var(--text); text-align:left; box-shadow:-16px 0 48px #0002; font-size:13px; }
 .rt-panel::backdrop { background:#0b141969; }
 .rt-content { height:auto; max-height:100dvh; display:flex; flex-direction:column; }

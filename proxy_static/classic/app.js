@@ -2080,7 +2080,7 @@ function createRequestProviderCell(item) {
 
 function updateStopButton(button, item) {
   const stopping = window.requestTiming?.isStopping(item);
-  button.disabled = item.state !== "running" || !item.timeline_key || !window.requestTiming || stopping;
+  button.disabled = item.state !== "running" || !item.timeline_key || !window.requestTiming?.confirmRequestStop || stopping;
   button.textContent = stopping ? "结束中" : "结束";
 }
 
@@ -2089,17 +2089,20 @@ function createStopButton(item) {
   button.type = "button";
   button.className = "request-stop end";
   button.setAttribute("aria-label", "结束 " + (item.session_display_name || item.session_name || "本次请求"));
-  button.title = item.state === "running" ? "仅结束本次请求，是否重试由客户端决定" : "请求已结束";
+  button.setAttribute("aria-haspopup", "dialog");
+  if (item.state === "running" && item.timeline_key) button.dataset.stopKey = item.timeline_key;
   updateStopButton(button, item);
   if (item.state === "running") button.addEventListener("click", async () => {
-    if (!window.confirm("结束这次转发？是否重新发起请求由客户端决定。")) return;
+    const anchor = await window.requestTiming.confirmRequestStop(button, item);
+    const current = anchor?.closest(".req-line")?.requestItem;
+    if (!current || current.timeline_key !== item.timeline_key) return;
     try {
-      const pending = window.requestTiming.stopRequest(item);
-      updateStopButton(button, item);
+      const pending = window.requestTiming.stopRequest(current);
+      updateStopButton(anchor, current);
       await pending;
       await readRequests({ refresh: true, quiet: true });
     } catch (error) {
-      updateStopButton(button, item);
+      updateStopButton(anchor, current);
       showToast("结束请求失败", error.message, "error");
     }
   });

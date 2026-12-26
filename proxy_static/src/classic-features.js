@@ -10,8 +10,9 @@ import RequestTimeline from './components/RequestTimeline.vue'
 import { clock, timing, errorName, modelRoute } from './request-timing.js'
 import { requestCache, cacheSummary, showTokenUsage } from './request-cache.js'
 import { isStopping, stopRequest } from './request-stop.js'
+import { confirmRequestStop } from './request-stop-confirm.js'
 
-window.requestTiming = { clock, timing, errorName, modelRoute, isStopping, stopRequest, requestCache, cacheSummary, showTokenUsage }
+window.requestTiming = { clock, timing, errorName, modelRoute, isStopping, stopRequest, confirmRequestStop, requestCache, cacheSummary, showTokenUsage }
 
 if (document.readyState === 'loading' || !window.providerIcon) {
   document.addEventListener('DOMContentLoaded', initClassicPickers, { once: true })

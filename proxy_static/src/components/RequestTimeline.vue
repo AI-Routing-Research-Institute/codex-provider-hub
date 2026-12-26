@@ -96,15 +96,15 @@
       </div>
       <div class="sheet-actions">
         <button type="button" class="plain" @click="panel.close()">关闭</button>
-        <button type="button" class="action" :class="{ danger: live }" :disabled="!live || isStopping(current)"
-          :title="live ? '仅结束本次请求，是否重试由客户端决定' : '请求已结束'" @click="endRequest">{{ isStopping(current) ? '结束中' : '结束请求' }}</button>
+        <button type="button" class="action" :class="{ danger: live }" :disabled="!live || !current.timeline_key || isStopping(current)"
+          aria-haspopup="dialog" :data-stop-key="live ? current.timeline_key : null" @click="endRequest">{{ isStopping(current) ? '结束中' : '结束请求' }}</button>
       </div>
     </template>
     <div v-else class="rt-content">
       <header>
         <div><h2 id="rt-title">请求详情</h2><p>{{ item.session_display_name || item.session_name }} · {{ item.model }}</p></div>
-        <button class="request-stop" :disabled="!live || isStopping(current)" @click="endRequest"
-          :title="live ? '仅结束本次请求，是否重试由客户端决定' : '请求已结束'">{{ isStopping(current) ? '结束中' : '结束' }}</button>
+        <button type="button" class="request-stop" :disabled="!live || !current.timeline_key || isStopping(current)" @click="endRequest"
+          aria-haspopup="dialog" :data-stop-key="live ? current.timeline_key : null">{{ isStopping(current) ? '结束中' : '结束' }}</button>
         <button aria-label="关闭请求详情" autofocus @click="panel.close()">×</button>
       </header>
       <div class="rt-body">
@@ -207,6 +207,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { controlFetch } from '../api.js'
 import { isStopping, stopRequest } from '../request-stop.js'
+import { confirmRequestStop } from '../request-stop-confirm.js'
 import { clock, elapsed, errorName, formatBytes, groupEvents, shareLabel, shareWidth, timing } from '../request-timing.js'
 import StudioIcon from './StudioIcon.vue'
 import RequestCache from './RequestCache.vue'
@@ -321,8 +322,9 @@ async function copy(text, id) {
     copyTimer = setTimeout(() => { copied.value = null }, 1600)
   } catch { error.value = '复制失败，请选中文字复制。' }
 }
-async function endRequest() {
-  if (props.classic && !window.confirm('结束这次转发？是否重新发起请求由客户端决定。')) return
+async function endRequest(event) {
+  const key = props.item.timeline_key
+  if (!await confirmRequestStop(event.currentTarget, props.item) || current.value.timeline_key !== key) return
   stopError.value = ''
   try {
     await stopRequest(current.value)
