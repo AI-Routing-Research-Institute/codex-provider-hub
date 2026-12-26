@@ -87,6 +87,27 @@ export function errorName(kind) {
   })[kind] || kind || '请求失败'
 }
 
+// This threshold is visual only. The proxy owns timeouts and retry decisions.
+const STREAM_IDLE_HINT_MS = 45_000
+
+function streamProgress(item, now) {
+  if (item.state !== 'running' || !['preflighting_sse', 'receiving'].includes(item.phase)) return null
+  const kind = item.stream_activity
+  if (!['pending', 'reasoning', 'output', 'tool'].includes(kind)) return null
+  const bytes = item.attempt_response_bytes
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) return null
+  const stage = ({ reasoning: '模型推理中', output: '正文输出中', tool: '生成工具调用' })[kind]
+  const last = item.last_activity_at
+  const valid = Number.isFinite(last) && last >= (item.attempt_started_at ?? item.started_at)
+  const gap = valid ? now - last : 0
+  const idle = gap >= STREAM_IDLE_HINT_MS ? Math.floor(gap / 1000) + ' 秒无新数据' : ''
+  const size = formatBytes(bytes)
+  const received = '已收 ' + size
+  const detail = ['本次已接收 ' + size, valid && '最近收包 ' + clock(last), idle]
+    .filter(Boolean).join(' · ')
+  return { kind, stage, received, idle, detail }
+}
+
 export function timing(item, now) {
   const running = item.state === 'running'
   const waiting = running && item.phase === 'retrying'
@@ -96,7 +117,8 @@ export function timing(item, now) {
   const current = item.attempt_started_at != null && end != null
     ? elapsed(end - item.attempt_started_at) : '—'
   const retrySeconds = Math.max(0, Math.ceil((item.retry_at - now) / 1000))
-  const phase = ({
+  const progress = streamProgress(item, now)
+  const phase = progress?.stage || ({
     connecting: '等待响应', waiting_first_chunk: '等待首包',
     preflighting_sse: '检查首包', receiving: '接收中', retrying: '重试等待',
   })[item.phase] || '处理中'
@@ -105,12 +127,14 @@ export function timing(item, now) {
   const hint = waiting ? '已失败 ' + retries + ' 次'
     : running ? '第 ' + (retries + 1) + ' 次尝试'
     : retries ? '重试 ' + retries + ' 次' : ''
+  const previous = item.error_kind ? '上次 ' + errorName(item.error_kind) : ''
+  const attempt = waiting ? hint : '第 ' + (retries + 1) + ' 次'
+  const stage = waiting ? countdown : phase
   return {
-    phase, countdown, label, total, current, hint, waiting,
+    phase, countdown, label, total, current, hint, waiting, progress,
     status: waiting ? '重试中' : '运行中',
-    stage: waiting ? countdown : phase,
-    attempt: waiting ? hint : '第 ' + (retries + 1) + ' 次',
-    previous: item.error_kind ? '上次 ' + errorName(item.error_kind) : '',
+    stage, attempt, previous,
+    stageTitle: running ? [attempt, stage, progress?.detail, previous, item.error_summary].filter(Boolean).join(' · ') : '',
     secondary: !waiting && retries ? '累计 ' + total : '',
   }
 }

@@ -41,15 +41,22 @@
             {{ item.usage_source == null && !item.total_tokens ? '—' : formatTokenCount(item.total_tokens) }}
             <small v-if="showCache && (item.usage_source != null || item.total_tokens)" class="cache-rate" :data-tone="item.cache?.tone">缓存 {{ item.cache?.rate || '—' }}</small>
           </span>
-          <button type="button" class="request-result" :title="item.error_summary || (item.timeline_key ? '查看请求详情' : '')"
+          <button type="button" class="request-result" :data-stream="item.view.progress?.kind"
+            :class="{ 'is-idle': item.view.progress?.idle }"
+            :title="item.state === 'running' ? item.view.stageTitle : item.error_summary || (item.timeline_key ? '查看请求详情' : '')"
             :disabled="!item.timeline_key" aria-haspopup="dialog" @click="selectedRequest = item">
             <span v-if="item.state === 'running'" class="request-stage"><b>{{ item.view.stage }}</b><em>{{ item.view.attempt }}</em></span>
             <span v-else>{{ resultLabel(item) }}</span>
-            <small>{{ item.state === 'running' ? item.view.previous : item.view.hint }}</small>
+            <small v-if="item.view.progress" class="stream-traffic">
+              <span>{{ item.view.progress.received }}</span>
+              <span v-if="item.view.progress.idle">{{ item.view.progress.idle }}</span>
+            </small>
+            <small v-else>{{ item.state === 'running' ? item.view.previous : item.view.hint }}</small>
           </button>
           <button type="button" class="request-stop" :disabled="item.state !== 'running' || !item.timeline_key || isStopping(item)"
-            :title="item.state === 'running' ? '仅结束本次请求，是否重试由客户端决定' : '请求已结束'"
-            @click="endRequest(item)">{{ isStopping(item) ? '结束中' : '结束' }}</button>
+            aria-haspopup="dialog" :data-stop-key="item.state === 'running' ? item.timeline_key : null"
+            :aria-label="'结束 ' + (item.session_display_name || item.session_name || '本次请求')"
+            @click="endRequest(item, $event.currentTarget)">{{ isStopping(item) ? '结束中' : '结束' }}</button>
         </div>
       </div>
       <div v-if="!combinedItems.length" class="requests-empty">{{ loading ? '正在读取请求记录…' : (error || '当前筛选范围内没有请求记录') }}</div>
@@ -75,6 +82,7 @@ import UiSelect from './ui/UiSelect.vue'
 import UiIcon from './ui/UiIcon.vue'
 import RequestTimeline from './RequestTimeline.vue'
 import { isStopping, stopRequest } from '../request-stop.js'
+import { confirmRequestStop } from '../request-stop-confirm.js'
 import { timing, clock, modelRoute } from '../request-timing.js'
 import { cacheSummary, requestCache, showTokenUsage } from '../request-cache.js'
 import { formatTokenCount } from '../token-format.js'
@@ -194,9 +202,12 @@ function resultLabel(item) {
   if (cancelledLabel) return cancelledLabel
   return item.failure_label || item.error_summary || retryErrorLabel(item) || item.error_kind || (item.status_code ? `HTTP ${item.status_code}` : '失败')
 }
-async function endRequest(item) {
+async function endRequest(item, button) {
+  if (!await confirmRequestStop(button, item)) return
+  const current = activeItems.value.find(row => row.timeline_key === item.timeline_key)
+  if (!current) return
   try {
-    await stopRequest(item)
+    await stopRequest(current)
     await loadRequests()
   } catch (requestError) { error.value = '结束请求失败，' + requestError.message }
 }

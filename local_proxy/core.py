@@ -15,6 +15,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from contextlib import AsyncExitStack, asynccontextmanager, closing, suppress
+from functools import partial
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit, urlunsplit
@@ -261,6 +262,7 @@ async def _stream_with_idle_timeout(
     stream: AsyncIterator[bytes],
     *,
     timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
+    on_bytes: Callable[[int], None] | None = None,
 ) -> AsyncIterator[bytes]:
     try:
         while True:
@@ -271,6 +273,8 @@ async def _stream_with_idle_timeout(
                 )
             except StopAsyncIteration:
                 return
+            if chunk and on_bytes is not None:
+                on_bytes(len(chunk))
             yield chunk
     finally:
         close = getattr(stream, "aclose", None)
@@ -1773,9 +1777,6 @@ class UsageStore:
                     request_body_bytes=(active.request_body_bytes if active.traffic_available else None),
                     request_parts=_decode_json_mapping(active.request_parts_json),
                     attempt_request_bytes=active.attempt_request_bytes,
-                    attempt_response_bytes=(
-                        active.attempt_response_bytes if active.attempt_request_bytes is not None else None
-                    ),
                     attempt_response_complete=active.attempt_response_complete,
                 )
             else:
@@ -3391,6 +3392,7 @@ class ActiveRequest:
     attempt_response_bytes: int = 0
     attempt_response_complete: bool | None = None
     phase: str = "requesting"
+    stream_activity: str | None = None
     last_activity_wall_at: float | None = None
     attempt_started_at: float | None = None
     retry_at: float | None = None
@@ -3419,8 +3421,6 @@ class ForwardRequestLifecycle:
     attempt_request_bytes: int | None = None
     attempt_response_bytes: int = 0
     attempt_response_complete: bool | None = None
-    traffic_publish_bytes: int = 0
-    traffic_publish_at: float = 0.0
     upstream_response: httpx.Response | None = None
     stream: AsyncIterator[bytes] | None = None
     cleaned: bool = False
@@ -4141,6 +4141,8 @@ class ProviderRouter:
                 changes["attempt_request_bytes"] = max(0, int(attempt_request_bytes))
             if attempt_response_bytes is not None:
                 changes["attempt_response_bytes"] = max(0, int(attempt_response_bytes))
+                if attempt_response_bytes > detail.attempt_response_bytes:
+                    changes["last_activity_wall_at"] = time.time()
             if attempt_response_complete is not None:
                 changes["attempt_response_complete"] = bool(attempt_response_complete)
             self._active_request_details[snapshot.request_id] = replace(detail, **changes)
@@ -4189,16 +4191,26 @@ class ProviderRouter:
         snapshot: RouteSnapshot,
         phase: str,
         *,
-        activity: bool = False,
+        stream_activity: str | None = None,
     ) -> None:
         with self._lock:
             detail = self._active_request_details.get(snapshot.request_id)
             if detail is None:
                 return
+            if (
+                phase in {"preflighting_sse", "receiving"}
+                and detail.phase == phase and detail.stream_activity == stream_activity
+            ):
+                return
+            reset = phase in {"connecting", "retrying"}
             self._active_request_details[snapshot.request_id] = replace(
                 detail,
                 phase=str(phase or "requesting")[:40],
-                last_activity_wall_at=time.time() if activity else detail.last_activity_wall_at,
+                stream_activity=stream_activity,
+                attempt_request_bytes=None if reset else detail.attempt_request_bytes,
+                attempt_response_bytes=0 if reset else detail.attempt_response_bytes,
+                attempt_response_complete=None if reset else detail.attempt_response_complete,
+                last_activity_wall_at=snapshot.attempt_started_at if reset else detail.last_activity_wall_at,
                 attempt_started_at=snapshot.attempt_started_at,
                 retry_at=None,
             )
@@ -4522,6 +4534,8 @@ class ProviderRouter:
             if detail is not None:
                 self._active_request_details[snapshot.request_id] = replace(
                     detail, phase="retrying", attempt_started_at=None,
+                    stream_activity=None, attempt_request_bytes=None, attempt_response_bytes=0,
+                    attempt_response_complete=None, last_activity_wall_at=None,
                     retry_at=time.time() + delay_seconds,
                 )
             self._recent_retry_errors.appendleft(
@@ -5815,6 +5829,10 @@ def _live_timing(detail: ActiveRequest, retry: RetryProgress | None) -> dict[str
         "timeline_key": _timeline_key(detail.started_wall_at, detail.request_id),
         "phase": detail.phase,
         "stopping": detail.stopping,
+        "stream_activity": detail.stream_activity,
+        "attempt_response_bytes": (
+            detail.attempt_response_bytes if detail.attempt_request_bytes is not None else None
+        ),
         "last_activity_at": _milliseconds(detail.last_activity_wall_at),
         "attempt_started_at": _milliseconds(detail.attempt_started_at),
         "retry_at": _milliseconds(detail.retry_at),
@@ -7071,8 +7089,6 @@ async def _forward_request_with_lease(
             if transformed_body is not None:
                 request_body_for_attempt = transformed_body
         lifecycle.attempt_request_bytes = len(request_body_for_attempt)
-        lifecycle.traffic_publish_bytes = 0
-        lifecycle.traffic_publish_at = time.monotonic()
         router.update_request_traffic(
             snapshot,
             request_body_bytes=lifecycle.request_body_bytes,
@@ -7115,22 +7131,12 @@ async def _forward_request_with_lease(
             if amount <= 0:
                 return
             lifecycle.attempt_response_bytes += amount
-            now = time.monotonic()
-            if (
-                lifecycle.traffic_publish_bytes == 0
-                or lifecycle.attempt_response_bytes - lifecycle.traffic_publish_bytes >= 65536
-                or now - lifecycle.traffic_publish_at >= 0.25
-            ):
-                router.update_request_traffic(
-                    snapshot,
-                    request_body_bytes=lifecycle.request_body_bytes,
-                    request_parts_json=_safe_json_mapping(lifecycle.request_parts),
-                    attempt_request_bytes=lifecycle.attempt_request_bytes,
-                    attempt_response_bytes=lifecycle.attempt_response_bytes,
-                    attempt_response_complete=lifecycle.attempt_response_complete,
-                )
-                lifecycle.traffic_publish_bytes = lifecycle.attempt_response_bytes
-                lifecycle.traffic_publish_at = now
+            # A short burst may be followed by minutes of silence. Publish only
+            # the in-memory count, without serializing request metadata again.
+            router.update_request_traffic(
+                snapshot, attempt_response_bytes=lifecycle.attempt_response_bytes,
+                attempt_response_complete=lifecycle.attempt_response_complete,
+            )
 
         try:
             upstream_request = attempt_client.build_request(
@@ -7241,12 +7247,12 @@ async def _forward_request_with_lease(
                     stream = _stream_with_idle_timeout(
                         stream,
                         timeout_seconds=stream_idle_timeout_seconds,
+                        on_bytes=note_response_bytes,
                     )
                     if debug_attempt is not None:
                         stream = _debug_capture_stream(stream, debug_attempt)
                     lifecycle.attempt_response_complete = False
-                    # Traffic counting is performed by the debug capture when enabled;
-                    # keep the original iterator for disconnect cancellation semantics.
+                    # Count at the upstream read, never when replaying the preflight buffer.
                     lifecycle.stream = stream
                     lifecycle.failure_stage = "读取上游首包"
                     try:
@@ -7390,7 +7396,26 @@ async def _forward_request_with_lease(
                     and retry_policy.enabled
                 ):
                     assert stream is not None
-                    router.update_request_phase(snapshot, "preflighting_sse")
+                    # Keep the retry boundary independent of progress shown in the console.
+                    decision = _sse_preflight_decision
+                    activity = None
+                    if attempt_protocol_adapter is not None:
+                        decision = attempt_protocol_adapter.sse_preflight_decision
+                    elif responses_request:
+                        activity = "pending"
+
+                        def observe_activity(value: str) -> None:
+                            nonlocal activity
+                            if activity != value:
+                                activity = value
+                                router.update_request_phase(
+                                    snapshot, "preflighting_sse", stream_activity=value,
+                                )
+
+                        decision = partial(_sse_preflight_decision, on_activity=observe_activity)
+                    if snapshot.failover_enabled:
+                        decision = partial(_failover_sse_decision, decision=decision, retry_all_errors=True)
+                    router.update_request_phase(snapshot, "preflighting_sse", stream_activity=activity)
                     await _update_inflight_request_async(
                         usage_store,
                         snapshot.request_id,
@@ -7398,26 +7423,7 @@ async def _forward_request_with_lease(
                     )
                     first_chunk, retry_kind, retry_summary = (
                         await disconnect_monitor.run(
-                            _inspect_sse_before_output(
-                                first_chunk,
-                                stream,
-                                decision=(
-                                    lambda buffered, **kwargs: _failover_sse_decision(
-                                        buffered,
-                                        decision=(
-                                            attempt_protocol_adapter.sse_preflight_decision
-                                            if attempt_protocol_adapter is not None
-                                            else _sse_preflight_decision
-                                        ),
-                                        retry_all_errors=snapshot.failover_enabled,
-                                        **kwargs,
-                                    )
-                                ) if snapshot.failover_enabled else (
-                                    attempt_protocol_adapter.sse_preflight_decision
-                                    if attempt_protocol_adapter is not None
-                                    else _sse_preflight_decision
-                                ),
-                            )
+                            _inspect_sse_before_output(first_chunk, stream, decision=decision)
                         )
                     )
                     lifecycle.stream = stream
@@ -7716,7 +7722,8 @@ async def _forward_request_with_lease(
             else SSEFailureCapture()
         )
     terminal_capture = (
-        SSETerminalCapture() if _is_event_stream(upstream_response) else None
+        SSETerminalCapture(track_activity=responses_request and selected_protocol_adapter is None)
+        if _is_event_stream(upstream_response) else None
     )
     transformed_stream: AsyncIterator[bytes] | None = None
     if selected_protocol_adapter is not None and first_chunk is not None:
@@ -7803,7 +7810,10 @@ async def _forward_request_with_lease(
                     if debug_attempt.should_flush():
                         with suppress(Exception):
                             await _debug_io(debug_attempt.flush)
-                router.update_request_phase(snapshot, "receiving", activity=True)
+                router.update_request_phase(
+                    snapshot, "receiving",
+                    stream_activity=terminal_capture.stream_activity if terminal_capture else None,
+                )
                 if terminal_event is not None:
                     stream_completed = True
                     lifecycle.attempt_response_complete = True
@@ -8170,16 +8180,6 @@ async def _resume_async_iterator(
                 await pending
 
 
-async def _count_async_stream(
-    stream: AsyncIterator[bytes],
-    on_bytes: Callable[[int], None],
-) -> AsyncIterator[bytes]:
-    async for chunk in stream:
-        if chunk:
-            on_bytes(len(chunk))
-        yield chunk
-
-
 def _http_400_retry_failure(
     response: httpx.Response,
     body_prefix: bytes,
@@ -8463,6 +8463,26 @@ class SSEPreflightEventParser:
         self._event_lines.clear()
 
 
+def _responses_stream_activity(root: dict[str, Any], event_type: str) -> str | None:
+    """Classify decoded Responses events without retaining any event payload."""
+    if event_type in {"response.output_item.added", "response.output_item.done"}:
+        item = root.get("item")
+        if isinstance(item, dict) and item.get("type") == "reasoning":
+            return "reasoning"
+    elif event_type in {
+        "response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
+        "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done",
+        "response.reasoning_text.delta", "response.reasoning_text.done",
+    }:
+        return "reasoning"
+    elif event_type in {"response.output_text.delta", "response.refusal.delta"}:
+        if isinstance(root.get("delta"), str) and _sse_event_commits_response(root, event_type):
+            return "output"
+    elif event_type in {"response.function_call_arguments.delta", "response.custom_tool_call_input.delta"}:
+        return "tool" if root.get("delta") else None
+    return None
+
+
 class SSETerminalCapture:
     """Recognize complete protocol terminal events across arbitrary chunks."""
 
@@ -8475,8 +8495,9 @@ class SSETerminalCapture:
         }
     )
 
-    def __init__(self) -> None:
+    def __init__(self, *, track_activity: bool = False) -> None:
         self._parser = SSEPreflightEventParser()
+        self.stream_activity = "pending" if track_activity else None
         self._terminal_event: str | None = None
         self.error_summary: str | None = None
 
@@ -8500,6 +8521,8 @@ class SSETerminalCapture:
                 if isinstance(root.get("type"), str)
                 else event_name
             )
+            if self.stream_activity is not None:
+                self.stream_activity = _responses_stream_activity(root, event_type) or self.stream_activity
             if event_type in self._TERMINAL_EVENTS:
                 self._terminal_event = event_type
                 response = root.get("response")
@@ -8515,6 +8538,7 @@ def _sse_preflight_decision(
     buffered: bytes,
     *,
     end_of_stream: bool = False,
+    on_activity: Callable[[str], None] | None = None,
 ) -> tuple[str, str | None, str | None]:
     normalized = buffered.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     events = normalized.split(b"\n\n")
@@ -8536,6 +8560,11 @@ def _sse_preflight_decision(
             return "retry", retry_kind, retry_summary
         if _sse_event_commits_response(root, event_name):
             return "commit", None, None
+        if on_activity is not None:
+            event_type = root.get("type") if isinstance(root.get("type"), str) else event_name
+            activity = _responses_stream_activity(root, event_type)
+            if activity is not None:
+                on_activity(activity)
     return "wait", None, None
 
 

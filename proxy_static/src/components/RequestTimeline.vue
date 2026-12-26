@@ -51,6 +51,7 @@
                 <div class="pair"><b>{{ current.provider_name || item.provider_name }}</b><span>{{ view.waiting ? view.countdown : duration(view.current) }}</span></div>
                 <div :class="stateTone">
                   {{ cancelledDuringWait ? '等待期间结束，未发起下一次尝试' : result }}{{ current.succeeded ? ' · 成功' : '' }}
+                  <small v-if="view.progress" :class="{ gold: view.progress.idle }">{{ view.progress.detail }}</small>
                   <template v-if="!live && current.error_summary"> · {{ current.error_summary }}
                     <button type="button" class="mini-copy" :aria-label="copyLabel('last') + '失败原因'" @click="copy(current.error_summary, 'last')">
                       <StudioIcon :name="copied === 'last' ? 'check' : 'copy'" />
@@ -95,15 +96,15 @@
       </div>
       <div class="sheet-actions">
         <button type="button" class="plain" @click="panel.close()">关闭</button>
-        <button type="button" class="action" :class="{ danger: live }" :disabled="!live || isStopping(current)"
-          :title="live ? '仅结束本次请求，是否重试由客户端决定' : '请求已结束'" @click="endRequest">{{ isStopping(current) ? '结束中' : '结束请求' }}</button>
+        <button type="button" class="action" :class="{ danger: live }" :disabled="!live || !current.timeline_key || isStopping(current)"
+          aria-haspopup="dialog" :data-stop-key="live ? current.timeline_key : null" @click="endRequest">{{ isStopping(current) ? '结束中' : '结束请求' }}</button>
       </div>
     </template>
     <div v-else class="rt-content">
       <header>
         <div><h2 id="rt-title">请求详情</h2><p>{{ item.session_display_name || item.session_name }} · {{ item.model }}</p></div>
-        <button class="request-stop" :disabled="!live || isStopping(current)" @click="endRequest"
-          :title="live ? '仅结束本次请求，是否重试由客户端决定' : '请求已结束'">{{ isStopping(current) ? '结束中' : '结束' }}</button>
+        <button type="button" class="request-stop" :disabled="!live || !current.timeline_key || isStopping(current)" @click="endRequest"
+          aria-haspopup="dialog" :data-stop-key="live ? current.timeline_key : null">{{ isStopping(current) ? '结束中' : '结束' }}</button>
         <button aria-label="关闭请求详情" autofocus @click="panel.close()">×</button>
       </header>
       <div class="rt-body">
@@ -115,7 +116,8 @@
         <div class="rt-meta">
           <span>开始 {{ clock(current.started_at) }}</span>
           <span v-if="!live">结束 {{ clock(current.finished_at) }}</span>
-          <span v-if="current.phase === 'receiving'">最近收包 {{ clock(current.last_activity_at) }}</span>
+          <span v-if="view.progress" :class="{ 'stream-idle': view.progress.idle }">{{ view.progress.detail }}</span>
+          <span v-else-if="current.phase === 'receiving'">最近收包 {{ clock(current.last_activity_at) }}</span>
           <span v-if="data?.planned_delay_ms">计划等待合计 {{ elapsed(data.planned_delay_ms) }}</span>
         </div>
         <section v-if="data" class="rt-traffic">
@@ -205,6 +207,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { controlFetch } from '../api.js'
 import { isStopping, stopRequest } from '../request-stop.js'
+import { confirmRequestStop } from '../request-stop-confirm.js'
 import { clock, elapsed, errorName, formatBytes, groupEvents, shareLabel, shareWidth, timing } from '../request-timing.js'
 import StudioIcon from './StudioIcon.vue'
 import RequestCache from './RequestCache.vue'
@@ -278,7 +281,7 @@ const eventTime = event => event.attempt_started_at == null ? '耗时未记录' 
 const timeInfo = computed(() => [
   '开始 ' + clock(current.value.started_at),
   !live.value && '结束 ' + clock(current.value.finished_at),
-  current.value.phase === 'receiving' && '最近收包 ' + clock(current.value.last_activity_at),
+  view.value.progress?.detail || (current.value.phase === 'receiving' && '最近收包 ' + clock(current.value.last_activity_at)),
   data.value?.planned_delay_ms > 0 && '计划等待合计 ' + duration(elapsed(data.value.planned_delay_ms)),
 ].filter(Boolean).join(' · '))
 const attemptInfo = computed(() => {
@@ -319,8 +322,9 @@ async function copy(text, id) {
     copyTimer = setTimeout(() => { copied.value = null }, 1600)
   } catch { error.value = '复制失败，请选中文字复制。' }
 }
-async function endRequest() {
-  if (props.classic && !window.confirm('结束这次转发？是否重新发起请求由客户端决定。')) return
+async function endRequest(event) {
+  const key = props.item.timeline_key
+  if (!await confirmRequestStop(event.currentTarget, props.item) || current.value.timeline_key !== key) return
   stopError.value = ''
   try {
     await stopRequest(current.value)
