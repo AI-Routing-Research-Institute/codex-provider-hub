@@ -55,9 +55,9 @@ status = "verified"
 - `python -m unittest tests.test_request_timeline tests.test_session_attribution tests.test_conversation_turn_limit` 通过 68 项。
 - `node --check proxy_static/classic/app.js`、`node --test tests/local_proxy_requests.test.js`、`npm run build --prefix proxy_static` 和 `git diff --check` 均通过，前端专项测试 19 项。
 - 本地临时数据库和无头 Chrome 实测顶部与侧边导航下的 27 种窗口宽度（320–1600 像素），共 54 组布局均无溢出或错列。零值、缺失值、详情弹窗和结束确认操作正常。
-
 - `python -u -c "from scripts.team_policy import run_full_verification; run_full_verification()"` 通过。依赖安装、构建、JavaScript 语法检查和 Python、JavaScript 全量测试均通过，基线豁免 0 项，无新增失败。
+- 本地试用通过，提交 `0b82468` 的 pre-push 全量验证通过，基线豁免 0 项，无新增失败。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/132
