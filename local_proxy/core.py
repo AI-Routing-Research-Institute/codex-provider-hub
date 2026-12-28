@@ -6890,6 +6890,7 @@ async def _forward_request_with_lease(
     upstream_response: httpx.Response | None = None
     first_chunk: bytes | None = None
     stream: AsyncIterator[bytes] | None = None
+    denial_status: int | None = None
     final_error = "upstream_unavailable"
     final_summary: str | None = None
     upstream_model: str | None = None
@@ -7203,11 +7204,11 @@ async def _forward_request_with_lease(
                     )
             if (
                 retry_kind is not None
-                and snapshot.failover_enabled
+                and (snapshot.failover_enabled or upstream_response.status_code in (401, 402, 403))
                 and upstream_response.status_code >= 400
                 and upstream_response.status_code != 400
             ):
-                quota_kind, response_summary = await _response_retry_details(
+                failure_kind, response_summary = await _response_retry_details(
                     upstream_response,
                     on_bytes=note_response_bytes,
                 )
@@ -7220,9 +7221,11 @@ async def _forward_request_with_lease(
                     attempt_response_complete=lifecycle.attempt_response_complete,
                 )
                 retry_summary = response_summary
-                if quota_kind == "provider_quota_exhausted":
-                    retry_kind = quota_kind
-                    final_error = quota_kind
+                if failure_kind == "upstream_denied":
+                    denial_status = upstream_response.status_code
+                    retry_kind = failure_kind
+                elif snapshot.failover_enabled and failure_kind == "provider_quota_exhausted":
+                    retry_kind = failure_kind
             if retry_kind is None:
                 if upstream_response.is_stream_consumed:
                     first_chunk = upstream_response.content or None
@@ -7491,7 +7494,8 @@ async def _forward_request_with_lease(
         if lifecycle.stop_requested:
             raise asyncio.CancelledError
         can_retry = (
-            retry_kind is not None
+            denial_status is None
+            and retry_kind is not None
             and (
                 retry_kind == "request_item_id_repair"
                 or retry_policy.allows_attempt(attempt + 1)
@@ -7528,7 +7532,11 @@ async def _forward_request_with_lease(
         )
         if not can_retry:
             if retry_kind is not None:
-                if retry_kind != "request_item_id_repair" and not request_disconnected:
+                if (
+                    denial_status is None
+                    and retry_kind != "request_item_id_repair"
+                    and not request_disconnected
+                ):
                     router.record_outcome(
                         snapshot, transient_failure=True, policy=retry_policy,
                     )
@@ -7552,7 +7560,7 @@ async def _forward_request_with_lease(
                     outcome=(
                         "client_disconnected"
                         if request_disconnected
-                        else "exhausted"
+                        else "failed" if denial_status else "exhausted"
                     ),
                 )
             break
@@ -7639,13 +7647,16 @@ async def _forward_request_with_lease(
             attempt += 1
 
     if upstream_response is None or stream is None:
-        router.finish_request(snapshot, status_code=502, error=final_error)
+        status = denial_status or 502
+        outcome = "failed" if denial_status else "exhausted"
+        message = final_summary if denial_status else "当前供应商临时不可用，自动重试后仍未恢复"
+        router.finish_request(snapshot, status_code=status, error=final_error)
         await _debug_finish_async(
             lifecycle.request_debug,
             finished_at=time.time(),
             state="failed",
-            outcome="exhausted",
-            status_code=502,
+            outcome=outcome,
+            status_code=status,
             provider_id=snapshot.provider.provider_id,
             model=model,
             upstream_model=upstream_model,
@@ -7666,9 +7677,9 @@ async def _forward_request_with_lease(
             upstream_response_model=lifecycle.upstream_response_model,
             upstream_model_mismatch=lifecycle.upstream_model_mismatch,
             reasoning=reasoning,
-            status_code=502,
+            status_code=status,
             successful=False,
-            outcome="exhausted",
+            outcome=outcome,
             retry_count=max(0, attempt - 1),
             error_kind=final_error,
             error_summary=final_summary or _retry_kind_summary(final_error),
@@ -7682,8 +7693,8 @@ async def _forward_request_with_lease(
             attempt_response_complete=lifecycle.attempt_response_complete,
         )
         return JSONResponse(
-            status_code=502,
-            content={"error": {"message": "当前供应商临时不可用，自动重试后仍未恢复"}},
+            status_code=status,
+            content={"error": {"message": message}},
         )
 
     router.record_outcome(snapshot, transient_failure=False, policy=retry_policy)
@@ -9005,6 +9016,26 @@ async def _response_retry_summary(
     return summary
 
 
+def _explicit_denial(status: int, root: Any, excerpt: str) -> str | None:
+    """Only classify explicit refusals, not generic 403s or temporary pool quotas."""
+    if status not in (401, 402, 403):
+        return None
+    error = root.get("error", root) if isinstance(root, dict) else None
+    code = str(error.get("code") or "").lower() if isinstance(error, dict) else ""
+    reason = {
+        (401, "invalid_api_key"): "API Key 无效",
+        (402, "insufficient_balance"): "账户余额不足",
+        (403, "model_access_denied"): "无模型访问权限",
+        (403, "unsupported_client"): "客户端不符合供应商要求",
+    }.get((status, code))
+    detail = _extract_structured_retry_error_detail(excerpt)
+    if root is None and not excerpt.lstrip().startswith(("{", "[", "<")):
+        detail = _sanitize_retry_summary(excerpt)
+    if reason or (status == 403 and re.search(r"仅支持(?:最新)?官方交互式编程客户端", detail)):
+        return detail or reason
+    return None
+
+
 async def _response_retry_details(
     response: httpx.Response,
     *,
@@ -9027,6 +9058,9 @@ async def _response_retry_details(
         root = json.loads(excerpt) if excerpt else None
     except (TypeError, ValueError):
         root = None
+    denial = _explicit_denial(response.status_code, root, excerpt)
+    if denial:
+        return "upstream_denied", _sanitize_retry_summary(f"{label}：{denial}")
     if isinstance(root, dict):
         failure_root = root
         if not any(key in root for key in ("error", "status", "response")):
