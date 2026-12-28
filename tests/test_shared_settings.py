@@ -65,6 +65,34 @@ class FakeProfile:
 
 
 class SharedRuntimeCoordinatorTests(unittest.TestCase):
+    def test_menu_position_is_shared_and_only_valid_changes_are_saved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            path = shared_settings_path(root)
+            database = root / "cc-switch.db"
+            database.touch()
+            payload = {"port": 17890, "database_path": str(database)}
+            self.assertEqual(load_shared_settings(path)["menu_position"], "top")
+            path.write_text('{"menu_position": "unknown"}', encoding="utf-8")
+            store = SharedSettingsStore(path=path)
+            codex, claude = FakeProfile("codex"), FakeProfile("claude")
+            SharedRuntimeCoordinator(store, (codex, claude), active_port=17890)
+            self.assertEqual(codex.runtime_settings_snapshot()["menu_position"], "top")
+            result = codex.on_runtime_settings_changed({**payload, "menu_position": "side"})
+            self.assertFalse(result["restart_required"])
+            self.assertEqual(claude.runtime_settings_snapshot()["menu_position"], "side")
+            claude.on_runtime_settings_changed(payload)
+            self.assertEqual(load_shared_settings(path)["menu_position"], "side")
+            before = path.read_bytes()
+            for value in (None, False, [], {}, "bottom"):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "菜单栏位置"):
+                    codex.on_runtime_settings_changed({**payload, "menu_position": value})
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(codex.runtime_settings_snapshot()["menu_position"], "side")
+            claude.on_runtime_settings_changed({**payload, "menu_position": "top"})
+            self.assertEqual(load_shared_settings(path)["menu_position"], "top")
+            self.assertEqual(codex.runtime_settings_snapshot()["menu_position"], "top")
+
     def test_changes_from_either_profile_are_shared_and_refresh_both(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

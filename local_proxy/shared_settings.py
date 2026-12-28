@@ -28,6 +28,7 @@ APP_DATA_DIRECTORY_NAME = ".codex-local-proxy"
 SHARED_SETTINGS_VERSION = 3
 PROTOCOL_SETTINGS_VERSION = 1
 SERVICE_IDS = ("codex", "claude")
+MENU_POSITIONS = ("top", "side")
 UPSTREAM_TIMEOUT_MINUTES_MAX = 7 * 24 * 60
 
 
@@ -100,6 +101,7 @@ def default_shared_settings() -> dict[str, Any]:
         "schema_version": SHARED_SETTINGS_VERSION,
         "port": DEFAULT_PORT,
         "lan_access_enabled": False,
+        "menu_position": "top",
         "database_path": display_path(DEFAULT_DATABASE),
         "retry": RetryPolicy().as_public_dict(),
         "health_status_url": None,
@@ -156,6 +158,8 @@ def load_shared_settings(path: Path | None = None) -> dict[str, Any]:
     settings = default_shared_settings()
     if isinstance(payload.get("lan_access_enabled"), bool):
         settings["lan_access_enabled"] = payload["lan_access_enabled"]
+    if payload.get("menu_position") in MENU_POSITIONS:
+        settings["menu_position"] = payload["menu_position"]
 
     port = payload.get("port")
     if isinstance(port, int) and not isinstance(port, bool) and 1024 <= port <= 65535:
@@ -200,6 +204,8 @@ def _shared_settings_from_mapping(payload: dict[str, Any]) -> dict[str, Any]:
     settings = default_shared_settings()
     if isinstance(payload.get("lan_access_enabled"), bool):
         settings["lan_access_enabled"] = payload["lan_access_enabled"]
+    if payload.get("menu_position") in MENU_POSITIONS:
+        settings["menu_position"] = payload["menu_position"]
     port = payload.get("port")
     if isinstance(port, int) and not isinstance(port, bool) and 1024 <= port <= 65535:
         settings["port"] = port
@@ -386,11 +392,14 @@ class SharedSettingsStore:
         upstream_stream_idle_timeout_seconds: int | None,
         upstream_response_headers_timeout_seconds: int | None,
         lan_access_enabled: bool | None = None,
+        menu_position: str | None = None,
     ) -> None:
         with self._lock:
             candidate = dict(self._settings)
             if lan_access_enabled is not None:
                 candidate["lan_access_enabled"] = lan_access_enabled
+            if menu_position is not None:
+                candidate["menu_position"] = menu_position
             candidate.update(
                 port=port,
                 database_path=display_path(database_path),
@@ -467,6 +476,7 @@ class SharedRuntimeCoordinator:
         return {
             "configured_port": settings["port"],
             "active_port": self.active_port,
+            "menu_position": settings["menu_position"],
             "lan_access_enabled": settings["lan_access_enabled"],
             "active_lan_access_enabled": self.active_lan_access_enabled,
             "lan_proxy_urls": [f"http://{address}:{settings['port']}/v1" for address in self.lan_addresses]
@@ -584,6 +594,8 @@ class SharedRuntimeCoordinator:
         lan_access_enabled = payload.get("lan_access_enabled", current_settings["lan_access_enabled"])
         if type(lan_access_enabled) is not bool:
             raise ValueError("局域网访问设置必须是布尔值")
+        if "menu_position" in payload and payload["menu_position"] not in MENU_POSITIONS:
+            raise ValueError("菜单栏位置必须是 top 或 side")
         source, loaded = self._prepare_database(database_value)
         with self._lock:
             self.settings_store.replace_runtime(
@@ -591,6 +603,7 @@ class SharedRuntimeCoordinator:
                 database_path=source,
                 health_status_url=health_url,
                 lan_access_enabled=lan_access_enabled,
+                menu_position=payload.get("menu_position"),
                 upstream_stream_idle_timeout_seconds=stream_idle_timeout_seconds,
                 upstream_response_headers_timeout_seconds=response_headers_timeout_seconds,
             )

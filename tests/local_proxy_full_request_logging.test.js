@@ -19,6 +19,7 @@ test("classic full logging loads and saves both values and hides unsupported set
       return nodes.get(selector);
     } },
     latestStatus: null, latestRuntimeSettings: null, savedRuntime: null,
+    runtimeMenuPosition: {}, updateViewOverflow() {},
     runtimeForm: { querySelectorAll: () => [] }, runtimeSnapshot: () => "[]", setFormStatus() {},
     window: { location: { origin: "http://localhost" } }, text() {},
     runtimeHealthUrlInput: { value: "" }, runtimePortInput: { value: "17890" },

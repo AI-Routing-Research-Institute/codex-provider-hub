@@ -11,19 +11,33 @@ const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const source = fs.readFileSync(path.join(root, "app.js"), "utf8");
 const styles = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 
-test("classic conversion setting sends the selected value when the API advertises support", () => {
-  const payloadFunction = source.slice(source.indexOf("function runtimePayloadFromForm()"), source.indexOf("function renderRuntimeSettingsSummary()"));
+function runtimeContext() {
+  const app = { dataset: {} };
   const context = vm.createContext({
+    document: { querySelector: selector => selector === ".app-window" ? app : { toggleAttribute() {} } },
     uiConfig: { features: { deepseek_compatibility: true } },
     runtimeHealthUrlInput: { value: "" }, runtimeLanAccessInput: { checked: false }, runtimePortInput: { value: "17890" },
     runtimeDatabaseInput: { value: "source.db" },
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
     timeoutSecondsFromEditor: () => 300,
+    runtimeMenuPosition: { value: "top" },
     runtimeShowMonitorManagementInput: { checked: true },
     runtimeDeepseekCompatibilityInput: { checked: false },
+    runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
+    runtimeConversationTurnLimitInput: {}, runtimeFullRequestLoggingInput: {},
+    runtimeForm: { querySelectorAll: () => [] },
+    latestStatus: null, latestRuntimeSettings: null, savedRuntime: null,
+    window: { location: { origin: "http://localhost" } },
+    updateViewOverflow() {}, setTimeoutEditor() {}, setFormStatus() {}, text() {},
+    runtimeSnapshot: () => context.runtimeMenuPosition.value,
   });
-  vm.runInContext(payloadFunction, context);
+  vm.runInContext(source.slice(source.indexOf("function runtimePayloadFromForm()"), source.indexOf("async function readRuntimeSettings(")), context);
+  return context;
+}
+
+test("classic conversion setting sends the selected value when the API advertises support", () => {
+  const context = runtimeContext();
   for (const enabled of [false, true, false]) {
     context.runtimeDeepseekCompatibilityInput.checked = enabled;
     assert.equal(context.runtimePayloadFromForm().deepseek_compatibility_enabled, enabled);
@@ -33,6 +47,37 @@ test("classic conversion setting sends the selected value when the API advertise
   assert.equal(context.runtimePayloadFromForm().deepseek_compatibility_enabled, undefined);
   assert.equal(context.runtimePayloadFromForm().show_monitor_management, true);
   assert.match(styles, /\.setting-row\[hidden\]\s*\{\s*display:\s*none;/);
+});
+
+test("menu position stays unchanged until the server accepts the settings", async () => {
+  const context = runtimeContext();
+  const layout = context.document.querySelector(".app-window").dataset;
+  const saved = { configured_port: 17890, database_path: "source.db" };
+  const submitted = [];
+  Object.assign(context, {
+    controlUrl: path => path, CONTROL_HEADER: {}, renderedListSignature: null,
+    readStatus() {}, readHealthStatus() {}, showToast() {},
+    fetch: async (url, options) => {
+      const { menu_position } = JSON.parse(options.body);
+      submitted.push(menu_position);
+      return { ok: submitted.length > 1, json: async () => ({ ...saved, menu_position }) };
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf("async function saveRuntimeSettings("), source.indexOf("async function copyDataDirectory(")), context);
+  context.renderRuntimeSettings(saved);
+  assert.equal(layout.menuPosition, "top");
+  context.runtimeMenuPosition.value = "side";
+  context.renderRuntimeSettingsSummary();
+  assert.equal(layout.menuPosition, "top");
+  context.renderRuntimeSettings(context.latestRuntimeSettings);
+  assert.equal(context.runtimeMenuPosition.value, "top");
+  context.runtimeMenuPosition.value = "side";
+  await context.saveRuntimeSettings({ preventDefault() {} });
+  assert.equal(layout.menuPosition, "top");
+  assert.equal(context.runtimeMenuPosition.value, "side");
+  await context.saveRuntimeSettings({ preventDefault() {} });
+  assert.deepEqual(submitted, ["side", "side"]);
+  assert.equal(layout.menuPosition, "side");
 });
 
 test("runtime settings omit the console selector and save in place even with an old response", async () => {

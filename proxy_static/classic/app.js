@@ -183,6 +183,9 @@ let failoverSaving = false;
 const footerMessage = document.querySelector("#footer-message");
 const retryForm = document.querySelector("#retry-form");
 const runtimeForm = document.querySelector("#runtime-form");
+const runtimeMenuPosition = runtimeForm.elements.namedItem("menu-position");
+const pageMenu = document.querySelector("#page-menu");
+const openPageMenu = document.querySelector("#open-page-menu");
 const runtimeLanAccessInput = document.querySelector("#runtime-lan-access");
 const runtimePortInput = document.querySelector("#runtime-port");
 const runtimeDatabaseInput = document.querySelector("#runtime-database-path");
@@ -1492,6 +1495,7 @@ function runtimePayloadFromForm() {
     ...(uiConfig.features.status_upload === true
       ? { show_status_upload: runtimeShowStatusUploadInput.checked }
       : {}),
+    menu_position: runtimeMenuPosition.value,
     show_monitor_management: runtimeShowMonitorManagementInput.checked,
     ...(uiConfig.features.deepseek_compatibility === true
       ? { deepseek_compatibility_enabled: runtimeDeepseekCompatibilityInput.checked }
@@ -1525,6 +1529,8 @@ function renderRuntimeSettings(settings) {
   const lanAddresses = document.querySelector("#runtime-lan-addresses");
   if (lanAddresses) lanAddresses.textContent = (settings.lan_proxy_urls || []).join(" · ");
   latestRuntimeSettings = settings;
+  runtimeMenuPosition.value = settings.menu_position === "side" ? "side" : "top";
+  document.querySelector(".app-window").dataset.menuPosition = runtimeMenuPosition.value;
   runtimeShowMonitorManagementInput.checked = settings.show_monitor_management !== false;
   document.querySelector('[data-view="monitor"]')?.toggleAttribute(
     "hidden",
@@ -1534,6 +1540,7 @@ function renderRuntimeSettings(settings) {
     && document.querySelector(".view-tab.active")?.dataset.view === "monitor") {
     switchView("providers");
   }
+  updateViewOverflow();
   runtimePortInput.value = String(settings.configured_port ?? settings.active_port ?? "");
   runtimeDatabaseInput.value = settings.database_path || "~/.cc-switch/cc-switch.db";
   runtimeHealthUrlInput.value = settings.health_status_url || "";
@@ -2483,6 +2490,7 @@ function switchView(viewName, { persist = true } = {}) {
 }
 
 function updateViewOverflow() {
+  pageMenu.toggleAttribute("popover", openPageMenu.offsetWidth > 0);
   const activeTab = document.querySelector(".view-tab.active");
   const more = document.querySelector("#more-pages");
   more.classList.toggle("active", !activeTab?.offsetWidth);
@@ -3384,6 +3392,9 @@ function closeProviderHealthPopover() {
 }
 
 const providerPaths = {
+ menu:'M3 6h18M3 12h18M3 18h18',
+ panelTop:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 9h18',
+ panelSide:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18',
  time:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2',
  pulse:'M2 12h5l3-8 4 16 3-8h5',
  shield:'M12 2 3.5 5v6c0 6 4 9 8.5 11 4.5-2 8.5-5 8.5-11V5L12 2ZM8.5 11.5l2.5 2.6 5-5',
@@ -5428,7 +5439,10 @@ document.querySelector("#shutdown-button").addEventListener("click", shutdownPro
 document.querySelector("#update-check-button").addEventListener("click", checkForUpdate);
 document.querySelector("#update-apply-button").addEventListener("click", applyUpdate);
 for (const button of document.querySelectorAll(".view-tab")) {
-  button.addEventListener("click", () => switchView(button.dataset.view));
+  button.addEventListener("click", () => {
+    if (pageMenu.hasAttribute("popover")) pageMenu.hidePopover();
+    switchView(button.dataset.view);
+  });
 }
 for (const control of retryForm.querySelectorAll("input, select")) {
   control.addEventListener("change", renderSettingsSummary);
