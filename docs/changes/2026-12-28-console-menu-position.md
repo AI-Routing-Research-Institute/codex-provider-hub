@@ -60,4 +60,4 @@ headline = "控制台可在显示偏好中选择顶部菜单或左侧菜单，�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/131

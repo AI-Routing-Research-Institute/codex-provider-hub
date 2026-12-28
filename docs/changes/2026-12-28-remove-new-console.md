@@ -64,4 +64,4 @@ Codex、Claude Code 与独立控制台只提供经典界面，运行设置不再
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/131
