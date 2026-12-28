@@ -50,4 +50,4 @@ major：2.0 将原有字面量 * 映射改为供应商默认值，升级前应�
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/133
