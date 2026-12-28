@@ -20,6 +20,7 @@ from local_proxy.control_ui import CONTROL_ASSET_DIR, CONTROL_INDEX, resolve_con
 from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
 from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
+from local_proxy.protocols.responses_history import ConversationTurnLimit
 from local_proxy.masking import MaskingService, safe_label
 from local_proxy.core import (
     RECOVERY_HISTORY_API_LIMIT,
@@ -385,10 +386,9 @@ def create_unified_proxy_app(
             session_name_resolver=profile.session_name_resolver,
             input_item_id_compatibility_store=profile.input_item_id_compatibility_store,
             session_request_coordinator=session_request_coordinators[profile.service_id],
-            conversation_turn_limit_enabled=(
-                profile.service_id == "codex"
-                and runtime_timeouts is not None
-                and runtime_timeouts.get("conversation_turn_limit_enabled") is True
+            conversation_turn_limit=(
+                ConversationTurnLimit.from_settings(runtime_timeouts)
+                if profile.service_id == "codex" else None
             ),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,

@@ -199,6 +199,8 @@ const runtimeShowStatusUploadInput = document.querySelector("#runtime-show-statu
 const runtimeShowMonitorManagementInput = document.querySelector("#runtime-show-monitor-management");
 const runtimeDeepseekCompatibilityInput = document.querySelector("#runtime-deepseek-compatibility");
 const runtimeConversationTurnLimitInput = document.querySelector("#runtime-conversation-turn-limit");
+const runtimeTurnCount = document.querySelector("#runtime-turn-count");
+const runtimeTurnMode = document.querySelector("#runtime-turn-mode");
 const runtimeFullRequestLoggingInput = document.querySelector("#runtime-full-request-logging");
 const themeButton = document.querySelector("#theme-button");
 const themeMenu = document.querySelector("#theme-menu");
@@ -1501,12 +1503,36 @@ function runtimePayloadFromForm() {
       ? { deepseek_compatibility_enabled: runtimeDeepseekCompatibilityInput.checked }
       : {}),
     ...(uiConfig.features.conversation_turn_limit === true
-      ? { conversation_turn_limit_enabled: runtimeConversationTurnLimitInput.checked }
+      ? {
+        conversation_turn_limit_enabled: runtimeConversationTurnLimitInput.checked,
+        conversation_turn_limit_count: Number(runtimeTurnCount.value),
+        conversation_turn_limit_mode: runtimeTurnMode.value,
+      }
       : {}),
     ...(uiConfig.features.full_request_logging === true
       ? { full_request_logging_enabled: runtimeFullRequestLoggingInput.checked }
       : {}),
   };
+}
+
+function syncTurnLimitEditor() {
+  const enabled = uiConfig.features.conversation_turn_limit === true && runtimeConversationTurnLimitInput.checked;
+  document.querySelector("#runtime-turn-count-row").hidden = !enabled;
+  document.querySelector("#runtime-turn-mode-row").hidden = !enabled;
+  runtimeTurnCount.disabled = !enabled;
+  runtimeTurnMode.disabled = !enabled;
+  const count = Number(runtimeTurnCount.value);
+  const valid = Number.isSafeInteger(count) && count > 0;
+  if (!enabled && !valid) runtimeTurnCount.value = String(latestRuntimeSettings?.conversation_turn_limit_count ?? 99);
+  const hint = document.querySelector("#runtime-turn-hint");
+  if (!valid) {
+    hint.textContent = "请输入大于 0 的整数。";
+  } else if (runtimeTurnMode.value === "compact") {
+    const when = count === 1 ? "从首次请求起" : `历史达到 ${count - 1} 轮时`;
+    hint.textContent = `${when}，通过调高回复中的总 Token 数提示 Codex 压缩。代理保留真实用量，客户端统计可能偏高。压缩失败时不会删除历史。`;
+  } else {
+    hint.textContent = `普通和压缩请求只发送最近 ${count} 轮，较早的内容和工具结果会被移除，压缩摘要也会丢失这部分上下文。`;
+  }
 }
 
 function renderRuntimeSettingsSummary() {
@@ -1558,6 +1584,11 @@ function renderRuntimeSettings(settings) {
   runtimeShowStatusUploadInput.checked = settings.show_status_upload !== false;
   runtimeDeepseekCompatibilityInput.checked = settings.deepseek_compatibility_enabled === true;
   runtimeConversationTurnLimitInput.checked = settings.conversation_turn_limit_enabled === true;
+  if (uiConfig.features.conversation_turn_limit === true) {
+    runtimeTurnCount.value = String(settings.conversation_turn_limit_count ?? 99);
+    runtimeTurnMode.value = settings.conversation_turn_limit_mode === "compact" ? "compact" : "delete";
+    syncTurnLimitEditor();
+  }
   runtimeFullRequestLoggingInput.checked = settings.full_request_logging_enabled === true;
   const debugError = document.querySelector("#runtime-request-debug-error");
   if (debugError) {
@@ -5604,6 +5635,9 @@ for (const control of retryForm.querySelectorAll("input, select")) {
   control.addEventListener("change", renderSettingsSummary);
 }
 retryForm.addEventListener("submit", saveRetrySettings);
+runtimeConversationTurnLimitInput.addEventListener("change", syncTurnLimitEditor);
+runtimeTurnCount.addEventListener("input", syncTurnLimitEditor);
+runtimeTurnMode.addEventListener("change", syncTurnLimitEditor);
 for (const control of runtimeForm.querySelectorAll("input, select")) {
   control.addEventListener("input", () => {
     renderRuntimeSettingsSummary();

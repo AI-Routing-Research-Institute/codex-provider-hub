@@ -683,7 +683,7 @@
     background:var(--field); border:1px solid var(--line-strong); color:var(--ink); border-radius:9px;
     height:37px; font-size:14px; padding:0 12px; min-width:0;
   }
-  .pref #runtime-port { width:136px; flex:none }
+  .pref #runtime-port,.pref #runtime-turn-count { width:136px; flex:none }
   .pref input:focus-visible { border-color:var(--accent); box-shadow:0 0 0 3px #9cabff17 }
   .pref .setting-control-with-action { width:min(50%,465px); flex:none; align-items:center; grid-template-columns:minmax(0,1fr) auto }
   .pref .setting-path-value { max-width:60%; min-width:0; align-items:center }

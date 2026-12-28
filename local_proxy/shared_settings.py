@@ -22,6 +22,7 @@ from local_proxy.core import (
 )
 from local_proxy.paths import display_path, resolve_user_path
 from local_proxy.network_access import local_lan_addresses
+from local_proxy.protocols.responses_history import TURN_LIMIT_DEFAULTS, turn_limit_preferences
 
 
 APP_DATA_DIRECTORY_NAME = ".codex-local-proxy"
@@ -127,7 +128,7 @@ def default_protocol_settings() -> dict[str, Any]:
         "show_status_upload": True,
         "show_monitor_management": True,
         "deepseek_compatibility_enabled": False,
-        "conversation_turn_limit_enabled": False,
+        **TURN_LIMIT_DEFAULTS,
         "full_request_logging_enabled": False,
     }
 
@@ -289,9 +290,7 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
     compatibility = payload.get("deepseek_compatibility_enabled")
     if isinstance(compatibility, bool):
         settings["deepseek_compatibility_enabled"] = compatibility
-    turn_limit = payload.get("conversation_turn_limit_enabled")
-    if isinstance(turn_limit, bool):
-        settings["conversation_turn_limit_enabled"] = turn_limit
+    settings.update(turn_limit_preferences(payload))
     full_logging = payload.get("full_request_logging_enabled")
     if isinstance(full_logging, bool):
         settings["full_request_logging_enabled"] = full_logging
@@ -345,9 +344,7 @@ def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
     compatibility = settings.get("deepseek_compatibility_enabled")
     if isinstance(compatibility, bool):
         normalized["deepseek_compatibility_enabled"] = compatibility
-    turn_limit = settings.get("conversation_turn_limit_enabled")
-    if isinstance(turn_limit, bool):
-        normalized["conversation_turn_limit_enabled"] = turn_limit
+    normalized.update(turn_limit_preferences(settings))
     full_logging = settings.get("full_request_logging_enabled")
     if isinstance(full_logging, bool):
         normalized["full_request_logging_enabled"] = full_logging
@@ -583,12 +580,8 @@ class SharedRuntimeCoordinator:
             and not isinstance(payload["deepseek_compatibility_enabled"], bool)
         ):
             raise ValueError("DeepSeek 兼容转换设置必须是布尔值")
-        if (
-            service_id == "codex"
-            and "conversation_turn_limit_enabled" in payload
-            and not isinstance(payload["conversation_turn_limit_enabled"], bool)
-        ):
-            raise ValueError("历史对话轮次限制设置必须是布尔值")
+        if service_id == "codex":
+            turn_limit_preferences(payload, strict=True)
         if "full_request_logging_enabled" in payload and not isinstance(payload["full_request_logging_enabled"], bool):
             raise ValueError("完整请求日志设置必须是布尔值")
         lan_access_enabled = payload.get("lan_access_enabled", current_settings["lan_access_enabled"])

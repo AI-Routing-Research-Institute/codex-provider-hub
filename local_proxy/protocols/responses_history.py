@@ -4,10 +4,53 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 
 CONVERSATION_TURN_LIMIT = 99
+TURN_LIMIT_DEFAULTS = {
+    "conversation_turn_limit_enabled": False,
+    "conversation_turn_limit_count": CONVERSATION_TURN_LIMIT,
+    "conversation_turn_limit_mode": "delete",
+}
+
+
+def turn_limit_preferences(values: Mapping[str, Any], *, strict: bool = False) -> dict[str, Any]:
+    """Keep partial updates partial. Ignore corrupt saved values, reject invalid API writes."""
+    result = {}
+    for key in TURN_LIMIT_DEFAULTS:
+        if key not in values:
+            continue
+        value = values[key]
+        if key == "conversation_turn_limit_enabled":
+            valid = isinstance(value, bool)
+            message = "历史对话轮次限制设置必须是布尔值"
+        elif key == "conversation_turn_limit_count":
+            valid = type(value) is int and 1 <= value <= 2**53 - 1
+            message = "历史轮次上限必须是正整数"
+        else:
+            valid = value in ("compact", "delete")
+            message = "历史处理方式必须是自动压缩或自动删除"
+        if valid:
+            result[key] = value
+        elif strict:
+            raise ValueError(message)
+    return result
+
+
+@dataclass(frozen=True)
+class ConversationTurnLimit:
+    count: int
+    mode: str
+
+    @classmethod
+    def from_settings(cls, settings: Mapping[str, Any] | None) -> ConversationTurnLimit | None:
+        if not settings or settings.get("conversation_turn_limit_enabled") is not True:
+            return None
+        values = {**TURN_LIMIT_DEFAULTS, **turn_limit_preferences(settings)}
+        return cls(values["conversation_turn_limit_count"], values["conversation_turn_limit_mode"])
+
 
 # Client-executed tools have separate call/result items. Hosted tools are
 # self-contained assistant items and do not need a synthetic result.
@@ -98,8 +141,10 @@ def count_conversation_turns(items: list[Any]) -> int:
                for index, role in enumerate(roles))
 
 
-def limit_conversation_history(payload: bytes, headers: Mapping[str, str]) -> bytes | None:
-    """Drop old history from the sending copy, keeping at most 99 assistant runs.
+def limit_conversation_history(
+    payload: bytes, headers: Mapping[str, str], limit: int = CONVERSATION_TURN_LIMIT,
+) -> bytes | None:
+    """Drop old history from the sending copy, keeping the newest assistant runs.
 
     Keep system/developer instructions and the question preceding the retained
     replies. Unknown items are preserved as opaque boundaries. Compaction uses
@@ -110,7 +155,7 @@ def limit_conversation_history(payload: bytes, headers: Mapping[str, str]) -> by
         return None
     result = None
     while True:
-        trimmed = _trim_conversation_root(root)
+        trimmed = _trim_conversation_root(root, limit)
         if trimmed is None:
             return result
         # Removing a duplicate id can resolve a previously ambiguous reference
@@ -118,14 +163,14 @@ def limit_conversation_history(payload: bytes, headers: Mapping[str, str]) -> by
         result = trimmed
 
 
-def _trim_conversation_root(root: dict[str, Any]) -> bytes | None:
+def _trim_conversation_root(root: dict[str, Any], limit: int) -> bytes | None:
     items = root["input"]
     roles = _history_roles(items)
     starts = [index for index, role in enumerate(roles)
               if role == "assistant" and (index == 0 or roles[index - 1] != "assistant")]
-    if len(starts) <= CONVERSATION_TURN_LIMIT:
+    if len(starts) <= limit:
         return None
-    cutoff = starts[-CONVERSATION_TURN_LIMIT]
+    cutoff = starts[-limit]
     # Keep the concrete question, so removing its old reference cannot also
     # discard the only copy of the question from the outgoing request.
     question = next((index for index in range(cutoff - 1, -1, -1)

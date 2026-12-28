@@ -32,6 +32,7 @@ hidden_imports = [
 ]
 control_assets = ROOT / "proxy_static" / "dist" / "static" / "assets"
 data_files = [
+    (str(ROOT / "local_proxy" / "codex_model_limits.json"), "local_proxy"),
     (str(ROOT / "proxy_static" / "classic"), "proxy_static/classic"),
     (str(control_assets / "classic-features.js"), "proxy_static/dist/static/assets"),
     (str(control_assets / "classic-features.css"), "proxy_static/dist/static/assets"),

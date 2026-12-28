@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +9,7 @@ from unittest import mock
 import httpx
 
 from local_proxy import claude_profile, codex_profile
-from local_proxy.core import ProviderRouter, ProxyProvider, RetryPolicy, create_proxy_app
+from local_proxy.core import ProviderRouter, ProxyProvider, RetryPolicy, UsageStore, create_proxy_app
 from local_proxy.protocols.deepseek_dsml import DeepSeekDSMLProtocol
 from local_proxy.protocols.responses_history import (
     CONVERSATION_TURN_LIMIT, count_conversation_turns, limit_conversation_history,
@@ -211,6 +212,114 @@ class ConversationForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(client.aclose)
         return client
 
+    async def test_delete_mode_uses_custom_limit_for_both_routes(self):
+        captured = []
+        def handle(request):
+            captured.append(json.loads(request.content))
+            return httpx.Response(200, json={"usage": {"total_tokens": 7}})
+        settings = {"conversation_turn_limit_enabled": True, "conversation_turn_limit_mode": "delete"}
+        for unified in (False, True):
+            client = await self.make_client(handle, settings=settings, unified=unified)
+            for path in ("/v1/responses", "/v1/responses/compact"):
+                for count in (1, 5, 110):
+                    settings["conversation_turn_limit_count"] = count
+                    response = await client.post(path, json=history(112))
+                    self.assertEqual(response.json()["usage"]["total_tokens"], 7)
+                    items = captured[-1]["input"]
+                    self.assertEqual(count_conversation_turns(items), count)
+                    self.assertEqual(items[2]["id"], f"r{112 - count}")
+
+    async def test_signal_on_98_preserves_usage_debug_and_model_before_mapping(self):
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"type":"response.output_text.delta","delta":"ok"}\r\n\r\n'
+                yield b'event: response.completed\r\ndata: {"type":"response.com'
+                yield b'pleted","response":{"usage":{"input_tokens":12,"output_tokens":3,"total_'
+                yield b'tokens":15}}}\r\n\r\n'
+
+        seen = []
+        def handle(request):
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, headers={"content-type": "text/event-stream; charset=utf-8"}, stream=Stream())
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"CODEX_HOME": directory}):
+            root = Path(directory)
+            usage = UsageStore(root / "usage.db")
+            debug = RequestDebugStore(root / "debug.db")
+            settings = {"conversation_turn_limit_enabled": True, "conversation_turn_limit_mode": "compact",
+                        "full_request_logging_enabled": True}
+            client = await self.make_client(handle, settings=settings, debug=debug, usage_store=usage,
+                                            model_mappings={"gpt-6.2-sol": "gpt-5.5"})
+            for count, expected in ((97, 15), (98, 450000), (100, 450000), (1, 15)):
+                response = await client.post("/v1/responses", json={**history(count), "model": "gpt-6.2-sol"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(seen[-1]["model"], "gpt-5.5")
+                self.assertEqual(count_conversation_turns(seen[-1]["input"]), count)
+                actual = json.loads(response.content.split(b"data: ")[-1])
+                self.assertEqual(actual["response"]["usage"],
+                                 {"input_tokens": 12, "output_tokens": 3, "total_tokens": expected})
+                attempt = debug.get(debug.list()[0]["debug_id"])["attempts"][0]
+                self.assertIn('"total_tokens":15', attempt["response_body"]["text"])
+                self.assertEqual(attempt["forwarded_body"]["text"], response.text)
+            self.assertEqual(usage.summary("all")["total"]["total_tokens"], 60)
+            self.assertEqual(usage.summary("all")["total"]["estimated_requests"], 0)
+
+    async def test_compaction_never_signals_or_trims_and_settings_reload_only_at_threshold(self):
+        settings = {"conversation_turn_limit_enabled": True, "conversation_turn_limit_mode": "compact",
+                    "conversation_turn_limit_count": 3}
+        raw = b'{"object":"response","status":"completed","usage":{"total_tokens":10}}'
+        seen = []
+        def handle(request):
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, headers={"content-type": "application/json"}, content=raw)
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"CODEX_HOME": directory}):
+            config = Path(directory) / "config.toml"
+            for unified in (False, True):
+                client = await self.make_client(handle, settings=settings, unified=unified)
+                cases = [
+                    ("/v1/responses/compact", {}, history(4)),
+                    ("/v1/responses", {"X-Codex-Turn-Metadata": '{"request_kind":"compaction"}'}, history(4)),
+                    ("/v1/responses", {}, {**history(4), "client_metadata": {"request_kind": "compaction"}}),
+                    ("/v1/responses", {}, {**history(4), "client_metadata": {
+                        "x-codex-turn-metadata": '{"request_kind":"compaction"}'}}),
+                    ("/v1/responses", {}, history(1)),
+                    ("/v1/responses", {}, {"input": "text"}),
+                ]
+                if unified:
+                    cases.append(("/v1/messages", {}, history(5)))
+                with mock.patch("local_proxy.core.compaction_threshold") as resolve:
+                    for path, headers, body in cases:
+                        result = await client.post(path, headers=headers, json=body)
+                        self.assertEqual(result.content, raw)
+                        self.assertEqual(seen[-1], body)
+                    resolve.assert_not_called()
+                for limit in (90, 123):
+                    config.write_text(f"model_auto_compact_token_limit = {limit}", encoding="utf8")
+                    result = await client.post("/v1/responses", json=history(2))
+                    self.assertEqual(result.json()["usage"]["total_tokens"], limit)
+                settings["conversation_turn_limit_enabled"] = False
+                self.assertEqual((await client.post("/v1/responses", json=history(4))).content, raw)
+                settings["conversation_turn_limit_enabled"] = True
+
+    async def test_compact_retry_keeps_original_settings_until_next_request(self):
+        settings = {"conversation_turn_limit_enabled": True, "conversation_turn_limit_mode": "compact",
+                    "conversation_turn_limit_count": 3}
+        seen = []
+        def handle(request):
+            seen.append(request.content)
+            if len(seen) == 1:
+                settings.update(conversation_turn_limit_mode="delete", conversation_turn_limit_count=1)
+                return httpx.Response(503, content=b"retry")
+            return httpx.Response(200, json={"usage": {"total_tokens": 10}})
+        client = await self.make_client(handle, settings=settings, retry_policy=RetryPolicy(max_attempts=2, delay_seconds=0))
+        with mock.patch("local_proxy.core.compaction_threshold", return_value=90) as resolve:
+            for expected in (90, 10):
+                result = await client.post("/v1/responses", json=history(2))
+                self.assertEqual(result.json()["usage"]["total_tokens"], expected)
+            resolve.assert_called_once_with("gpt-test")
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(count_conversation_turns(json.loads(seen[2])["input"]), 1)
+
     async def test_toggle_off_and_legacy_settings_preserve_exact_bytes_on_both_routes(self):
         for unified in (False, True):
             captured = []
@@ -387,6 +496,20 @@ class ConversationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     reloaded = build()
                     self.addCleanup(reloaded.request_debug_store.close)
                     self.assertIs(reloaded.runtime_metadata()["conversation_turn_limit_enabled"], enabled)
+                    self.assertEqual(reloaded.runtime_metadata()["conversation_turn_limit_count"], 99)
+                    self.assertEqual(reloaded.runtime_metadata()["conversation_turn_limit_mode"], "delete")
+                for count, mode in ((1, "delete"), (123, "compact")):
+                    custom = {"conversation_turn_limit_count": count, "conversation_turn_limit_mode": mode}
+                    response = await client.post("/control/codex/api/runtime-settings",
+                        json={**payload, **custom}, headers={"X-Local-Proxy-Control": "1"})
+                    self.assertEqual(response.status_code, 200)
+                    reloaded = build()
+                    self.addCleanup(reloaded.request_debug_store.close)
+                    for key, value in custom.items():
+                        self.assertEqual(response.json()[key], value)
+                        self.assertEqual(load_protocol_settings(path)[key], value)
+                        self.assertEqual(reloaded.runtime_metadata()[key], value)
+                    self.assertTrue(reloaded.runtime_metadata()["conversation_turn_limit_enabled"])
                 for visible in (False, True):
                     response = await client.post("/control/codex/api/runtime-settings",
                         json={**payload, "show_monitor_management": visible}, headers={"X-Local-Proxy-Control": "1"})
@@ -394,6 +517,17 @@ class ConversationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(response.json()["show_monitor_management"], visible)
                     self.assertIs(load_protocol_settings(path)["show_monitor_management"], visible)
                 before = shared.snapshot(), path.read_bytes()
+                for key, invalid_values in (
+                    ("conversation_turn_limit_count", (None, 0, -1, 2.5, True, "10", [], {}, 2**53)),
+                    ("conversation_turn_limit_mode", (None, True, "invalid", 1, [], {})),
+                ):
+                    for value in invalid_values:
+                        response = await client.post("/control/codex/api/runtime-settings",
+                            json={**payload, "port": 18888, key: value}, headers={"X-Local-Proxy-Control": "1"})
+                        self.assertEqual(response.status_code, 422, (key, value))
+                        with self.assertRaises(ValueError):
+                            codex.apply_runtime_preferences({key: value})
+                        self.assertEqual((shared.snapshot(), path.read_bytes()), before)
                 for invalid in (None, "true", "false", 0, 1, [], {}):
                     response = await client.post("/control/codex/api/runtime-settings",
                         json={**payload, "port": 18888, "conversation_turn_limit_enabled": invalid},
@@ -410,8 +544,11 @@ class ConversationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((shared.snapshot(), path.read_bytes()), before)
                     with self.assertRaises(ValueError):
                         codex.apply_runtime_preferences({"show_monitor_management": invalid})
-                coordinator.apply_runtime_settings("claude", {**payload, "conversation_turn_limit_enabled": False})
+                coordinator.apply_runtime_settings("claude", {**payload, "conversation_turn_limit_enabled": False,
+                    "conversation_turn_limit_count": 10, "conversation_turn_limit_mode": "delete"})
                 self.assertTrue(codex.runtime_metadata()["conversation_turn_limit_enabled"])
+                self.assertEqual(codex.runtime_metadata()["conversation_turn_limit_count"], 123)
+                self.assertEqual(codex.runtime_metadata()["conversation_turn_limit_mode"], "compact")
                 codex.apply_runtime_preferences({"reasoning_history_limit_enabled": True, "tool_history_limit_count": 1})
                 self.assertEqual(path.read_bytes(), before[1])
             for invalid in ("false", 1, None):

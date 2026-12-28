@@ -22,10 +22,13 @@ def _relationship_context(value: Any) -> dict[str, str]:
     }}
 
 
-def default_session_index_path() -> Path:
+def codex_home() -> Path:
     configured_home = os.environ.get("CODEX_HOME", "").strip()
-    codex_home = Path(configured_home).expanduser() if configured_home else Path.home() / ".codex"
-    return codex_home / "session_index.jsonl"
+    return Path(configured_home).expanduser() if configured_home else Path.home() / ".codex"
+
+
+def default_session_index_path() -> Path:
+    return codex_home() / "session_index.jsonl"
 
 
 def _session_key(thread_id: str) -> str:
