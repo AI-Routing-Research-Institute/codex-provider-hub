@@ -9,6 +9,7 @@ from typing import Any, Mapping
 METADATA_HEADER = "x-codex-turn-metadata"
 MAX_METADATA_CHARS = 32 * 1024
 CONTEXT_FIELDS = (
+    "client_hint",
     "thread_id", "thread_source", "turn_trigger", "request_kind", "parent_thread_id",
     "forked_from_thread_id", "root_thread_id", "root_session_name",
     "parent_session_name", "agent_name", "agent_path", "agent_nickname",

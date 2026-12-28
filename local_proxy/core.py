@@ -2971,7 +2971,9 @@ def _rewrite_request_model(
         if not isinstance(root, dict) or not isinstance(root.get("model"), str):
             return payload
         local_model = root["model"].strip()
-        upstream_model = target.get(local_model)
+        if not local_model:
+            return payload
+        upstream_model = target.get(local_model, target.get("*"))
         if not isinstance(upstream_model, str) or not upstream_model.strip():
             return payload
         upstream_model = upstream_model.strip()
@@ -6001,6 +6003,8 @@ def _public_requests(
         item = dict(raw)
         thread_id = item.pop("_thread_id", None)
         context = item.pop("_session_context", {})
+        if context.get("client_hint"):
+            item["client_hint"] = context["client_hint"]
         current_name = history_session_names.get(thread_id)
         if current_name:
             item["session_name"] = current_name
@@ -6667,6 +6671,10 @@ async def _forward_request_with_lease(
     masking_service_id: str = "codex",
 ):
     context = {**request_context(request.headers), **getattr(request.state, "client_source", {})}
+    # Store only explicit client hints, never raw headers. Generic CLI can be either mode.
+    origin = request.headers.get("originator", "").casefold()
+    if origin in {"codex-tui", "codex_exec", "codex-exec"}:
+        context["client_hint"] = origin
     try:
         snapshot = router.begin_request(
             thread_id=thread_id,
@@ -7731,6 +7739,8 @@ async def _forward_request_with_lease(
             request_body,
             upstream_path,
         )
+    # Without failover a 404 streams straight through; retain a bounded prefix for diagnostics.
+    missing_prefix = bytearray() if upstream_response.status_code == 404 else None
     failure_capture = None
     if _is_event_stream(upstream_response) and (
         recovery_history_store is not None
@@ -7818,6 +7828,8 @@ async def _forward_request_with_lease(
                     debug_receiving_marked = True
                 # Small SSE events are cheaper to parse directly than scheduling
                 # thousands of worker round trips; large blocks stay off-loop.
+                if missing_prefix is not None and len(missing_prefix) < RETRY_ERROR_BODY_BYTES:
+                    missing_prefix.extend(chunk[:RETRY_ERROR_BODY_BYTES - len(missing_prefix)])
                 capture_args = (usage_capture, failure_capture, terminal_capture, chunk)
                 if len(chunk) < 8192:
                     terminal_event = _feed_stream_captures(*capture_args)
@@ -7935,6 +7947,13 @@ async def _forward_request_with_lease(
             elif not 200 <= status_code < 300:
                 history_kind = f"http_{status_code}"
                 history_summary = f"HTTP {status_code}"
+                if missing_prefix:
+                    detail = await asyncio.to_thread(
+                        _denial_from_excerpt, 404, _decode_error_body_bytes(bytes(missing_prefix))
+                    )
+                    if detail:
+                        history_kind = "upstream_denied"
+                        history_summary = _sanitize_retry_summary(f"HTTP 404：{detail}")
 
             successful = history_kind is None
             if history_kind == "process_restarted":
@@ -9029,7 +9048,7 @@ async def _response_retry_summary(
 
 def _explicit_denial(status: int, root: Any, excerpt: str) -> str | None:
     """Only classify explicit refusals, not generic 403s or temporary pool quotas."""
-    if status not in (401, 402, 403):
+    if status not in (401, 402, 403, 404):
         return None
     error = root.get("error", root) if isinstance(root, dict) else None
     code = str(error.get("code") or "").lower() if isinstance(error, dict) else ""
@@ -9042,9 +9061,23 @@ def _explicit_denial(status: int, root: Any, excerpt: str) -> str | None:
     detail = _extract_structured_retry_error_detail(excerpt)
     if root is None and not excerpt.lstrip().startswith(("{", "[", "<")):
         detail = _sanitize_retry_summary(excerpt)
+    if status == 404 and (code in {"model_not_found", "unsupported_model"} or re.search(
+        r"\bmodel\s+.{1,240}?\s+is not supported by any configured account in this group\b", detail, re.I
+    )):
+        return "模型不可用，检查供应商模型映射" + (f"：{detail}" if detail else "")
+    if status == 403 and code == "unsupported_client" and detail:
+        return f"{reason}：{detail}"
     if reason or (status == 403 and re.search(r"仅支持(?:最新)?官方交互式编程客户端", detail)):
         return detail or reason
     return None
+
+
+def _denial_from_excerpt(status: int, excerpt: str) -> str | None:
+    try:
+        root = json.loads(excerpt)
+    except ValueError:
+        root = None
+    return _explicit_denial(status, root, excerpt)
 
 
 async def _response_retry_details(

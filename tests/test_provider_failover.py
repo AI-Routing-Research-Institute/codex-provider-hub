@@ -10,6 +10,8 @@ import httpx
 
 from local_proxy.core import (
     InputItemIdCompatibilityStore,
+    UsageStore,
+    _public_requests,
     ProviderCircuitOpenError,
     ProviderRouter,
     ProxyProvider,
@@ -390,15 +392,38 @@ class FailoverForwardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(routes.backup_provider_ids(), ("a", "b"))
         self.assertEqual(routes.session_provider_override("fixed"), "d")
 
+    async def test_model_denial_without_failover_keeps_body_and_records_real_route(self):
+        calls = []
+        body = {"error": {"code": "model_not_found", "message": "Not available"}}
+
+        async def upstream(request):
+            calls.append(json.loads(request.content)["model"])
+            return httpx.Response(404, json=body)
+
+        routes = ProviderRouter((provider("d", current=True, model_mappings={"*": "astra"}),))
+        with tempfile.TemporaryDirectory() as root:
+            store = UsageStore(Path(root) / "usage.sqlite3")
+            client = await self.client(routes, upstream, RetryPolicy(failover_enabled=False), usage_store=store)
+            response = await client.post("/v1/responses", json={"model": "sol"}, headers={"originator": "codex-tui"})
+            self.assertEqual(calls, ["astra"])
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json(), body)
+            item = _public_requests(routes, store)["items"][0]
+            self.assertEqual(item["client_hint"], "codex-tui")
+            self.assertEqual((item["model"], item["upstream_model"]), ("sol", "astra"))
+            self.assertIn("模型不可用", item["error_summary"])
+
     async def test_explicit_denial_preserves_status_without_retry_or_failover(self):
         for status, code, message in (
+            (404, "", 'Model "sol" is not supported by any configured account in this group'),
+            (404, "model_not_found", "Unknown model"),
             (403, "", "本站 OpenAI 模型仅支持最新官方交互式编程客户端使用，请升级客户端至最新版本后重试"),
             (403, "model_access_denied", "Model access denied"),
             (401, "invalid_api_key", "Invalid API key"),
             (402, "insufficient_balance", "Insufficient balance"),
         ):
             for failover in (False, True):
-                if status == 401 and not failover:  # Already passed through without retries.
+                if status in (401, 404) and not failover:  # Already passed through without retries.
                     continue
                 with self.subTest(status=status, code=code, failover=failover):
                     calls = []
