@@ -53,6 +53,7 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(parts["components"].values()), len(body))
         self.assertEqual(parts["history_items"], 1)
         self.assertEqual(parts["user_messages"], 1)
+        self.assertEqual(parts["history_turns"], 0)
         self.assertEqual(parts["image_count"], 1)
         self.assertGreater(parts["components"]["images"], 0)
         self.assertGreater(parts["components"]["conversation"], 0)
@@ -64,6 +65,37 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertGreater(chat["components"]["system"], 0)
         self.assertGreater(chat["components"]["conversation"], 0)
+
+    async def test_history_turns_use_only_replies_in_each_request(self):
+        client = self.client(lambda _: httpx.Response(200, content=b"ok"), lambda _: asyncio.sleep(0))
+        question = {"role": "user", "content": "private question"}
+        answer = {"role": "assistant", "content": "answer"}
+        tools = [{"type": "reasoning"}, {"type": "function_call"}, {"type": "function_call"},
+                 {"type": "function_call_output"}, {"type": "function_call_output"}]
+        for payload, expected in [
+            ({"input": "hello"}, 0),
+            ({"input": [question, *tools, answer, question]}, 2),
+            ({"messages": [question, answer, question]}, 1),
+            ({"input": [question]}, 0),
+            ({"model": "test"}, None),
+        ]:
+            with self.subTest(payload=payload):
+                await client.post("/v1/responses", json=payload,
+                                  headers={"x-codex-turn-metadata": '{"thread_id":"same-thread"}'})
+                response = await client.get("/control/api/requests")
+                self.assertNotIn("private question", response.text)
+                self.assertNotIn("request_parts", response.text)
+                self.assertEqual(response.json()["items"][0]["history_turns"], expected)
+
+    def test_older_metadata_does_not_substitute_message_counts_for_turns(self):
+        now = time.time()
+        self.store.record_request(
+            started_at=now-1, finished_at=now, provider_id="a", thread_id="old",
+            session_name="older", model="test", status_code=200, successful=True,
+            outcome="succeeded", retry_count=0, request_parts={"history_items": 5, "user_messages": 2},
+        )
+        row, = self.store.request_history()["items"]
+        self.assertIsNone(row["history_turns"])
 
     def test_image_node_bytes_are_separated_from_conversation_bytes(self):
         image = {
@@ -203,7 +235,8 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, content=b"recovered")
 
         client = self.client(handle, sleep)
-        task = asyncio.create_task(client.post("/v1/responses", json={"model": "test"}))
+        payload = {"model": "test", "input": [{"role": "assistant", "content": "previous reply"}]}
+        task = asyncio.create_task(client.post("/v1/responses", json=payload))
         base = "/control/api/requests"
         try:
             await asyncio.wait_for(waiting.wait(), 3)
@@ -211,6 +244,7 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
             item, = rows["active"]
             key = item["timeline_key"]
             self.assertEqual(item["phase"], "retrying")
+            self.assertEqual(item["history_turns"], 1)
             self.assertIsNone(item["attempt_started_at"])
             self.assertIsNone(item["attempt_response_bytes"])
             self.assertIsNone(item["stream_activity"])
@@ -239,6 +273,7 @@ class RequestTimelineTests(unittest.IsolatedAsyncioTestCase):
         rows = (await client.get(base, params={"status": "recovered", "query": "503"})).json()
         row, = rows["items"]
         self.assertEqual(row["timeline_key"], key)
+        self.assertEqual(row["history_turns"], 1)
         self.assertEqual(row["attempt_started_at"], active["attempt_started_at"])
         data = (await client.get(url)).json()
         self.assertTrue(data["current"]["succeeded"])

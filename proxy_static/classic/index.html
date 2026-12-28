@@ -195,7 +195,8 @@
           <div class="request-table-shell">
             <div class="req-head" aria-hidden="true">
               <span>状态</span><span class="rdate">开始时间</span><span>会话 / 调用来源</span><span>供应商</span>
-              <span class="rmodel">模型 / 推理</span><span>本次 / 累计</span><span class="rtok">Token / 缓存</span>
+              <span class="rmodel">模型 / 推理</span><span>本次 / 累计</span>
+              <span class="rturn" title="本次请求携带的历史模型回复轮数，包含工具往返">历史轮次</span><span class="rtok">Token / 缓存</span>
               <span>阶段与结果</span><span class="ract">操作</span>
             </div>
             <div id="request-list"></div>
@@ -659,7 +660,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=50" defer></script>
+  <script src="./static/app.js?v=51" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

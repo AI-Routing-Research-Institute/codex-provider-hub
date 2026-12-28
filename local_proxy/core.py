@@ -36,7 +36,7 @@ from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
 from local_proxy.request_reasoning import RequestReasoning, normalize_effort, reasoning_tooltip, request_reasoning
-from local_proxy.protocols.responses_history import limit_conversation_history
+from local_proxy.protocols.responses_history import count_conversation_turns, limit_conversation_history
 from local_proxy.masking import MaskingService, restore_response
 from local_proxy.response_models import (
     MAX_UPSTREAM_RESPONSE_MODEL_CHARS,
@@ -740,6 +740,11 @@ def _decode_json_mapping(value: str | None) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return decoded if isinstance(decoded, dict) else None
+
+
+def _history_turns(parts_json: str | None) -> int | None:
+    turns = (_decode_json_mapping(parts_json) or {}).get("history_turns")
+    return turns if type(turns) is int and turns >= 0 else None
 
 
 def _timeline_key(started: float, request_id: int | None, row_id: int = 0) -> str:
@@ -1587,8 +1592,8 @@ class UsageStore:
             params.extend((cursor_time, cursor_time, cursor_id))
         where = " AND ".join(clauses)
         # Older databases stored a missing cache count as zero. Only a recorded
-        # upstream zero is a miss. Read that small metadata field lazily and
-        # leave the rest of request_parts_json out of both result sets.
+        # upstream zero is a miss. Read that field lazily and fetch the
+        # metadata for history turns only after pagination.
         common_table = """
             WITH items AS (
                 SELECT finished_at AS sort_at, id * 2 AS cursor_id,
@@ -1667,11 +1672,16 @@ class UsageStore:
             ).fetchone()
             rows = connection.execute(
                 f"""
-                {common_table}
-                SELECT * FROM items
-                WHERE {where}
-                ORDER BY sort_at DESC, cursor_id DESC
-                LIMIT ?
+                {common_table}, page AS (
+                    SELECT * FROM items
+                    WHERE {where}
+                    ORDER BY sort_at DESC, cursor_id DESC
+                    LIMIT ?
+                )
+                SELECT page.*, history.request_parts_json
+                FROM page LEFT JOIN request_history history
+                  ON page.cursor_id % 2 = 0 AND history.id = page.cursor_id / 2
+                ORDER BY page.sort_at DESC, page.cursor_id DESC
                 """,
                 (*params, bounded_limit + 1),
             ).fetchall()
@@ -1707,6 +1717,7 @@ class UsageStore:
                     "_thread_id": row["thread_id"],
                     "_session_context": decode_context(row["session_context_json"]),
                     "session_key": row["session_key"],
+                    "history_turns": _history_turns(row["request_parts_json"]),
                     "session_name": str(row["session_name"]),
                     "model": str(row["model"]),
                     "upstream_model": row["upstream_model"],
@@ -3151,9 +3162,11 @@ def _request_traffic_parts(payload: bytes, root: Any | None = None) -> dict[str,
                 user_messages += role == "user"
         result["history_items"] = history_items
         result["user_messages"] = user_messages
+        result["history_turns"] = count_conversation_turns(messages)
     elif isinstance(messages, str):
         result["history_items"] = 1 if messages else 0
         result["user_messages"] = None
+        result["history_turns"] = 0
     return result
 
 
@@ -5928,6 +5941,7 @@ def _public_requests(
                     "provider_id": detail.provider_id,
                     "provider_name": provider.name if provider else detail.provider_id,
                     "session_key": _session_key(detail.thread_id),
+                    "history_turns": _history_turns(detail.request_parts_json),
                     "session_name": session_name,
                     **attribution,
                     "route_provider_id": route_provider_id,
