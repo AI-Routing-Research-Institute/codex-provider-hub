@@ -390,6 +390,45 @@ class FailoverForwardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(routes.backup_provider_ids(), ("a", "b"))
         self.assertEqual(routes.session_provider_override("fixed"), "d")
 
+    async def test_explicit_denial_preserves_status_without_retry_or_failover(self):
+        for status, code, message in (
+            (403, "", "本站 OpenAI 模型仅支持最新官方交互式编程客户端使用，请升级客户端至最新版本后重试"),
+            (403, "model_access_denied", "Model access denied"),
+            (401, "invalid_api_key", "Invalid API key"),
+            (402, "insufficient_balance", "Insufficient balance"),
+        ):
+            for failover in (False, True):
+                if status == 401 and not failover:  # Already passed through without retries.
+                    continue
+                with self.subTest(status=status, code=code, failover=failover):
+                    calls = []
+
+                    async def upstream(request):
+                        calls.append(request.url.host)
+                        return httpx.Response(status, json={"error": {
+                            "code": code, "message": message + " Bearer private-value",
+                        }})
+
+                    routes = router(backups=("a",))
+                    policy = RetryPolicy(failover_enabled=failover, max_attempts=3, delay_seconds=0)
+                    client = await self.client(routes, upstream, policy)
+                    response = await client.post("/v1/responses", json={"model": "test"})
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(response.status_code, status)
+                    self.assertIn(message, response.json()["error"]["message"])
+                    self.assertNotIn("private-value", response.text)
+                    self.assertEqual(routes.status().last_status_code, status)
+                    self.assertEqual(routes.status().total_retries, 0)
+
+    async def test_plain_client_denial_and_code_only_error(self):
+        for response, expected in (
+            (httpx.Response(403, text="仅支持官方交互式编程客户端使用"), "官方交互式编程客户端"),
+            (httpx.Response(403, json={"error": {"code": "unsupported_client"}}), "客户端不符合"),
+        ):
+            kind, summary = await _response_retry_details(response)
+            self.assertEqual(kind, "upstream_denied")
+            self.assertIn(expected, summary)
+
     async def test_every_upstream_http_error_can_switch(self):
         for status in (400, 401, 402, 403, 404, 409, 418, 422, 429, 500, 502, 503, 504, 529):
             with self.subTest(status=status):
