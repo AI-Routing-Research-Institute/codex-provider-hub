@@ -49,4 +49,4 @@ patch：修正错误分类，无新增配置或数据迁移。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/130
