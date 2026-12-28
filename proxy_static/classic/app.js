@@ -1635,6 +1635,10 @@ function formatRequestDuration(milliseconds) {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+function formatHistoryTurns(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value + " 轮" : "—";
+}
+
 function requestReasoningEffortLabel(value, mode) {
   if (mode === "persistent") return "持续 ∞";
   const raw = typeof value === "string" ? value.trim() : "";
@@ -2275,6 +2279,10 @@ function renderRequests() {
     duration.append(document.createTextNode(studioElapsed(view?.label ?? (fallback == null ? "—" : formatRequestDuration(fallback)))), total);
     if (view?.label === "—" && view.secondary) duration.title = "历史记录未保存本次耗时";
 
+    const turns = document.createElement("span");
+    turns.className = "rturn";
+    turns.textContent = formatHistoryTurns(item.history_turns);
+
     const token = document.createElement("span");
     const hasUsage = item.usage_source != null || Number(item.total_tokens || 0) > 0;
     token.className = "rtok twice";
@@ -2345,7 +2353,7 @@ function renderRequests() {
       result.append(idle);
       updateStreamProgress(result, view);
     }
-    row.append(status, startedAt, session, route, model, duration, token, result, actions);
+    row.append(status, startedAt, session, route, model, duration, turns, token, result, actions);
     if (oldRow) oldRow.replaceWith(row);
     if (row !== requestList.children[position]) requestList.insertBefore(row, requestList.children[position] || null);
     position++;

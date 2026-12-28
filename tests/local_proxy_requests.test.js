@@ -19,6 +19,7 @@ const context = vm.createContext({});
 vm.runInContext(
   `${source.slice(start, end)}\nthis.api = {
     formatRequestDuration,
+    formatHistoryTurns,
     requestReasoningEffortLabel,
     requestResultLabel,
     requestActualProviderLabel,
@@ -44,19 +45,29 @@ test("labels request reasoning effort", () => {
   assert.equal(context.api.requestReasoningEffortLabel("custom"), "custom");
 });
 
-test("nine aligned columns retain model audit, reasoning, duration, details and stop action", () => {
+test("history turns show the original count including zero and distinguish missing data", () => {
+  assert.equal(context.api.formatHistoryTurns(0), "0 轮");
+  assert.equal(context.api.formatHistoryTurns(105), "105 轮");
+  for (const value of [undefined, null, false, -1, 1.5, "2"]) {
+    assert.equal(context.api.formatHistoryTurns(value), "—");
+  }
+});
+
+test("ten aligned columns retain model audit, reasoning, duration, details and stop action", () => {
   const studio = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "classic-studio.css"), "utf8");
   const header = htmlSource.slice(htmlSource.indexOf('class="req-head"'), htmlSource.indexOf('id="request-list"'));
-  assert.equal(header.match(/<span/g).length, 9);
+  assert.equal(header.match(/<span/g).length, 10);
   assert.match(header, /模型 \/ 推理/);
-  assert.match(header, /Token \/ 缓存/);
+  assert.match(header, /本次 \/ 累计[\s\S]*历史轮次[\s\S]*Token \/ 缓存/);
+  assert.match(source, /turns\.textContent = formatHistoryTurns\(item\.history_turns\)/);
   assert.ok(htmlSource.includes('id="requests-cache"'));
   assert.match(source, /model\.title = \[modelName\.textContent, item\.upstream_model, item\.upstream_response_model\]/);
   assert.match(source, /item\.upstream_model_mismatch[\s\S]*?模型不一致/);
   assert.match(source, /model\.append\(reasoning\)/);
   assert.match(source, /actions\.append\(createStopButton\(item\)\)/);
   assert.match(source, /local-proxy:request-details/);
-  assert.match(source, /row\.append\(status, startedAt, session, route, model, duration, token, result, actions\)/);
+  assert.match(source, /row\.append\(status, startedAt, session, route, model, duration, turns, token, result, actions\)/);
+  assert.match(studio, /\.req-line \.rturn \{ grid-area:turns/);
   assert.match(studio, /\.req-line,\.req-head \{ display:grid;[^}]*grid-template-columns:/);
   assert.match(studio, /\.req-head \.ract/);
   assert.ok(htmlSource.includes('id="requests-prev"') && htmlSource.includes('id="requests-next"'));
