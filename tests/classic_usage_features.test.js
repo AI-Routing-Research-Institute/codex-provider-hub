@@ -18,7 +18,7 @@ function eventTarget(properties = {}) {
     listeners,
     addEventListener(name, callback) { listeners.set(name, callback); },
     removeEventListener(name, callback) { if (listeners.get(name) === callback) listeners.delete(name); },
-    fire(name) { listeners.get(name)?.(); },
+    fire(name, event) { listeners.get(name)?.(event); },
   };
 }
 
@@ -43,7 +43,7 @@ function fixture({ enabled = true, active = false, hostExists = true } = {}) {
     ref: value => ({ value }),
     onMounted: callback => mounted.push(callback),
     onBeforeUnmount: callback => unmounted.push(callback),
-    Teleport: "Teleport", StudioUsage: "StudioUsage", ShareCardDialog: "ShareCardDialog", SourcesView: "SourcesView", MaskingView: "MaskingView",
+    Teleport: "Teleport", RequestTimeline: "RequestTimeline", StudioUsage: "StudioUsage", ShareCardDialog: "ShareCardDialog", SourcesView: "SourcesView", MaskingView: "MaskingView",
   });
   vm.runInContext(entry.slice(entry.indexOf("export function")).replaceAll("export function", "function").replace(/\nmountClassicFeatures\(\)\s*$/, ""), context);
   return { nodes, document, events, context, getRender: () => render() };
@@ -136,6 +136,19 @@ test("masking mounts only in its peer menu and unmounts on exit", () => {
   assert.equal(f.getRender()[3], null);
 });
 
+test("request details open from the list and close without changing tabs", () => {
+  const f = fixture();
+  f.context.mountClassicFeatures(f.document, f.events);
+  assert.equal(f.getRender()[4], null);
+  const detail = { timeline_key: "example" };
+  f.events.fire("local-proxy:request-details", { detail });
+  const dialog = f.getRender()[4];
+  assert.equal(dialog.type, "RequestTimeline");
+  assert.equal(dialog.props.item, detail);
+  dialog.props.onClose();
+  assert.equal(f.getRender()[4], null);
+});
+
 test("request count follows the selected usage range without changing active request actions", () => {
   const start = source.indexOf("const last = usage.last_request_at");
   const end = source.indexOf("const tokenNotes =", start);
@@ -171,72 +184,74 @@ test("request count follows the selected usage range without changing active req
 
 test("feature CSS is isolated and built as an explicit packaged entry", () => {
   const config = fs.readFileSync(path.join(root, "vite.config.js"), "utf8");
-  const application = fs.readFileSync(path.join(root, "..", "local_proxy", "application.py"), "utf8");
+  const assets = fs.readFileSync(path.join(root, "..", "local_proxy", "control_ui.py"), "utf8");
+  assert.doesNotMatch(config, /index\.html|tailwindcss/);
   assert.match(config, /'classic-features': resolve\(__dirname, 'src\/classic-features\.js'\)/);
-  assert.match(css, /@import "\.\/masking\.css"/);
-  assert.match(application, /dist\/static\/assets\/classic-features\.js/);
-  assert.match(application, /dist\/static\/assets\/classic-features\.css/);
+  assert.match(css, /@import "\.\/request-timeline\.css"/);
+  assert.match(assets, /dist\/static\/assets\/classic-features\.js/);
+  assert.match(assets, /dist\/static\/assets\/classic-features\.css/);
   assert.match(entry, /import '\.\/classic-studio\.css'/);
   const studio = fs.readFileSync(path.join(root, "src", "classic-studio.css"), "utf8");
   assert.match(studio, /\.studio-page \{[\s\S]*?\.usage-split \{ grid-template-columns:/);
   assert.doesNotMatch(css, /#classic-usage-view\s*\{[^}]*overflow:\s*(auto|scroll)/);
   assert.match(css, /\.classic-feature-surface \.share-card-modal \{/);
   assert.doesNotMatch(css, /(?:^|\n)\.usage-summary \{|(?:^|\n):root/);
-  const trend = fs.readFileSync(path.join(root, "src", "components", "UsageTrendView.vue"), "utf8");
-  const aux = trend.slice(trend.indexOf("async function loadAuxData"), trend.indexOf("async function loadAll"));
-  assert.doesNotMatch(aux, /error\.value = ''/);
 });
 
-test("trend custom range survives unmount and rejects invalid stored dates", () => {
-  const trend = fs.readFileSync(path.join(root, "src", "components", "UsageTrendView.vue"), "utf8");
-  const values = new Map();
-  const context = vm.createContext({
-    localStorage: { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) },
-    customRange: { value: null }, windowName: { value: "24h" }, loadAll() {},
-  });
-  vm.runInContext(trend.slice(trend.indexOf("function readCustomRange()"), trend.indexOf("function timelineParams()")), context);
-  assert.equal(context.readCustomRange(), null);
-  context.applyCustomRange({ startAt: 100, endAt: 200 });
-  assert.equal(context.windowName.value, "custom");
-  assert.equal(context.readCustomRange().startAt, 100);
-  assert.equal(context.readCustomRange().endAt, 200);
-  context.changeWindow("7d");
-  assert.equal(context.customRange.value, null);
-  assert.equal(context.readCustomRange(), null);
-  for (const value of ['invalid json', '{"startAt":200,"endAt":100}', '{"startAt":"100","endAt":200}', '{"endAt":200}']) {
-    values.set("local-proxy-usage-trend-range", value);
-    assert.equal(context.readCustomRange(), null);
-  }
-  assert.match(trend, /const customRange = ref\(readCustomRange\(\)\)/);
-});
-
-test("leaving trend during a pending request cancels queued and auxiliary reloads", async () => {
-  const trend = fs.readFileSync(path.join(root, "src", "components", "UsageTrendView.vue"), "utf8");
-  let releaseTimeline;
-  let timelines = 0;
-  let auxiliary = 0;
+function usageFixture(values = new Map()) {
+  const component = fs.readFileSync(path.join(root, "src/components/StudioUsage.vue"), "utf8");
+  const script = component.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "");
   let unmount;
   const context = vm.createContext({
-    document: { hidden: false, addEventListener() {}, removeEventListener() {} }, props: { active: true }, watch() {}, disposed: false, reloadAfterCurrent: false,
-    loading: { value: false }, error: { value: "old error" },
-    windowName: { value: "24h" }, customRange: { value: null },
-    hoverIndex: { value: -1 }, hoverCell: { value: null },
-    timer: 1, carouselTimer: 2, rafId: 3,
-    window: { clearInterval() {} }, cancelAnimationFrame() {},
-    loadTimeline() { timelines++; return new Promise(resolve => { releaseTimeline = resolve; }); },
-    loadAuxData() { auxiliary++; },
+    document: { hidden: true, removeEventListener() {} },
+    window: { matchMedia: () => ({ matches: false, removeEventListener() {} }), clearInterval() {} },
+    localStorage: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: key => values.delete(key),
+    },
+    ref: value => ({ value }),
+    computed: fn => ({ get value() { return fn(); } }),
+    periodOptions: [{value: "7d"}], chartOptions: [], URLSearchParams,
     onMounted() {}, onBeforeUnmount(callback) { unmount = callback; },
+    rankUsage: () => [],
   });
-  vm.runInContext(trend.slice(trend.indexOf("async function loadAll()"), trend.indexOf("</script>")), context);
-  const pending = context.loadAll();
-  await context.loadAll();
-  assert.equal(context.reloadAfterCurrent, true);
-  assert.equal(context.error.value, "");
+  const ui = vm.runInContext(script + "\n;({ period, customRange, setPeriod, refresh, timeline, error })", context);
+  return { context, ui, unmount };
+}
+
+test("usage restores valid custom ranges and falls back for invalid dates", () => {
+  const values = new Map();
+  usageFixture(values).ui.setPeriod("custom", { startAt: 100, endAt: 200 });
+  const restored = usageFixture(values).ui;
+  assert.equal(restored.period.value, "custom");
+  assert.deepEqual({ ...restored.customRange.value }, { startAt: 100, endAt: 200 });
+  for (const value of ['invalid json', '{"startAt":200,"endAt":100}', '{"startAt":"100","endAt":200}', '{"endAt":200}']) {
+    values.set("local-proxy-usage-trend-range", value);
+    const ui = usageFixture(values).ui;
+    assert.equal(ui.customRange.value, null);
+    assert.equal(ui.period.value, "7d");
+  }
+  restored.setPeriod("7d");
+  assert.equal(values.has("local-proxy-usage-trend-range"), false);
+});
+
+test("usage skips hidden refreshes and ignores responses after leaving the page", async () => {
+  const { context, ui, unmount } = usageFixture();
+  const calls = [];
+  let release;
+  context.controlFetch = url => {
+    calls.push(url);
+    return url.includes("timeline") ? new Promise(resolve => { release = resolve; }) : { providers: [] };
+  };
+  await ui.refresh();
+  assert.equal(calls.length, 0);
+  context.document.hidden = false;
+  const pending = ui.refresh();
+  assert.deepEqual(calls, ["/api/usage-timeline?usage_window=7d", "/api/status?usage_window=7d"]);
   unmount();
-  releaseTimeline();
+  release({total: {}});
   await pending;
-  await context.loadAll();
-  assert.equal(context.reloadAfterCurrent, false);
-  assert.equal(timelines, 1);
-  assert.equal(auxiliary, 0);
+  assert.equal(ui.timeline.value, null);
+  assert.equal(ui.error.value, "");
 });

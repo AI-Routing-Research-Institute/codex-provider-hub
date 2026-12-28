@@ -70,7 +70,7 @@ test("masking reports local prefix reuse separately from upstream tokens", async
   assert.equal(maskingSummary({ stable: false, hits: 0 }), "未命中敏感内容 · 单次请求隔离");
   assert.match(maskingSummary({ ...info, delta_bytes: 12, memory_warning: true }), /正文 \+12 B.*本地记忆受限/);
   const file = path.join(__dirname, "..", "proxy_static", "src", "components", "RequestTimeline.vue");
-  assert.equal(fs.readFileSync(file, "utf8").match(/<RequestCache :current="current"/g).length, 2);
+  assert.equal(fs.readFileSync(file, "utf8").match(/<RequestCache :current="current"/g).length, 1);
 });
 
 test("a long-running attempt keeps ticking independently of total duration", async () => {
@@ -174,11 +174,11 @@ test("formats breakdown segments as shares of the total", async () => {
 test("request details show image bytes as a separate breakdown category", () => {
   const root = path.join(__dirname, "..", "proxy_static", "src");
   const component = fs.readFileSync(path.join(root, "components", "RequestTimeline.vue"), "utf8");
-  const styles = fs.readFileSync(path.join(root, "request-timeline.css"), "utf8");
   assert.match(component, /images:\s*'图像'/);
   assert.match(component, /partWidth\(part\.value\)/);
   assert.match(component, /partShare\(part\.value\)/);
-  assert.match(styles, /\.rt-breakdown-segment\.images, \.rt-legend-swatch\.images/);
+  assert.match(component, /const partColors = \{[^}]*images: '#[0-9a-f]+'/);
+  assert.match(component, /background:part\.color/);
 });
 
 test("live rows place phase and attempt together without replacing the previous error", async () => {

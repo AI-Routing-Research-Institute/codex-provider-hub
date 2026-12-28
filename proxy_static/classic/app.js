@@ -183,6 +183,9 @@ let failoverSaving = false;
 const footerMessage = document.querySelector("#footer-message");
 const retryForm = document.querySelector("#retry-form");
 const runtimeForm = document.querySelector("#runtime-form");
+const runtimeMenuPosition = runtimeForm.elements.namedItem("menu-position");
+const pageMenu = document.querySelector("#page-menu");
+const openPageMenu = document.querySelector("#open-page-menu");
 const runtimeLanAccessInput = document.querySelector("#runtime-lan-access");
 const runtimePortInput = document.querySelector("#runtime-port");
 const runtimeDatabaseInput = document.querySelector("#runtime-database-path");
@@ -191,7 +194,6 @@ const runtimeResponseHeadersTimeoutInput = document.querySelector("#runtime-resp
 const runtimeResponseHeadersTimeoutMinutesInput = document.querySelector("#runtime-response-headers-timeout-minutes");
 const runtimeStreamIdleTimeoutInput = document.querySelector("#runtime-stream-idle-timeout");
 const runtimeStreamIdleTimeoutMinutesInput = document.querySelector("#runtime-stream-idle-timeout-minutes");
-const runtimeConsoleUiInputs = [...document.querySelectorAll('input[name="runtime-console-ui"]')];
 const runtimeShowLaunchCommandInput = document.querySelector("#runtime-show-launch-command");
 const runtimeShowStatusUploadInput = document.querySelector("#runtime-show-status-upload");
 const runtimeShowMonitorManagementInput = document.querySelector("#runtime-show-monitor-management");
@@ -1472,13 +1474,11 @@ function timeoutSecondsFromEditor(select, customInput, label) {
 
 function runtimePayloadFromForm() {
   const healthStatusUrl = runtimeHealthUrlInput.value.trim();
-  const selectedConsoleUi = runtimeConsoleUiInputs.find((input) => input.checked)?.value;
   return {
     port: Number(runtimePortInput.value),
     lan_access_enabled: runtimeLanAccessInput?.checked === true,
     database_path: runtimeDatabaseInput.value.trim(),
     health_status_url: healthStatusUrl || null,
-    console_ui: selectedConsoleUi || "modern",
     upstream_response_headers_timeout_seconds: timeoutSecondsFromEditor(
       runtimeResponseHeadersTimeoutInput,
       runtimeResponseHeadersTimeoutMinutesInput,
@@ -1495,6 +1495,7 @@ function runtimePayloadFromForm() {
     ...(uiConfig.features.status_upload === true
       ? { show_status_upload: runtimeShowStatusUploadInput.checked }
       : {}),
+    menu_position: runtimeMenuPosition.value,
     show_monitor_management: runtimeShowMonitorManagementInput.checked,
     ...(uiConfig.features.deepseek_compatibility === true
       ? { deepseek_compatibility_enabled: runtimeDeepseekCompatibilityInput.checked }
@@ -1528,6 +1529,8 @@ function renderRuntimeSettings(settings) {
   const lanAddresses = document.querySelector("#runtime-lan-addresses");
   if (lanAddresses) lanAddresses.textContent = (settings.lan_proxy_urls || []).join(" · ");
   latestRuntimeSettings = settings;
+  runtimeMenuPosition.value = settings.menu_position === "side" ? "side" : "top";
+  document.querySelector(".app-window").dataset.menuPosition = runtimeMenuPosition.value;
   runtimeShowMonitorManagementInput.checked = settings.show_monitor_management !== false;
   document.querySelector('[data-view="monitor"]')?.toggleAttribute(
     "hidden",
@@ -1537,6 +1540,7 @@ function renderRuntimeSettings(settings) {
     && document.querySelector(".view-tab.active")?.dataset.view === "monitor") {
     switchView("providers");
   }
+  updateViewOverflow();
   runtimePortInput.value = String(settings.configured_port ?? settings.active_port ?? "");
   runtimeDatabaseInput.value = settings.database_path || "~/.cc-switch/cc-switch.db";
   runtimeHealthUrlInput.value = settings.health_status_url || "";
@@ -1550,9 +1554,6 @@ function renderRuntimeSettings(settings) {
     runtimeStreamIdleTimeoutMinutesInput,
     settings.upstream_stream_idle_timeout_seconds,
   );
-  runtimeConsoleUiInputs.forEach((input) => {
-    input.checked = input.value === (settings.console_ui || "modern");
-  });
   runtimeShowLaunchCommandInput.checked = settings.show_provider_launch_command !== false;
   runtimeShowStatusUploadInput.checked = settings.show_status_upload !== false;
   runtimeDeepseekCompatibilityInput.checked = settings.deepseek_compatibility_enabled === true;
@@ -2489,6 +2490,7 @@ function switchView(viewName, { persist = true } = {}) {
 }
 
 function updateViewOverflow() {
+  pageMenu.toggleAttribute("popover", openPageMenu.offsetWidth > 0);
   const activeTab = document.querySelector(".view-tab.active");
   const more = document.querySelector("#more-pages");
   more.classList.toggle("active", !activeTab?.offsetWidth);
@@ -3390,6 +3392,9 @@ function closeProviderHealthPopover() {
 }
 
 const providerPaths = {
+ menu:'M3 6h18M3 12h18M3 18h18',
+ panelTop:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 9h18',
+ panelSide:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18',
  time:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2',
  pulse:'M2 12h5l3-8 4 16 3-8h5',
  shield:'M12 2 3.5 5v6c0 6 4 9 8.5 11 4.5-2 8.5-5 8.5-11V5L12 2ZM8.5 11.5l2.5 2.6 5-5',
@@ -4973,7 +4978,6 @@ async function saveRuntimeSettings(event) {
   runtimeForm.inert = true;
   renderRuntimeSettingsSummary();
   try {
-    const previousConsoleUi = latestRuntimeSettings?.console_ui || "modern";
     const response = await fetch(controlUrl("/api/runtime-settings"), {
       method: "POST",
       headers: { ...CONTROL_HEADER, "Content-Type": "application/json" },
@@ -4983,14 +4987,6 @@ async function saveRuntimeSettings(event) {
     if (!response.ok) throw new Error(await responseDetail(response, "本地中转没有接受这组设置"));
     const settings = await response.json();
     renderRuntimeSettings(settings);
-    if (settings.console_ui !== previousConsoleUi) {
-      showToast("控制台界面已保存", "正在刷新页面应用新界面。");
-      const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.delete("ui");
-      if (nextUrl.toString() === window.location.href) window.location.reload();
-      else window.location.href = nextUrl.toString();
-      return;
-    }
     renderedListSignature = null;
     await readStatus();
     await readHealthStatus({ quiet: true });
@@ -5443,7 +5439,10 @@ document.querySelector("#shutdown-button").addEventListener("click", shutdownPro
 document.querySelector("#update-check-button").addEventListener("click", checkForUpdate);
 document.querySelector("#update-apply-button").addEventListener("click", applyUpdate);
 for (const button of document.querySelectorAll(".view-tab")) {
-  button.addEventListener("click", () => switchView(button.dataset.view));
+  button.addEventListener("click", () => {
+    if (pageMenu.hasAttribute("popover")) pageMenu.hidePopover();
+    switchView(button.dataset.view);
+  });
 }
 for (const control of retryForm.querySelectorAll("input, select")) {
   control.addEventListener("change", renderSettingsSummary);

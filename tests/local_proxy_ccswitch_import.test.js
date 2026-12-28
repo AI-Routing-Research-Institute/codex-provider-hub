@@ -28,7 +28,7 @@ vm.runInContext(
   { filename: sourcePath },
 );
 
-test("builds a Codex CC Switch import deeplink for the legacy console", () => {
+test("builds a Codex CC Switch import deeplink for the classic console", () => {
   const result = context.build({
     serviceId: "codex",
     endpoint: "http://127.0.0.1:17890/v1/",
@@ -37,6 +37,12 @@ test("builds a Codex CC Switch import deeplink for the legacy console", () => {
   });
   const params = new URL(result).searchParams;
 
+  assert.equal(result.split("?")[0], "ccswitch://v1/import");
+  assert.equal(params.get("resource"), "provider");
+  assert.equal(params.get("name"), "Codex 本地中转");
+  assert.equal(params.get("homepage"), "http://127.0.0.1:17890");
+  assert.equal(params.get("configFormat"), "json");
+  assert.equal(params.has("usageScript"), false);
   assert.equal(params.get("app"), "codex");
   assert.equal(params.get("endpoint"), "http://127.0.0.1:17890/v1");
   assert.equal(params.get("apiKey"), "local-codex-proxy");
@@ -46,13 +52,14 @@ test("builds a Codex CC Switch import deeplink for the legacy console", () => {
 test("builds a Claude CC Switch import deeplink without a Codex model", () => {
   const result = context.build({
     serviceId: "claude",
-    endpoint: "http://127.0.0.1:17890",
+    endpoint: "http://127.0.0.1:17890/",
     homepage: "http://127.0.0.1:17890",
     providerName: "Claude 本地中转",
   });
   const params = new URL(result).searchParams;
 
   assert.equal(params.get("app"), "claude");
+  assert.equal(params.get("endpoint"), "http://127.0.0.1:17890");
   assert.equal(params.get("apiKey"), "local-claude-proxy");
   assert.equal(params.has("model"), false);
 });

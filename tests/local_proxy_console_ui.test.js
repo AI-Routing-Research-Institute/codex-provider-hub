@@ -11,40 +11,103 @@ const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const source = fs.readFileSync(path.join(root, "app.js"), "utf8");
 const styles = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 
-test("classic conversion setting sends the selected value when the API advertises support", () => {
-  const payloadFunction = source.slice(source.indexOf("function runtimePayloadFromForm()"), source.indexOf("function renderRuntimeSettingsSummary()"));
+function runtimeContext() {
+  const app = { dataset: {} };
   const context = vm.createContext({
+    document: { querySelector: selector => selector === ".app-window" ? app : { toggleAttribute() {} } },
     uiConfig: { features: { deepseek_compatibility: true } },
     runtimeHealthUrlInput: { value: "" }, runtimeLanAccessInput: { checked: false }, runtimePortInput: { value: "17890" },
-    runtimeDatabaseInput: { value: "source.db" }, runtimeConsoleUiInputs: [{ checked: true, value: "classic" }],
+    runtimeDatabaseInput: { value: "source.db" },
     runtimeResponseHeadersTimeoutInput: {}, runtimeResponseHeadersTimeoutMinutesInput: {},
     runtimeStreamIdleTimeoutInput: {}, runtimeStreamIdleTimeoutMinutesInput: {},
     timeoutSecondsFromEditor: () => 300,
+    runtimeMenuPosition: { value: "top" },
     runtimeShowMonitorManagementInput: { checked: true },
     runtimeDeepseekCompatibilityInput: { checked: false },
+    runtimeShowLaunchCommandInput: {}, runtimeShowStatusUploadInput: {},
+    runtimeConversationTurnLimitInput: {}, runtimeFullRequestLoggingInput: {},
+    runtimeForm: { querySelectorAll: () => [] },
+    latestStatus: null, latestRuntimeSettings: null, savedRuntime: null,
+    window: { location: { origin: "http://localhost" } },
+    updateViewOverflow() {}, setTimeoutEditor() {}, setFormStatus() {}, text() {},
+    runtimeSnapshot: () => context.runtimeMenuPosition.value,
   });
-  vm.runInContext(payloadFunction, context);
+  vm.runInContext(source.slice(source.indexOf("function runtimePayloadFromForm()"), source.indexOf("async function readRuntimeSettings(")), context);
+  return context;
+}
+
+test("classic conversion setting sends the selected value when the API advertises support", () => {
+  const context = runtimeContext();
   for (const enabled of [false, true, false]) {
     context.runtimeDeepseekCompatibilityInput.checked = enabled;
     assert.equal(context.runtimePayloadFromForm().deepseek_compatibility_enabled, enabled);
   }
+  assert.equal("console_ui" in context.runtimePayloadFromForm(), false);
   delete context.uiConfig.features.deepseek_compatibility;
   assert.equal(context.runtimePayloadFromForm().deepseek_compatibility_enabled, undefined);
   assert.equal(context.runtimePayloadFromForm().show_monitor_management, true);
   assert.match(styles, /\.setting-row\[hidden\]\s*\{\s*display:\s*none;/);
 });
 
-test("classic console saves the selected UI and reloads without an override", () => {
-  assert.match(html, /name="runtime-console-ui" value="classic"/);
-  assert.match(html, /name="runtime-console-ui" value="modern"/);
-  assert.match(source, /console_ui: selectedConsoleUi \|\| "modern"/);
-  assert.match(source, /settings\.console_ui \|\| "modern"/);
-  assert.match(source, /window\.location\.href = nextUrl\.toString\(\)/);
-  assert.match(source, /nextUrl\.toString\(\) === window\.location\.href/);
-  assert.match(source, /window\.location\.reload\(\)/);
-  assert.doesNotMatch(source, /setTimeout\(\(\) => \{[\s\S]*searchParams\.delete\("ui"\)/);
-  assert.match(source, /searchParams\.delete\("ui"\)/);
-  assert.match(styles, /\.setting-segmented/);
+test("menu position stays unchanged until the server accepts the settings", async () => {
+  const context = runtimeContext();
+  const layout = context.document.querySelector(".app-window").dataset;
+  const saved = { configured_port: 17890, database_path: "source.db" };
+  const submitted = [];
+  Object.assign(context, {
+    controlUrl: path => path, CONTROL_HEADER: {}, renderedListSignature: null,
+    readStatus() {}, readHealthStatus() {}, showToast() {},
+    fetch: async (url, options) => {
+      const { menu_position } = JSON.parse(options.body);
+      submitted.push(menu_position);
+      return { ok: submitted.length > 1, json: async () => ({ ...saved, menu_position }) };
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf("async function saveRuntimeSettings("), source.indexOf("async function copyDataDirectory(")), context);
+  context.renderRuntimeSettings(saved);
+  assert.equal(layout.menuPosition, "top");
+  context.runtimeMenuPosition.value = "side";
+  context.renderRuntimeSettingsSummary();
+  assert.equal(layout.menuPosition, "top");
+  context.renderRuntimeSettings(context.latestRuntimeSettings);
+  assert.equal(context.runtimeMenuPosition.value, "top");
+  context.runtimeMenuPosition.value = "side";
+  await context.saveRuntimeSettings({ preventDefault() {} });
+  assert.equal(layout.menuPosition, "top");
+  assert.equal(context.runtimeMenuPosition.value, "side");
+  await context.saveRuntimeSettings({ preventDefault() {} });
+  assert.deepEqual(submitted, ["side", "side"]);
+  assert.equal(layout.menuPosition, "side");
+});
+
+test("runtime settings omit the console selector and save in place even with an old response", async () => {
+  assert.doesNotMatch(html, /runtime-console-ui|控制台界面|新版界面/);
+  assert.doesNotMatch(source, /console_ui|runtimeConsoleUiInputs/);
+  assert.doesNotMatch(styles, /\.setting-segmented/);
+  assert.match(html, /id="runtime-show-monitor-management"/);
+  assert.match(html, /data-theme-value="dark"/);
+  const events = [];
+  const context = vm.createContext({
+    document: { querySelector: () => ({ disabled: false }) },
+    runtimeForm: {}, renderRuntimeSettingsSummary() {},
+    runtimePayloadFromForm: () => ({ port: 17890, database_path: "source.db" }),
+    controlUrl: path => path, CONTROL_HEADER: {}, renderedListSignature: "before",
+    fetch: async (url, options) => {
+      events.push([url, options.method]);
+      return { ok: true, json: async () => ({ console_ui: "modern", configured_port: 17890 }) };
+    },
+    renderRuntimeSettings: settings => events.push(settings.configured_port),
+    readStatus: () => events.push("status"),
+    readHealthStatus: () => events.push("health"),
+    showToast: title => events.push(title),
+  });
+  vm.runInContext(source.slice(source.indexOf("async function saveRuntimeSettings("), source.indexOf("async function copyDataDirectory(")), context);
+  await context.saveRuntimeSettings({ preventDefault() {} });
+  assert.deepEqual(events, [["/api/runtime-settings", "POST"], 17890, "status", "health", "运行设置已保存"]);
+  assert.equal(context.runtimeForm.inert, false);
+});
+
+test("runtime settings keep the update link accessible", () => {
   assert.match(styles, /\.setting-readonly-row\s+code\s*\{[^}]*align-self:\s*center/s);
   assert.match(html, /id="update-github-link"/);
   assert.match(html, /href="https:\/\/github\.com\/AI-Routing-Research-Institute\/codex-provider-hub"/);
@@ -159,4 +222,42 @@ test("classic session routing separates session and client-source routing tabs",
   assert.match(source, /\/api\/source-routes/);
   assert.match(source, /会话路由优先/);
   assert.match(styles, /\.route-settings-tabs/);
+});
+
+test("backup failover controls are available", () => {
+  assert.match(html, /id="failover-enabled"/);
+  assert.match(html, /id="failover-attempts-per-provider"/);
+  assert.match(source, /\/api\/providers\/backups/);
+});
+
+test("console toasts keep their icons and bottom placement", () => {
+  assert.match(styles, /\.toast-region\s*\{[^}]*bottom:\s*24px/s);
+  assert.match(styles, /\.toast-icon/);
+  assert.match(styles, /\.toast \.toast-icon\s*\{[^}]*display:\s*grid[^}]*place-items:\s*center[^}]*align-self:\s*center[^}]*justify-self:\s*center[^}]*margin-top:\s*0/s);
+  assert.match(styles, /\.toast-icon-graphic\s*\{[^}]*width:\s*16px[^}]*height:\s*16px[^}]*display:\s*block[^}]*stroke:\s*currentColor/s);
+  assert.doesNotMatch(styles, /\.toast-icon-graphic\s*\{[^}]*transform:/s);
+  assert.match(source, /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "svg"\)/);
+  assert.match(source, /tone === "error" \? "M12 7v6m0 4h\.01" : "m6\.5 12\.5 3\.5 3\.5 7\.5-8"/);
+  assert.doesNotMatch(source, /icon\.textContent = tone === "error"/);
+  assert.match(html, /styles\.css\?v=\d+/);
+  assert.match(html, /app\.js\?v=\d+/);
+  assert.doesNotMatch(styles, /\.toast-region\s*\{[^}]*top:/s);
+});
+
+test("provider operation menus keep deletion visible and protect the active supplier", () => {
+  assert.match(source, /provider\.current \? "删除供应商（请先切换）" : "删除供应商"/);
+  assert.match(source, /provider\.current,[\s\S]*"danger"/);
+  assert.match(styles, /#provider-actions-menu \.danger:disabled \{[^}]*color: var\(--muted\)/s);
+});
+
+test("provider action menu keeps a stable supplier identity during status refresh", () => {
+  assert.match(source, /let providerListRenderPending = false/);
+  assert.match(source, /Keep the open menu and its anchor stable while passive status polling updates/);
+  assert.match(source, /providerListRenderPending = true/);
+});
+
+test("provider key editor keeps entry actions in one row", () => {
+  assert.match(html, /id="provider-editor-key-list"/);
+  assert.match(source, /row\.append\(input, actions\)/);
+  assert.match(source, /actions\.className = "provider-key-actions"/);
 });

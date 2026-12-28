@@ -22,8 +22,8 @@ if sys.stderr is None:
 
 import httpx
 
+from local_proxy.control_ui import CONTROL_ASSET_DIR, CONTROL_ASSETS, CONTROL_INDEX
 from local_proxy.core import (
-    CONTROL_ASSET_DIR,
     DEFAULT_DATABASE,
     DEFAULT_HOST,
     DEFAULT_PORT,
@@ -215,24 +215,10 @@ def existing_proxy_url(
 
 
 def smoke_test(database: Path = DEFAULT_DATABASE) -> dict[str, Any]:
-    required_assets = (
-        "classic/index.html",
-        "classic/app.js",
-        "classic/styles.css",
-        "dist/index.html",
-        "dist/static/assets/classic-features.js",
-        "dist/static/assets/classic-features.css",
-    )
+    required_assets = (CONTROL_INDEX, *CONTROL_ASSETS.values())
     missing_assets = [
         name for name in required_assets if not (CONTROL_ASSET_DIR / name).is_file()
     ]
-    modern_assets_dir = CONTROL_ASSET_DIR / "dist" / "static" / "assets"
-    modern_javascript = tuple(modern_assets_dir.glob("*.js"))
-    modern_styles = tuple(modern_assets_dir.glob("*.css"))
-    if not modern_javascript:
-        missing_assets.append("dist/static/assets/*.js")
-    if not modern_styles:
-        missing_assets.append("dist/static/assets/*.css")
     if missing_assets:
         raise FileNotFoundError(
             "本地中转页面资源缺失：" + "、".join(missing_assets)
@@ -278,10 +264,7 @@ def smoke_test(database: Path = DEFAULT_DATABASE) -> dict[str, Any]:
             "codex": "/v1/*",
             "claude": ["/v1/messages", "/v1/messages/count_tokens"],
         },
-        "control_asset_count": len(set(required_assets) | {
-            f"dist/static/assets/{asset.name}" for asset in (*modern_javascript, *modern_styles)
-        }),
-        "control_ui_modes": ["classic", "modern"],
+        "control_asset_count": len(required_assets),
         "claude_provider_count": len(claude_providers),
         "claude_compatible_provider_count": sum(
             provider.compatible and provider.has_credentials

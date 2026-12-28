@@ -18,7 +18,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=39">
+  <link rel="stylesheet" href="./static/styles.css?v=41">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -26,6 +26,7 @@
     <section class="app-window" aria-label="本地中转控制台">
       <header class="titlebar">
         <div class="brand">
+          <button id="open-page-menu" type="button" aria-label="打开菜单栏" popovertarget="page-menu"><span data-provider-icon="menu"></span></button>
           <svg class="studio-brand" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#abbaff"/><path d="m15 10-8 8 8 8m6-16 8 8-8 8" stroke="#172249" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/><path d="m20 11-4 14" stroke="#172249" stroke-linecap="round" stroke-width="2.2"/></svg>
           <div class="brand-mark" aria-hidden="true">CX</div>
           <div class="brand-copy">
@@ -58,16 +59,17 @@
         <div class="connection-value database"><span>数据来源</span><code id="database-path">~/.cc-switch/cc-switch.db</code></div>
       </div>
 
-      <nav class="view-tabs" aria-label="控制台页面">
-        <button class="view-tab active" type="button" data-view="providers" aria-selected="true">供应商</button>
-        <button class="view-tab" type="button" data-view="requests" aria-selected="false">请求 <span id="request-tab-count" class="view-tab-count" hidden>0</span></button>
-        <button class="view-tab" type="button" data-view="masking" aria-selected="false">脱敏</button>
-        <button class="view-tab" type="button" data-view="usage" aria-selected="false">用量趋势</button>
-        <button class="view-tab" type="button" data-view="sources" aria-selected="false">调用来源</button>
-        <button class="view-tab" type="button" data-view="settings" aria-selected="false">重试设置</button>
-        <button class="view-tab" type="button" data-view="runtime" aria-selected="false">运行设置</button>
-        <button class="view-tab" type="button" data-view="monitor" aria-selected="false" hidden>监控管理</button>
+      <nav id="page-menu" class="view-tabs" aria-label="控制台页面">
+        <button class="view-tab active" type="button" data-view="providers" aria-selected="true">供应商<span data-provider-icon="box"></span></button>
+        <button class="view-tab" type="button" data-view="requests" aria-selected="false">请求<span data-provider-icon="file"></span><span id="request-tab-count" class="view-tab-count" hidden>0</span></button>
+        <button class="view-tab" type="button" data-view="masking" aria-selected="false">脱敏<span data-provider-icon="shield"></span></button>
+        <button class="view-tab" type="button" data-view="usage" aria-selected="false">用量趋势<span data-provider-icon="bars"></span></button>
+        <button class="view-tab" type="button" data-view="sources" aria-selected="false">调用来源<span data-provider-icon="globe"></span></button>
+        <button class="view-tab" type="button" data-view="settings" aria-selected="false">重试设置<span data-provider-icon="rotate"></span></button>
+        <button class="view-tab" type="button" data-view="runtime" aria-selected="false">运行设置<span data-provider-icon="gear"></span></button>
+        <button class="view-tab" type="button" data-view="monitor" aria-selected="false" hidden>监控管理<span data-provider-icon="pulse"></span></button>
         <button id="more-pages" class="view-overflow" aria-label="更多页面" type="button" aria-haspopup="listbox" aria-expanded="false"><span>更多</span><span data-provider-icon="down"></span></button>
+        <div class="drawer-heading">控制台页面<button type="button" aria-label="关闭菜单栏" popovertarget="page-menu" popovertargetaction="hide"><span data-provider-icon="close"></span></button></div>
       </nav>
 
       <div id="providers-view" class="view-panel provider-studio">
@@ -323,7 +325,7 @@
         <form id="runtime-form" class="split run-grid">
           <nav class="panel side-nav" aria-label="运行设置分类">
             <button type="button" data-runtime-tab="connection" aria-pressed="true" aria-controls="runtime-connection"><span data-provider-icon="globe"></span>连接与超时<span data-provider-icon="right"></span></button>
-            <button type="button" data-runtime-tab="appearance" aria-pressed="false" aria-controls="runtime-appearance"><span data-provider-icon="device"></span>控制台界面<span data-provider-icon="right"></span></button>
+            <button type="button" data-runtime-tab="appearance" aria-pressed="false" aria-controls="runtime-appearance"><span data-provider-icon="device"></span>显示偏好<span data-provider-icon="right"></span></button>
             <button type="button" data-runtime-tab="forward" aria-pressed="false" aria-controls="runtime-forward"><span data-provider-icon="route"></span>转发与日志<span data-provider-icon="right"></span></button>
             <button type="button" data-runtime-tab="local" aria-pressed="false" aria-controls="runtime-local"><span data-provider-icon="data"></span>数据与版本<span data-provider-icon="right"></span></button>
           </nav>
@@ -379,15 +381,15 @@
           <div class="sections" id="runtime-appearance" data-runtime-panel="appearance" hidden>
             <section class="panel group">
               <h2><span data-provider-icon="device"></span>界面偏好</h2>
-              <div class="pref">
-                <span><strong>控制台界面</strong><small>保存后刷新页面生效，不影响中转请求</small></span>
-                <div class="setting-segmented" role="radiogroup" aria-label="控制台界面">
-                  <label><input type="radio" name="runtime-console-ui" value="classic"><span>经典界面</span></label>
-                  <label><input type="radio" name="runtime-console-ui" value="modern"><span>新版界面</span></label>
+              <div class="pref menu-position">
+                <span><strong id="menu-position-label">菜单栏位置</strong><small>保存设置后生效，两个控制台共用</small></span>
+                <div class="menu-options" role="radiogroup" aria-labelledby="menu-position-label">
+                  <label><input type="radio" name="menu-position" value="top" checked><span data-provider-icon="panelTop"></span>顶部</label>
+                  <label><input type="radio" name="menu-position" value="side"><span data-provider-icon="panelSide"></span>左侧</label>
                 </div>
               </div>
               <label class="pref setting-toggle">
-                <span><strong>显示监控管理</strong><small>控制顶部菜单入口；关闭后监控数据和后台检测仍会保留</small></span>
+                <span><strong>显示监控管理</strong><small>关闭后隐藏菜单入口，保留监控数据和后台检测</small></span>
                 <input id="runtime-show-monitor-management" type="checkbox" class="switch" role="switch" checked>
               </label>
             </section>
@@ -657,7 +659,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=48" defer></script>
+  <script src="./static/app.js?v=50" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

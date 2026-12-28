@@ -9,7 +9,6 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterable
 
-from local_proxy.control_ui import CONTROL_UI_DEFAULT, CONTROL_UI_MODES, normalize_control_ui
 from local_proxy.core import (
     DEFAULT_DATABASE,
     DEFAULT_PORT,
@@ -29,6 +28,7 @@ APP_DATA_DIRECTORY_NAME = ".codex-local-proxy"
 SHARED_SETTINGS_VERSION = 3
 PROTOCOL_SETTINGS_VERSION = 1
 SERVICE_IDS = ("codex", "claude")
+MENU_POSITIONS = ("top", "side")
 UPSTREAM_TIMEOUT_MINUTES_MAX = 7 * 24 * 60
 
 
@@ -101,10 +101,10 @@ def default_shared_settings() -> dict[str, Any]:
         "schema_version": SHARED_SETTINGS_VERSION,
         "port": DEFAULT_PORT,
         "lan_access_enabled": False,
+        "menu_position": "top",
         "database_path": display_path(DEFAULT_DATABASE),
         "retry": RetryPolicy().as_public_dict(),
         "health_status_url": None,
-        "console_ui": CONTROL_UI_DEFAULT,
         "upstream_stream_idle_timeout_seconds": int(
             UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS
         ),
@@ -158,6 +158,8 @@ def load_shared_settings(path: Path | None = None) -> dict[str, Any]:
     settings = default_shared_settings()
     if isinstance(payload.get("lan_access_enabled"), bool):
         settings["lan_access_enabled"] = payload["lan_access_enabled"]
+    if payload.get("menu_position") in MENU_POSITIONS:
+        settings["menu_position"] = payload["menu_position"]
 
     port = payload.get("port")
     if isinstance(port, int) and not isinstance(port, bool) and 1024 <= port <= 65535:
@@ -185,7 +187,6 @@ def load_shared_settings(path: Path | None = None) -> dict[str, Any]:
         )
     except ValueError:
         pass
-    settings["console_ui"] = normalize_control_ui(payload.get("console_ui"))
     settings["upstream_stream_idle_timeout_seconds"] = _load_upstream_timeout(
         payload,
         "upstream_stream_idle_timeout_seconds",
@@ -203,6 +204,8 @@ def _shared_settings_from_mapping(payload: dict[str, Any]) -> dict[str, Any]:
     settings = default_shared_settings()
     if isinstance(payload.get("lan_access_enabled"), bool):
         settings["lan_access_enabled"] = payload["lan_access_enabled"]
+    if payload.get("menu_position") in MENU_POSITIONS:
+        settings["menu_position"] = payload["menu_position"]
     port = payload.get("port")
     if isinstance(port, int) and not isinstance(port, bool) and 1024 <= port <= 65535:
         settings["port"] = port
@@ -221,7 +224,6 @@ def _shared_settings_from_mapping(payload: dict[str, Any]) -> dict[str, Any]:
         )
     except ValueError:
         pass
-    settings["console_ui"] = normalize_control_ui(payload.get("console_ui"))
     settings["upstream_stream_idle_timeout_seconds"] = _load_upstream_timeout(
         payload,
         "upstream_stream_idle_timeout_seconds",
@@ -387,20 +389,21 @@ class SharedSettingsStore:
         port: int,
         database_path: Path,
         health_status_url: str | None,
-        console_ui: str,
         upstream_stream_idle_timeout_seconds: int | None,
         upstream_response_headers_timeout_seconds: int | None,
         lan_access_enabled: bool | None = None,
+        menu_position: str | None = None,
     ) -> None:
         with self._lock:
             candidate = dict(self._settings)
             if lan_access_enabled is not None:
                 candidate["lan_access_enabled"] = lan_access_enabled
+            if menu_position is not None:
+                candidate["menu_position"] = menu_position
             candidate.update(
                 port=port,
                 database_path=display_path(database_path),
                 health_status_url=health_status_url,
-                console_ui=console_ui,
                 upstream_stream_idle_timeout_seconds=upstream_stream_idle_timeout_seconds,
                 upstream_response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
             )
@@ -473,6 +476,7 @@ class SharedRuntimeCoordinator:
         return {
             "configured_port": settings["port"],
             "active_port": self.active_port,
+            "menu_position": settings["menu_position"],
             "lan_access_enabled": settings["lan_access_enabled"],
             "active_lan_access_enabled": self.active_lan_access_enabled,
             "lan_proxy_urls": [f"http://{address}:{settings['port']}/v1" for address in self.lan_addresses]
@@ -481,7 +485,6 @@ class SharedRuntimeCoordinator:
                                  or settings["lan_access_enabled"] != self.active_lan_access_enabled),
             "database_path": settings["database_path"],
             "health_status_url": settings["health_status_url"],
-            "console_ui": settings["console_ui"],
             "upstream_stream_idle_timeout_seconds": settings[
                 "upstream_stream_idle_timeout_seconds"
             ],
@@ -556,11 +559,6 @@ class SharedRuntimeCoordinator:
             ),
             field_name="上游响应头超时",
         )
-        console_ui = payload.get(
-            "console_ui", current_settings["console_ui"]
-        )
-        if not isinstance(console_ui, str) or console_ui not in CONTROL_UI_MODES:
-            raise ValueError("控制台界面必须是 classic 或 modern")
         if (
             getattr(profile, "apply_runtime_preferences", None) is not None
             and "show_provider_launch_command" in payload
@@ -596,14 +594,16 @@ class SharedRuntimeCoordinator:
         lan_access_enabled = payload.get("lan_access_enabled", current_settings["lan_access_enabled"])
         if type(lan_access_enabled) is not bool:
             raise ValueError("局域网访问设置必须是布尔值")
+        if "menu_position" in payload and payload["menu_position"] not in MENU_POSITIONS:
+            raise ValueError("菜单栏位置必须是 top 或 side")
         source, loaded = self._prepare_database(database_value)
         with self._lock:
             self.settings_store.replace_runtime(
                 port=configured_port,
                 database_path=source,
                 health_status_url=health_url,
-                console_ui=console_ui,
                 lan_access_enabled=lan_access_enabled,
+                menu_position=payload.get("menu_position"),
                 upstream_stream_idle_timeout_seconds=stream_idle_timeout_seconds,
                 upstream_response_headers_timeout_seconds=response_headers_timeout_seconds,
             )

@@ -89,7 +89,7 @@ Claude Code http://127.0.0.1:17890/control/claude/
 
 **控制台与交付**
 
-- 现代版（Vue 3）与经典版双控制台，明暗主题，可随时切换。
+- Codex 与 Claude Code 共用经典控制台，支持浅色、深色和跟随系统。
 - Windows/macOS 双平台安装包，托盘常驻、开机自启、在线检查并更新版本。
 
 **安全边界**
@@ -420,7 +420,7 @@ cp config/providers.example.toml config/providers.toml
 .
 ├── local_proxy_app.py         统一启动入口
 ├── local_proxy/               本地中转、协议、供应商目录与应用生命周期
-├── proxy_static/              经典与 Vue 两套 Codex/Claude 共享控制台
+├── proxy_static/              Codex/Claude 共享的经典控制台与 Vue 功能组件
 ├── probe_tools/               供应商探测工具
 ├── provider_status/           健康监测 Worker、存储和状态页
 ├── config/                    公开示例配置

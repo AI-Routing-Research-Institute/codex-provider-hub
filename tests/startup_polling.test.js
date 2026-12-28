@@ -64,38 +64,3 @@ test("a pending pre-mutation response never repopulates the new read cache", asy
   respond(2, {old:false});
   assert.equal((await fresh).old, false);
 });
-
-test("inactive and browser-hidden request pages do no polling work", async () => {
-  const source = fs.readFileSync(path.join(root, "components/RequestsView.vue"), "utf8");
-  let calls = 0;
-  const context = vm.createContext({
-    props: {active:false}, document: {hidden:false}, loading:{value:false},
-    windowName:{value:"24h"}, customRange:{value:null}, error:{value:""}, reloadAfterCurrent:false,
-    localStorage:{setItem() {}}, requestParams:()=>new URLSearchParams(),
-    loadSources() {}, controlFetch:async()=>{ calls++; return {}; },
-    activeItems:{}, historyItems:{}, totalCount:{}, nextCursor:{}, providers:{}, emit() {},
-  });
-  vm.runInContext(source.slice(source.indexOf("async function loadRequests()"), source.indexOf("async function loadMore()")), context);
-  await context.loadRequests();
-  context.props.active = true; context.document.hidden = true;
-  await context.loadRequests();
-  assert.equal(calls, 0);
-  context.document.hidden = false;
-  await context.loadRequests();
-  assert.equal(calls, 2);
-});
-
-test("providers and trend keep state but stop polling inactive views; connection uses healthz", () => {
-  const app = fs.readFileSync(path.join(root, "App.vue"), "utf8");
-  for (const view of ["providers", "requests", "usage"]) assert.ok(app.includes(`:active="activeView === '${view}'"`));
-  for (const component of ["ProvidersView", "RequestsView", "UsageTrendView"]) {
-    const source = fs.readFileSync(path.join(root, "components", component + ".vue"), "utf8");
-    assert.match(source, /props\.active === false/);
-    assert.match(source, /visibilitychange/);
-    assert.match(source, /removeEventListener\('visibilitychange'/);
-  }
-  const connection = fs.readFileSync(path.join(root, "components/ConnectionStrip.vue"), "utf8");
-  assert.match(connection, /health\.services\?\.\[props\.config\.service_id\]/);
-  assert.match(connection, /controlFetch\('\/healthz'\)/);
-  assert.doesNotMatch(connection, /controlFetch\('\/api\/status'\)/);
-});
