@@ -414,9 +414,20 @@
                 <input id="runtime-deepseek-compatibility" type="checkbox" class="switch" role="switch">
               </label>
               <label id="runtime-conversation-turn-limit-row" class="pref setting-toggle" hidden>
-                <span><strong>限制历史对话至 99 轮</strong><small>默认关闭。开启后普通与压缩请求均仅发送最近最多 99 轮模型回复，直接删除更早历史及配套工具结果，会丢失相应上下文。工具往返也计入轮次；压缩摘要不包含被删除的早期历史。保存后对新请求生效</small></span>
-                <input id="runtime-conversation-turn-limit" type="checkbox" class="switch" role="switch">
+                <span><strong>限制历史对话轮次</strong><small>按模型回复计数，工具往返也计入轮次。默认关闭，保存后对新请求生效。</small></span>
+                <input id="runtime-conversation-turn-limit" type="checkbox" class="switch" role="switch" aria-controls="runtime-turn-count-row runtime-turn-mode-row">
               </label>
+              <div class="pref" id="runtime-turn-count-row" hidden>
+                <label for="runtime-turn-count"><strong>历史轮次上限</strong><small>默认 99 轮，请根据供应商的限制设置。</small></label>
+                <input id="runtime-turn-count" type="number" min="1" max="9007199254740991" step="1" inputmode="numeric" value="99" required disabled>
+              </div>
+              <div class="pref" id="runtime-turn-mode-row" hidden>
+                <label for="runtime-turn-mode"><strong>处理方式</strong><small id="runtime-turn-hint" aria-live="polite"></small></label>
+                <select data-picker="setting" id="runtime-turn-mode" aria-label="历史处理方式" disabled>
+                  <option value="compact">自动压缩</option>
+                  <option value="delete" selected>自动删除</option>
+                </select>
+              </div>
             </section>
             <section class="panel group">
               <h2><span data-provider-icon="file"></span>日志与诊断</h2>
@@ -672,7 +683,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=51" defer></script>
+  <script src="./static/app.js?v=52" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

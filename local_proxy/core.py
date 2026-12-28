@@ -36,7 +36,11 @@ from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
 from local_proxy.request_reasoning import RequestReasoning, normalize_effort, reasoning_tooltip, request_reasoning
-from local_proxy.protocols.responses_history import count_conversation_turns, limit_conversation_history
+from local_proxy.codex_compaction import compaction_threshold, is_compaction_request
+from local_proxy.protocols.responses_compaction import CompactionSignal
+from local_proxy.protocols.responses_history import (
+    ConversationTurnLimit, count_conversation_turns, limit_conversation_history,
+)
 from local_proxy.masking import MaskingService, restore_response
 from local_proxy.response_models import (
     MAX_UPSTREAM_RESPONSE_MODEL_CHARS,
@@ -359,12 +363,17 @@ def _feed_stream_captures(
     failure_capture: Any | None,
     terminal_capture: Any | None,
     chunk: bytes,
-) -> str | None:
+    signal: CompactionSignal | None,
+) -> tuple[str | None, bytes]:
     if usage_capture is not None:
         usage_capture.feed(chunk)
     if failure_capture is not None:
         failure_capture.feed(chunk)
-    return terminal_capture.feed(chunk) if terminal_capture is not None else None
+    terminal = terminal_capture.feed(chunk) if terminal_capture is not None else None
+    # Keep the upstream usage in the proxy. Only the client-facing copy signals Codex.
+    if signal is not None:
+        chunk = signal.feed(chunk, final=terminal is not None)
+    return terminal, chunk
 
 
 class DisconnectAwareStreamingResponse(StreamingResponse):
@@ -5595,10 +5604,9 @@ def create_proxy_app(
             session_name_resolver=session_name_resolver,
             input_item_id_compatibility_store=active_input_item_id_compatibility_store,
             session_request_coordinator=session_request_coordinator,
-            conversation_turn_limit_enabled=(
-                service_name == "codex-local-proxy"
-                and runtime_timeouts is not None
-                and runtime_timeouts.get("conversation_turn_limit_enabled") is True
+            conversation_turn_limit=(
+                ConversationTurnLimit.from_settings(runtime_timeouts)
+                if service_name == "codex-local-proxy" else None
             ),
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
@@ -6525,7 +6533,7 @@ async def _forward_request(
     session_name_resolver: Callable[[Iterable[str]], Mapping[str, str]] | None = None,
     input_item_id_compatibility_store: InputItemIdCompatibilityStore | None = None,
     session_request_coordinator: SessionRequestCoordinator | None = None,
-    conversation_turn_limit_enabled: bool = False,
+    conversation_turn_limit: ConversationTurnLimit | None = None,
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     eligible_provider_ids: Iterable[str] | None = None,
@@ -6568,7 +6576,7 @@ async def _forward_request(
             protocol_adapter_resolver=protocol_adapter_resolver,
             session_name_resolver=session_name_resolver,
             input_item_id_compatibility_store=input_item_id_compatibility_store,
-            conversation_turn_limit_enabled=conversation_turn_limit_enabled,
+            conversation_turn_limit=conversation_turn_limit,
             stream_idle_timeout_seconds=stream_idle_timeout_seconds,
             upstream_response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
             eligible_provider_ids=eligible_provider_ids,
@@ -6663,7 +6671,7 @@ async def _forward_request_with_lease(
     protocol_adapter_resolver: Callable[[ProxyProvider], Any | None] | None = None,
     session_name_resolver: Callable[[Iterable[str]], Mapping[str, str]] | None = None,
     input_item_id_compatibility_store: InputItemIdCompatibilityStore | None = None,
-    conversation_turn_limit_enabled: bool = False,
+    conversation_turn_limit: ConversationTurnLimit | None = None,
     stream_idle_timeout_seconds: float | None = UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     upstream_response_headers_timeout_seconds: float | None = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     eligible_provider_ids: Iterable[str] | None = None,
@@ -6918,11 +6926,24 @@ async def _forward_request_with_lease(
     item_id_repairs = 0
     repaired_item_indexes_by_provider: dict[str, set[int]] = {}
     upstream_request_body = request_body
+    threshold = None
     if (responses_path in {"responses", "responses/compact"}
-            and request.method == "POST" and conversation_turn_limit_enabled):
-        trimmed = await asyncio.to_thread(limit_conversation_history, request_body, request.headers)
-        if trimmed is not None:
-            upstream_request_body = trimmed
+            and request.method == "POST" and conversation_turn_limit is not None):
+        turns = request_parts.get("history_turns")
+        if conversation_turn_limit.mode == "delete":
+            if turns is not None and turns > conversation_turn_limit.count:
+                trimmed = await asyncio.to_thread(
+                    limit_conversation_history, request_body, request.headers, conversation_turn_limit.count,
+                )
+                if trimmed is not None:
+                    upstream_request_body = trimmed
+        elif (
+            responses_request and turns is not None and turns >= conversation_turn_limit.count - 1
+            and isinstance(decoded_request.get("input"), list)
+            and not is_compaction_request(context, decoded_request)
+        ):
+            # History excludes this reply. Leave one slot for it before Codex sends /compact.
+            threshold = await asyncio.to_thread(compaction_threshold, model)
     mask_request = masking_service is not None and masking_service.enabled and request.method == "POST"
     before_masking = upstream_request_body
     prepared_route = None
@@ -7784,6 +7805,15 @@ async def _forward_request_with_lease(
         if transformed_stream is not None
         else _resume_async_iterator(stream, prefix=first_chunk or b"")
     )
+    signal = None
+    media_type = upstream_response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if (threshold and upstream_response.status_code == 200
+            and media_type in {"text/event-stream", "application/json"}):
+        signal = CompactionSignal(
+            threshold, sse=media_type == "text/event-stream", max_bytes=USAGE_RESPONSE_BUFFER_BYTES,
+        )
+        for header in ("etag", "content-md5", "digest", "content-digest"):
+            response_headers.pop(header, None)
 
     async def update_response_model_state() -> None:
         response_model = (
@@ -7830,16 +7860,16 @@ async def _forward_request_with_lease(
                 # thousands of worker round trips; large blocks stay off-loop.
                 if missing_prefix is not None and len(missing_prefix) < RETRY_ERROR_BODY_BYTES:
                     missing_prefix.extend(chunk[:RETRY_ERROR_BODY_BYTES - len(missing_prefix)])
-                capture_args = (usage_capture, failure_capture, terminal_capture, chunk)
-                if len(chunk) < 8192:
-                    terminal_event = _feed_stream_captures(*capture_args)
+                capture_args = (usage_capture, failure_capture, terminal_capture, chunk, signal)
+                if len(chunk) + (len(signal.pending) if signal else 0) < 8192:
+                    terminal_event, chunk = _feed_stream_captures(*capture_args)
                 else:
                     # The worker must stop mutating captures before they are finalized.
-                    terminal_event = await _await_cancellation_safe(
+                    terminal_event, chunk = await _await_cancellation_safe(
                         asyncio.to_thread(_feed_stream_captures, *capture_args)
                     )
                 await update_response_model_state()
-                if debug_attempt is not None:
+                if debug_attempt is not None and chunk:
                     debug_attempt.forwarded(chunk)
                     if debug_attempt.should_flush():
                         with suppress(Exception):
@@ -7857,9 +7887,15 @@ async def _forward_request_with_lease(
                         attempt_response_complete=True,
                     )
                     lifecycle.settling = True
-                yield chunk
+                if chunk:
+                    yield chunk
                 if terminal_event is not None:
                     return
+            if signal is not None and signal.pending:
+                tail = await asyncio.to_thread(signal.feed, b"", final=True)
+                if debug_attempt is not None:
+                    debug_attempt.forwarded(tail)
+                yield tail
             stream_completed = True
             lifecycle.attempt_response_complete = True
             router.update_request_traffic(

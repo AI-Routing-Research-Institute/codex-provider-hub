@@ -29,6 +29,7 @@ from local_proxy.paths import display_path
 from local_proxy.server import ProxyProfile
 from local_proxy.transports.curl import CurlClient
 from local_proxy.provider_catalog import ProviderCatalog
+from local_proxy.protocols.responses_history import TURN_LIMIT_DEFAULTS, turn_limit_preferences
 from local_proxy.protocols.deepseek_dsml import (
     DeepSeekDSMLProtocol,
     is_deepseek_provider,
@@ -289,7 +290,7 @@ def build_codex_profile(
             show_status_upload = settings.get("show_status_upload", True)
             show_monitor_management = settings.get("show_monitor_management", True)
             compatibility = settings.get("deepseek_compatibility_enabled", False)
-            turn_limit = settings.get("conversation_turn_limit_enabled", False)
+            turn_limit = {**TURN_LIMIT_DEFAULTS, **turn_limit_preferences(settings)}
             full_logging = settings.get("full_request_logging_enabled", False)
         return {
             "data_directory": display_path(root),
@@ -303,23 +304,18 @@ def build_codex_profile(
             "show_status_upload": bool(show_status_upload),
             "show_monitor_management": bool(show_monitor_management),
             "deepseek_compatibility_enabled": bool(compatibility),
-            "conversation_turn_limit_enabled": turn_limit is True,
+            **turn_limit,
             "full_request_logging_enabled": bool(full_logging),
             "request_debug_status": request_debug_store.status(),
         }
 
     def apply_runtime_preferences(payload: Mapping[str, Any]) -> None:
-        changes: dict[str, bool] = {}
+        changes = turn_limit_preferences(payload, strict=True)
         if "full_request_logging_enabled" in payload:
             full_logging = payload["full_request_logging_enabled"]
             if not isinstance(full_logging, bool):
                 raise ValueError("完整请求日志设置必须是布尔值")
             changes["full_request_logging_enabled"] = full_logging
-        if "conversation_turn_limit_enabled" in payload:
-            turn_limit = payload["conversation_turn_limit_enabled"]
-            if not isinstance(turn_limit, bool):
-                raise ValueError("历史对话轮次限制设置必须是布尔值")
-            changes["conversation_turn_limit_enabled"] = turn_limit
         if "deepseek_compatibility_enabled" in payload:
             compatibility = payload["deepseek_compatibility_enabled"]
             if not isinstance(compatibility, bool):
