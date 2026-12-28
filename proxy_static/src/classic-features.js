@@ -75,10 +75,10 @@ export function mountClassicFeatures(root = document, events = window) {
       return () => [
         active.value ? h(Teleport, { to: '#classic-usage-view' }, [h(StudioUsage)]) : null,
         shareOpen.value ? h(ShareCardDialog, { onClose: closeShare }) : null,
-        sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView, { classic: true })]) : null,
-        maskingActive.value ? h(Teleport, { to: '#classic-masking-view' }, [h(MaskingView, { classic: true })]) : null,
+        sourcesActive.value ? h(Teleport, { to: '#sources-view' }, [h(SourcesView)]) : null,
+        maskingActive.value ? h(Teleport, { to: '#classic-masking-view' }, [h(MaskingView)]) : null,
         selectedRequest.value ? h(RequestTimeline, {
-          item: selectedRequest.value, classic: true,
+          item: selectedRequest.value,
           onStopped: () => events.dispatchEvent(new CustomEvent('local-proxy:request-stopped')),
           onClose: () => { selectedRequest.value = null }
         }) : null

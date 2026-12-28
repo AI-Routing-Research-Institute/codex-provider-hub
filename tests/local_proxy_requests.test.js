@@ -92,53 +92,31 @@ test("renders session attribution as two safe text lines with legacy fallback", 
   assert.equal(unsafe.children[1].innerHTML, undefined);
 });
 
-test("modern and classic session cells share backend fields and ellipsis styles", () => {
-  const modern = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "components", "RequestsView.vue"), "utf8");
-  const modernStyles = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "styles.css"), "utf8");
-  assert.match(modern, /class="request-session-cell"/);
-  assert.match(modern, /item\.session_display_name \|\| item\.session_name \|\| '未知会话'/);
-  assert.match(modern, /v-if="item\.session_label" class="request-session-label">\{\{ item\.session_label \}\}/);
-  assert.match(modern, /item\.session_tooltip \|\|/);
-  assert.doesNotMatch(modern, /v-html/);
+test("session cells truncate long labels", () => {
   const classicStyles = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "classic-studio.css"), "utf8");
   assert.match(source, /request-session-cell twice context/);
   assert.match(classicStyles, /\.twice \{ min-width:0/);
   assert.match(classicStyles, /\.twice small[^{]*\{[^}]*white-space:nowrap; overflow:hidden; text-overflow:ellipsis/);
-  assert.match(modernStyles, /\.request-session-cell \{[^}]*min-width: 0/);
-  assert.match(modernStyles, /\.request-session-label \{[^}]*text-overflow: ellipsis[^}]*white-space: nowrap/);
 });
 
-test("both request lists distinguish persistent mode, raw disabled and later effort updates", () => {
-  const modern = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "components", "RequestsView.vue"), "utf8");
-  const functions = modern.slice(modern.indexOf("function reasoningLabel("), modern.indexOf("function durationLabel("));
-  const modernLabel = vm.runInNewContext(`${functions}\nreasoningLabel`);
-  const classicLabel = (item) => context.api.requestReasoningEffortLabel(
+test("request labels distinguish persistent mode, raw disabled and later effort updates", () => {
+  const label = item => context.api.requestReasoningEffortLabel(
     item.reasoning_effort_update || item.reasoning_effort, item.reasoning_mode,
   );
-  for (const label of [classicLabel, modernLabel]) {
-    assert.equal(label({ reasoning_effort: "disabled" }), "disabled");
-    assert.equal(label({ reasoning_effort: "disabled", reasoning_mode: "persistent" }), "持续 ∞");
-    assert.equal(label({ reasoning_effort: "high", reasoning_effort_update: "disabled", reasoning_mode: "persistent" }), "持续 ∞");
-    assert.equal(label({ reasoning_effort: "disabled", reasoning_effort_update: "max" }), "最大");
-    assert.equal(label({ reasoning_effort: "MAX" }), "最大");
-    assert.equal(label({ reasoning_mode: "persistent" }), "持续 ∞");
-    assert.equal(label({}), "—");
-  }
-  for (const view of [source, modern]) {
-    assert.match(view, /item\.reasoning_tooltip/);
-    assert.match(view, /is-persistent/);
-  }
-  const modernStyles = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "styles.css"), "utf8");
-  for (const styles of [stylesSource, modernStyles]) {
-    assert.match(styles, /\.request-reasoning\.is-persistent \{ color:/);
-    assert.match(styles, /\[data-theme="dark"\] \.request-reasoning\.is-persistent/);
-  }
+  assert.equal(label({ reasoning_effort: "disabled" }), "disabled");
+  assert.equal(label({ reasoning_effort: "disabled", reasoning_mode: "persistent" }), "持续 ∞");
+  assert.equal(label({ reasoning_effort: "high", reasoning_effort_update: "disabled", reasoning_mode: "persistent" }), "持续 ∞");
+  assert.equal(label({ reasoning_effort: "disabled", reasoning_effort_update: "max" }), "最大");
+  assert.equal(label({ reasoning_effort: "MAX" }), "最大");
+  assert.equal(label({ reasoning_mode: "persistent" }), "持续 ∞");
+  assert.equal(label({}), "—");
+  assert.match(source, /item\.reasoning_tooltip/);
+  assert.match(source, /is-persistent/);
+  assert.match(stylesSource, /\.request-reasoning\.is-persistent \{ color:/);
+  assert.match(stylesSource, /\[data-theme="dark"\] \.request-reasoning\.is-persistent/);
 });
 
-test("both request lists show the stream failure and retain the detailed error", () => {
-  const modern = fs.readFileSync(path.join(__dirname, "..", "proxy_static", "src", "components", "RequestsView.vue"), "utf8");
-  const functions = modern.slice(modern.indexOf("function requestState("), modern.indexOf("function scheduleSearch("));
-  const modernApi = vm.runInNewContext(`${functions}\n({ requestState, resultLabel })`);
+test("the request list shows the stream failure and retains the detailed error", () => {
   const failed = {
     succeeded: false,
     status_code: 200,
@@ -146,13 +124,9 @@ test("both request lists show the stream failure and retain the detailed error",
     error_summary: "Upstream access forbidden",
     failure_label: "200 · 上游拒绝访问",
   };
-  assert.equal(modernApi.requestState(failed), "failed");
-  assert.equal(modernApi.resultLabel(failed), failed.failure_label);
   assert.equal(context.api.requestResultLabel(failed), failed.failure_label);
-  assert.match(modern, /:title="item\.state === 'running' \? item\.view\.stageTitle : item\.error_summary/);
   assert.match(source, /item\.error_summary \|\| result\.textContent/);
   const retrying = { ...failed, state: "running", outcome: "retrying", retry_count: 5 };
-  assert.equal(modernApi.resultLabel(retrying), "第 6 次尝试");
   assert.equal(context.api.requestResultLabel(retrying), "第 6 次尝试");
 });
 

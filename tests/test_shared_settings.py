@@ -100,7 +100,7 @@ class SharedRuntimeCoordinatorTests(unittest.TestCase):
                 claude.runtime_settings_snapshot()["health_status_url"],
                 "https://status.example.test/api/status",
             )
-            self.assertEqual(claude.runtime_settings_snapshot()["console_ui"], "classic")
+            self.assertNotIn("console_ui", claude.runtime_settings_snapshot())
             self.assertIsNone(
                 claude.runtime_settings_snapshot()["upstream_stream_idle_timeout_seconds"]
             )
@@ -121,7 +121,7 @@ class SharedRuntimeCoordinatorTests(unittest.TestCase):
                 }
             )
             self.assertEqual(codex.runtime_settings_snapshot()["configured_port"], 19999)
-            self.assertEqual(codex.runtime_settings_snapshot()["console_ui"], "classic")
+            self.assertNotIn("console_ui", codex.runtime_settings_snapshot())
             self.assertEqual(len(codex.applied), 2)
             self.assertEqual(len(claude.applied), 2)
 
@@ -131,11 +131,11 @@ class SharedRuntimeCoordinatorTests(unittest.TestCase):
             persisted = load_shared_settings(shared_settings_path(root))
             self.assertEqual(persisted["port"], 19999)
             self.assertEqual(persisted["retry"]["max_attempts"], 9)
-            self.assertEqual(persisted["console_ui"], "classic")
+            self.assertNotIn("console_ui", persisted)
             self.assertIsNone(persisted["upstream_stream_idle_timeout_seconds"])
             self.assertEqual(persisted["upstream_response_headers_timeout_seconds"], 3600)
 
-    def test_rejects_unknown_console_ui_without_changing_settings(self) -> None:
+    def test_ignores_retired_console_ui_and_still_validates_timeouts(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             database = root / "cc-switch.db"
@@ -148,18 +148,18 @@ class SharedRuntimeCoordinatorTests(unittest.TestCase):
             claude = FakeProfile("claude")
             SharedRuntimeCoordinator(store, (codex, claude), active_port=17890)
 
-            with self.assertRaisesRegex(ValueError, "classic 或 modern"):
-                codex.on_runtime_settings_changed(
-                    {
-                        "port": 18888,
-                        "database_path": str(database),
-                        "health_status_url": None,
-                        "console_ui": "other",
-                    }
-                )
-
-            self.assertEqual(store.snapshot()["port"], 17890)
-            self.assertEqual(store.snapshot()["console_ui"], "modern")
+            result = codex.on_runtime_settings_changed(
+                {
+                    "port": 18888,
+                    "database_path": str(database),
+                    "health_status_url": None,
+                    "console_ui": "other",
+                }
+            )
+            self.assertEqual(store.snapshot()["port"], 18888)
+            self.assertNotIn("console_ui", result)
+            self.assertNotIn("console_ui", store.snapshot())
+            self.assertNotIn("console_ui", json.loads(store.path.read_text(encoding="utf-8")))
 
             with self.assertRaisesRegex(ValueError, "至少为 1 分钟"):
                 codex.on_runtime_settings_changed(
@@ -259,12 +259,21 @@ class RuntimeMigrationTests(unittest.TestCase):
             self.assertEqual(invalid["upstream_stream_idle_timeout_seconds"], 120)
             self.assertEqual(invalid["upstream_response_headers_timeout_seconds"], 120)
 
-    def test_shared_console_ui_defaults_to_modern_and_invalid_values_fall_back(self) -> None:
+    def test_legacy_ui_is_ignored_on_load_and_dropped_on_next_save(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = shared_settings_path(Path(temp_dir))
-            self.assertEqual(load_shared_settings(path)["console_ui"], "modern")
-            path.write_text('{"console_ui": "unknown"}', encoding="utf-8")
-            self.assertEqual(load_shared_settings(path)["console_ui"], "modern")
+            self.assertNotIn("console_ui", load_shared_settings(path))
+            for value in ("classic", "modern", "unknown", None):
+                with self.subTest(value=value):
+                    legacy = {"console_ui": value, "port": 18888, "lan_access_enabled": True}
+                    path.write_text(json.dumps(legacy), encoding="utf-8")
+                    settings = load_shared_settings(path)
+                    self.assertEqual(settings["port"], 18888)
+                    self.assertTrue(settings["lan_access_enabled"])
+                    self.assertNotIn("console_ui", settings)
+                    self.assertEqual(json.loads(path.read_text(encoding="utf-8")), legacy)
+                    save_shared_settings(legacy, path)
+                    self.assertEqual(json.loads(path.read_text(encoding="utf-8")), settings)
 
     def test_protocol_button_visibility_defaults_on_and_persists(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

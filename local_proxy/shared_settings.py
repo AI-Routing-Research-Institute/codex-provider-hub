@@ -9,7 +9,6 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterable
 
-from local_proxy.control_ui import CONTROL_UI_DEFAULT, CONTROL_UI_MODES, normalize_control_ui
 from local_proxy.core import (
     DEFAULT_DATABASE,
     DEFAULT_PORT,
@@ -104,7 +103,6 @@ def default_shared_settings() -> dict[str, Any]:
         "database_path": display_path(DEFAULT_DATABASE),
         "retry": RetryPolicy().as_public_dict(),
         "health_status_url": None,
-        "console_ui": CONTROL_UI_DEFAULT,
         "upstream_stream_idle_timeout_seconds": int(
             UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS
         ),
@@ -185,7 +183,6 @@ def load_shared_settings(path: Path | None = None) -> dict[str, Any]:
         )
     except ValueError:
         pass
-    settings["console_ui"] = normalize_control_ui(payload.get("console_ui"))
     settings["upstream_stream_idle_timeout_seconds"] = _load_upstream_timeout(
         payload,
         "upstream_stream_idle_timeout_seconds",
@@ -221,7 +218,6 @@ def _shared_settings_from_mapping(payload: dict[str, Any]) -> dict[str, Any]:
         )
     except ValueError:
         pass
-    settings["console_ui"] = normalize_control_ui(payload.get("console_ui"))
     settings["upstream_stream_idle_timeout_seconds"] = _load_upstream_timeout(
         payload,
         "upstream_stream_idle_timeout_seconds",
@@ -387,7 +383,6 @@ class SharedSettingsStore:
         port: int,
         database_path: Path,
         health_status_url: str | None,
-        console_ui: str,
         upstream_stream_idle_timeout_seconds: int | None,
         upstream_response_headers_timeout_seconds: int | None,
         lan_access_enabled: bool | None = None,
@@ -400,7 +395,6 @@ class SharedSettingsStore:
                 port=port,
                 database_path=display_path(database_path),
                 health_status_url=health_status_url,
-                console_ui=console_ui,
                 upstream_stream_idle_timeout_seconds=upstream_stream_idle_timeout_seconds,
                 upstream_response_headers_timeout_seconds=upstream_response_headers_timeout_seconds,
             )
@@ -481,7 +475,6 @@ class SharedRuntimeCoordinator:
                                  or settings["lan_access_enabled"] != self.active_lan_access_enabled),
             "database_path": settings["database_path"],
             "health_status_url": settings["health_status_url"],
-            "console_ui": settings["console_ui"],
             "upstream_stream_idle_timeout_seconds": settings[
                 "upstream_stream_idle_timeout_seconds"
             ],
@@ -556,11 +549,6 @@ class SharedRuntimeCoordinator:
             ),
             field_name="上游响应头超时",
         )
-        console_ui = payload.get(
-            "console_ui", current_settings["console_ui"]
-        )
-        if not isinstance(console_ui, str) or console_ui not in CONTROL_UI_MODES:
-            raise ValueError("控制台界面必须是 classic 或 modern")
         if (
             getattr(profile, "apply_runtime_preferences", None) is not None
             and "show_provider_launch_command" in payload
@@ -602,7 +590,6 @@ class SharedRuntimeCoordinator:
                 port=configured_port,
                 database_path=source,
                 health_status_url=health_url,
-                console_ui=console_ui,
                 lan_access_enabled=lan_access_enabled,
                 upstream_stream_idle_timeout_seconds=stream_idle_timeout_seconds,
                 upstream_response_headers_timeout_seconds=response_headers_timeout_seconds,

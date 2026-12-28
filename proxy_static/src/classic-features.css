@@ -1,7 +1,6 @@
 @import "./request-timeline.css";
 @import "./client-sources.css";
-@import "./masking.css";
-/* Keep the classic shell intact: shared Vue views receive only local styles. */
+/* Keep the classic shell intact: Vue components receive only local styles. */
 .classic-feature-surface {
   --font-sans: "Segoe UI", "Microsoft YaHei UI", sans-serif;
   --font-mono: "Cascadia Code", Consolas, monospace;

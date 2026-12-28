@@ -30,9 +30,11 @@ hidden_imports = [
     "cryptography.hazmat.primitives.asymmetric.ed25519",
     *collect_submodules("tiktoken_ext"),
 ]
+control_assets = ROOT / "proxy_static" / "dist" / "static" / "assets"
 data_files = [
     (str(ROOT / "proxy_static" / "classic"), "proxy_static/classic"),
-    (str(ROOT / "proxy_static" / "dist"), "proxy_static/dist"),
+    (str(control_assets / "classic-features.js"), "proxy_static/dist/static/assets"),
+    (str(control_assets / "classic-features.css"), "proxy_static/dist/static/assets"),
     (str(ROOT / "scripts" / "status_provider_import.py"), "scripts"),
     (str(ROOT / "provider_status" / "config.py"), "status_bootstrap"),
     (str(ROOT / "provider_status" / "claude_probe.py"), "status_bootstrap"),

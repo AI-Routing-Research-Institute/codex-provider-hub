@@ -191,7 +191,6 @@ const runtimeResponseHeadersTimeoutInput = document.querySelector("#runtime-resp
 const runtimeResponseHeadersTimeoutMinutesInput = document.querySelector("#runtime-response-headers-timeout-minutes");
 const runtimeStreamIdleTimeoutInput = document.querySelector("#runtime-stream-idle-timeout");
 const runtimeStreamIdleTimeoutMinutesInput = document.querySelector("#runtime-stream-idle-timeout-minutes");
-const runtimeConsoleUiInputs = [...document.querySelectorAll('input[name="runtime-console-ui"]')];
 const runtimeShowLaunchCommandInput = document.querySelector("#runtime-show-launch-command");
 const runtimeShowStatusUploadInput = document.querySelector("#runtime-show-status-upload");
 const runtimeShowMonitorManagementInput = document.querySelector("#runtime-show-monitor-management");
@@ -1472,13 +1471,11 @@ function timeoutSecondsFromEditor(select, customInput, label) {
 
 function runtimePayloadFromForm() {
   const healthStatusUrl = runtimeHealthUrlInput.value.trim();
-  const selectedConsoleUi = runtimeConsoleUiInputs.find((input) => input.checked)?.value;
   return {
     port: Number(runtimePortInput.value),
     lan_access_enabled: runtimeLanAccessInput?.checked === true,
     database_path: runtimeDatabaseInput.value.trim(),
     health_status_url: healthStatusUrl || null,
-    console_ui: selectedConsoleUi || "modern",
     upstream_response_headers_timeout_seconds: timeoutSecondsFromEditor(
       runtimeResponseHeadersTimeoutInput,
       runtimeResponseHeadersTimeoutMinutesInput,
@@ -1550,9 +1547,6 @@ function renderRuntimeSettings(settings) {
     runtimeStreamIdleTimeoutMinutesInput,
     settings.upstream_stream_idle_timeout_seconds,
   );
-  runtimeConsoleUiInputs.forEach((input) => {
-    input.checked = input.value === (settings.console_ui || "modern");
-  });
   runtimeShowLaunchCommandInput.checked = settings.show_provider_launch_command !== false;
   runtimeShowStatusUploadInput.checked = settings.show_status_upload !== false;
   runtimeDeepseekCompatibilityInput.checked = settings.deepseek_compatibility_enabled === true;
@@ -4973,7 +4967,6 @@ async function saveRuntimeSettings(event) {
   runtimeForm.inert = true;
   renderRuntimeSettingsSummary();
   try {
-    const previousConsoleUi = latestRuntimeSettings?.console_ui || "modern";
     const response = await fetch(controlUrl("/api/runtime-settings"), {
       method: "POST",
       headers: { ...CONTROL_HEADER, "Content-Type": "application/json" },
@@ -4983,14 +4976,6 @@ async function saveRuntimeSettings(event) {
     if (!response.ok) throw new Error(await responseDetail(response, "本地中转没有接受这组设置"));
     const settings = await response.json();
     renderRuntimeSettings(settings);
-    if (settings.console_ui !== previousConsoleUi) {
-      showToast("控制台界面已保存", "正在刷新页面应用新界面。");
-      const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.delete("ui");
-      if (nextUrl.toString() === window.location.href) window.location.reload();
-      else window.location.href = nextUrl.toString();
-      return;
-    }
     renderedListSignature = null;
     await readStatus();
     await readHealthStatus({ quiet: true });

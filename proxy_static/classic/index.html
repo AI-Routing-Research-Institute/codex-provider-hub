@@ -18,7 +18,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=39">
+  <link rel="stylesheet" href="./static/styles.css?v=40">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -323,7 +323,7 @@
         <form id="runtime-form" class="split run-grid">
           <nav class="panel side-nav" aria-label="运行设置分类">
             <button type="button" data-runtime-tab="connection" aria-pressed="true" aria-controls="runtime-connection"><span data-provider-icon="globe"></span>连接与超时<span data-provider-icon="right"></span></button>
-            <button type="button" data-runtime-tab="appearance" aria-pressed="false" aria-controls="runtime-appearance"><span data-provider-icon="device"></span>控制台界面<span data-provider-icon="right"></span></button>
+            <button type="button" data-runtime-tab="appearance" aria-pressed="false" aria-controls="runtime-appearance"><span data-provider-icon="device"></span>显示偏好<span data-provider-icon="right"></span></button>
             <button type="button" data-runtime-tab="forward" aria-pressed="false" aria-controls="runtime-forward"><span data-provider-icon="route"></span>转发与日志<span data-provider-icon="right"></span></button>
             <button type="button" data-runtime-tab="local" aria-pressed="false" aria-controls="runtime-local"><span data-provider-icon="data"></span>数据与版本<span data-provider-icon="right"></span></button>
           </nav>
@@ -379,13 +379,6 @@
           <div class="sections" id="runtime-appearance" data-runtime-panel="appearance" hidden>
             <section class="panel group">
               <h2><span data-provider-icon="device"></span>界面偏好</h2>
-              <div class="pref">
-                <span><strong>控制台界面</strong><small>保存后刷新页面生效，不影响中转请求</small></span>
-                <div class="setting-segmented" role="radiogroup" aria-label="控制台界面">
-                  <label><input type="radio" name="runtime-console-ui" value="classic"><span>经典界面</span></label>
-                  <label><input type="radio" name="runtime-console-ui" value="modern"><span>新版界面</span></label>
-                </div>
-              </div>
               <label class="pref setting-toggle">
                 <span><strong>显示监控管理</strong><small>控制顶部菜单入口；关闭后监控数据和后台检测仍会保留</small></span>
                 <input id="runtime-show-monitor-management" type="checkbox" class="switch" role="switch" checked>
@@ -657,7 +650,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=48" defer></script>
+  <script src="./static/app.js?v=49" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>
