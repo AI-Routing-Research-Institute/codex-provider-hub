@@ -19,7 +19,7 @@ function controlUrl(path) {
   return `${CONTROL_BASE}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-function buildCcSwitchImportDeeplink({ serviceId, endpoint, homepage, providerName }) {
+function buildCcSwitchImportDeeplink({ serviceId, endpoint, homepage, providerName, defaultModel }) {
   const app = serviceId === "claude" ? "claude" : "codex";
   const normalizedEndpoint = String(endpoint || "").replace(/\/+$/, "");
   if (!normalizedEndpoint) throw new Error("本地中转地址不可用");
@@ -32,7 +32,7 @@ function buildCcSwitchImportDeeplink({ serviceId, endpoint, homepage, providerNa
     ["apiKey", LOCAL_PROXY_PLACEHOLDER_KEYS[app]],
     ["configFormat", "json"],
   ]);
-  if (app === "codex") params.set("model", DEFAULT_CC_SWITCH_CODEX_MODEL);
+  if (app === "codex") params.set("model", defaultModel || DEFAULT_CC_SWITCH_CODEX_MODEL);
   return `ccswitch://v1/import?${params.toString()}`;
 }
 
@@ -2334,6 +2334,7 @@ function renderRequests() {
           ? "已由同会话新请求接管"
           : "客户端在响应完成前结束连接"
         : item.error_summary || result.textContent;
+    if (item.model && state !== "running") result.title = modelTrace(item) + "\n" + result.title;
     const actions = document.createElement("div");
     actions.className = "ract";
     actions.append(createStopButton(item));
@@ -4805,6 +4806,22 @@ function toggleProviderManagement(scope = "all") {
   setProviderFilter(scope, true);
 }
 
+async function showSwitchPreview(provider) {
+  try {
+    const [recent, records, response] = await Promise.all([
+      modelRecords(), modelRecords(provider.provider_id),
+      fetchControl(controlUrl(`/api/providers/${encodeURIComponent(provider.provider_id)}/model-mappings`), { cache: "no-store" }),
+    ]);
+    const local = recent.find(item => item.model)?.model;
+    if (!local || !response.ok) return;
+    const { mappings } = await response.json();
+    if (currentProvider(latestStatus)?.provider_id !== provider.provider_id) return;
+    showToast(`${provider.name} · 按最近请求预检`, previewRoute(local, mappings, records) + "。可在供应商菜单 → 模型映射调整。");
+  } catch {
+    if (currentProvider(latestStatus)?.provider_id === provider.provider_id) showToast("预检不可用", "切换已生效，未能读取近期记录。");
+  }
+}
+
 async function selectProvider(provider) {
   if (controlRequestActive || provider.current) return;
   controlRequestActive = true;
@@ -4818,6 +4835,7 @@ async function selectProvider(provider) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const status = await response.json();
     if (requestSequence === statusRequestSequence) renderStatus(status);
+    if (uiConfig.features.provider_catalog) void showSwitchPreview(provider);
     showToast(
       `已切换到 ${provider.name}`,
       "新请求立即生效；尚未输出且再次失败的旧请求将由新供应商接管。",
@@ -5025,6 +5043,7 @@ async function copyDataDirectory() {
 function importToCcSwitch() {
   try {
     const deeplink = buildCcSwitchImportDeeplink({
+      defaultModel: currentProvider(latestStatus)?.default_model,
       serviceId: uiConfig.service_id,
       endpoint: uiConfig.proxy_url,
       homepage: window.location.origin,
@@ -5040,6 +5059,112 @@ function importToCcSwitch() {
     showToast("导入失败", error?.message || "无法生成 CC Switch 导入地址。", "error");
   }
 }
+
+function modelDiagnosis(item) {
+  if (item?.succeeded) return "曾成功";
+  const error = item?.error_summary || "";
+  if (item?.status_code === 404 && /模型不可用|not supported by any configured account/i.test(error)) return "模型被拒绝，请检查映射或账户组";
+  if (item?.status_code === 403 && /交互式|客户端不符合|unsupported_client/i.test(error)) return "客户端受限，请用交互式客户端复测，不能据此判断模型";
+  return "兼容性未知";
+}
+
+function previewRoute(local, mappings, records) {
+  const exact = mappings.find(row => row.local_model === local);
+  const fallback = mappings.find(row => row.local_model === "*");
+  const model = exact?.upstream_model || fallback?.upstream_model || local;
+  const last = records.find(item => (item.upstream_model || item.model) === model);
+  const rule = exact ? "精确映射" : fallback ? "供应商默认" : "原样转发";
+  return `${local} → ${model}（${rule}） · ${modelDiagnosis(last)}`;
+}
+
+function modelTrace(item) {
+  const mode = { "codex-tui": "交互式标识", "codex-exec": "非交互标识", codex_exec: "非交互标识" }[item.client_hint] || "交互模式未知";
+  return [item.provider_name || item.provider_id, item.source_name, mode,
+    `请求 ${item.model} → 转发 ${item.upstream_model || item.model}`,
+    item.upstream_response_model && `返回 ${item.upstream_response_model}`,
+    `HTTP ${item.status_code || "—"} · 重试 ${item.retry_count || 0} 次`, modelDiagnosis(item), item.error_summary,
+  ].filter(Boolean).join(" · ");
+}
+
+function observedRequest(records, since, local) {
+  return records.find(item => item.started_at >= since && item.model && (!local || item.model === local));
+}
+
+async function modelRecords(providerId) {
+  const params = new URLSearchParams({ window: "24h" });
+  if (providerId) params.set("provider_id", providerId);
+  const response = await fetchControl(`${controlUrl("/api/requests")}?${params}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("无法读取请求记录");
+  return (await response.json()).items || [];
+}
+
+const modelDefault = document.querySelector("#model-default");
+const modelPreview = document.querySelector("#model-preview");
+const modelVerdict = document.querySelector("#model-verdict");
+const modelWatch = document.querySelector("#model-watch");
+const modelObservation = document.querySelector("#model-observation");
+const modelSuggest = document.querySelector("#model-suggest");
+let modelRecordsCache = [];
+let editorSequence = 0;
+let watchSequence = 0;
+
+function exactMappings() {
+  return [...modelMappingList.querySelectorAll(".model-mapping-row")].map(row => ({
+    local_model: row.querySelector('input[aria-label="本地模型"]').value.trim(),
+    upstream_model: row.querySelector('input[aria-label="远端模型"]').value.trim(),
+  }));
+}
+
+function mappingDraft() {
+  const rows = exactMappings();
+  if (modelDefault.value.trim()) rows.push({ local_model: "*", upstream_model: modelDefault.value.trim() });
+  return rows;
+}
+
+function refreshPreview() {
+  const local = modelPreview.value.trim();
+  modelVerdict.textContent = local ? previewRoute(local, mappingDraft(), modelRecordsCache) : "输入模型后预览转发路径";
+  const success = modelRecordsCache.find(item => item.succeeded && item.model);
+  const suggestion = success?.upstream_model || success?.model;
+  modelSuggest.hidden = !suggestion || suggestion === modelDefault.value.trim();
+  if (suggestion) {
+    modelSuggest.textContent = `填入最近成功模型 ${suggestion} 作为默认值`;
+    modelSuggest.onclick = () => { modelDefault.value = suggestion; refreshPreview(); };
+  }
+}
+
+async function observeClient() {
+  const token = ++watchSequence;
+  const since = Date.now();
+  const local = modelPreview.value.trim();
+  const providerId = modelMappingEditor.dataset.providerId;
+  modelWatch.disabled = true;
+  modelObservation.textContent = `请从真实客户端向该供应商发送${local ? ` ${local} ` : ""}请求。仅观察已保存配置，等待 90 秒；并发请求请核对来源。`;
+  try {
+    while (Date.now() - since < 90000) {
+      await new Promise(resolve => window.setTimeout(resolve, 3000));
+      if (token !== watchSequence) return;
+      const records = await modelRecords(providerId);
+      if (token !== watchSequence) return;
+      const item = observedRequest(records, since, local);
+      if (item) {
+        modelRecordsCache = records;
+        refreshPreview();
+        modelObservation.textContent = modelTrace(item);
+        return;
+      }
+    }
+    modelObservation.textContent = "未观察到匹配的已结束请求，请检查客户端地址、模型和会话路由。";
+  } catch (error) {
+    if (token === watchSequence) modelObservation.textContent = error.message;
+  } finally {
+    if (token === watchSequence) modelWatch.disabled = false;
+  }
+}
+
+modelWatch?.addEventListener("click", observeClient);
+modelMappingForm?.addEventListener("input", refreshPreview);
+modelMappingEditor?.addEventListener("close", () => { ++watchSequence; ++editorSequence; });
 
 function setModelMappingError(message = "") {
   modelMappingError.textContent = message;
@@ -5077,6 +5202,7 @@ function renderModelMappingRows(mappings = []) {
     remove.setAttribute("aria-label", "删除映射");
     remove.addEventListener("click", () => {
       row.remove();
+      refreshPreview();
       modelMappingEmpty.hidden = modelMappingList.children.length > 0;
     });
     row.append(localModel, arrow, upstreamModel, remove);
@@ -5096,9 +5222,15 @@ function closeModelMappingEditor() {
 
 async function openModelMappingEditor(provider) {
   if (!provider || uiConfig.features.provider_catalog !== true) return;
+  const sequence = ++editorSequence;
+  ++watchSequence;
+  modelRecordsCache = [];
+  modelObservation.textContent = modelDefault.value = modelPreview.value = "";
+  modelWatch.disabled = false;
   modelMappingEditor.dataset.providerId = provider.provider_id;
   modelMappingProvider.textContent = provider.name;
   renderModelMappingRows([]);
+  refreshPreview();
   setModelMappingError();
   modelMappingSave.disabled = true;
   try {
@@ -5108,9 +5240,21 @@ async function openModelMappingEditor(provider) {
     );
     if (!response.ok) throw new Error(await responseDetail(response, "无法读取模型映射"));
     const payload = await response.json();
-    renderModelMappingRows(payload.mappings || []);
+    if (sequence !== editorSequence) return;
+    modelDefault.value = payload.mappings?.find(row => row.local_model === "*")?.upstream_model || "";
+    renderModelMappingRows((payload.mappings || []).filter(row => row.local_model !== "*"));
+    refreshPreview();
+    modelRecords(provider.provider_id).then(records => {
+      if (sequence !== editorSequence) return;
+      modelRecordsCache = records;
+      if (!modelPreview.value) modelPreview.value = records.find(item => item.model)?.model || "";
+      refreshPreview();
+    }).catch(() => {
+      if (sequence === editorSequence) modelVerdict.textContent = "历史不可用，仍可编辑映射";
+    });
     modelMappingSave.disabled = false;
   } catch (error) {
+    if (sequence !== editorSequence) return;
     setModelMappingError(error?.message || "无法读取模型映射");
   }
   if (typeof modelMappingEditor.showModal === "function") {
@@ -5122,10 +5266,11 @@ async function openModelMappingEditor(provider) {
 
 async function saveModelMappingEditor(event) {
   event.preventDefault();
-  const mappings = [...modelMappingList.querySelectorAll(".model-mapping-row")].map((row) => ({
-    local_model: row.querySelector('input[aria-label="本地模型"]').value.trim(),
-    upstream_model: row.querySelector('input[aria-label="远端模型"]').value.trim(),
-  }));
+  if (exactMappings().some(row => row.local_model === "*")) {
+    setModelMappingError("* 已保留，请使用供应商默认模型输入框");
+    return;
+  }
+  const mappings = mappingDraft();
   if (mappings.some((mapping) => !mapping.local_model || !mapping.upstream_model)) {
     setModelMappingError("本地模型和远端模型都不能为空");
     return;
@@ -5149,7 +5294,10 @@ async function saveModelMappingEditor(event) {
     );
     if (!response.ok) throw new Error(await responseDetail(response, "保存模型映射失败"));
     const provider = latestStatus?.providers?.find((item) => item.provider_id === providerId);
-    if (provider) provider.model_mapping_count = mappings.length;
+    if (provider) {
+      provider.model_mapping_count = mappings.length;
+      provider.default_model = mappings.find(row => row.local_model === "*")?.upstream_model || null;
+    }
     renderedListSignature = null;
     renderProviderList();
     closeModelMappingEditor();

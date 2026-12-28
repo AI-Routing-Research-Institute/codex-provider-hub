@@ -78,6 +78,12 @@ def provider(
 
 
 class ProviderRouterTests(unittest.TestCase):
+    def test_provider_default_is_fallback_for_nonempty_models_only(self):
+        mappings = {"*": "astra", "exact": "other"}
+        for model, expected in [("sol", "astra"), ("exact", "other"), (" ", " "), (None, None)]:
+            body = json.dumps({"model": model}).encode()
+            self.assertEqual(json.loads(_rewrite_request_model(body, mappings))["model"], expected)
+
     def test_request_model_rewrite_only_changes_a_matching_string_model(self) -> None:
         mappings = {"gpt-5.6": "gpt-5.6-sol"}
 

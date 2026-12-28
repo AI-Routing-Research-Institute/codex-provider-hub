@@ -63,3 +63,8 @@ test("builds a Claude CC Switch import deeplink without a Codex model", () => {
   assert.equal(params.get("apiKey"), "local-claude-proxy");
   assert.equal(params.has("model"), false);
 });
+
+test("Codex import follows provider default", () => {
+  const link = context.build({ serviceId: "codex", endpoint: "http://localhost", defaultModel: "astra" });
+  assert.equal(new URL(link).searchParams.get("model"), "astra");
+});
