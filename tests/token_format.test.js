@@ -7,7 +7,7 @@ const formatterUrl = pathToFileURL(
   path.join(__dirname, '..', 'proxy_static', 'src', 'token-format.js')
 ).href
 
-test('modern Token formatter matches classic compact formatting', async () => {
+test('Token formatter uses compact K, M and B units', async () => {
   const { formatTokenCount } = await import(formatterUrl)
 
   assert.equal(formatTokenCount(Number.NaN), '0')

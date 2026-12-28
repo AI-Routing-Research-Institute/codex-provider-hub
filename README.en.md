@@ -89,7 +89,7 @@ Claude Code http://127.0.0.1:17890/control/claude/
 
 **Console and delivery**
 
-- Modern (Vue 3) and classic consoles with light/dark themes.
+- Codex and Claude Code use the classic interface with light, dark and system theme options.
 - Windows/macOS installers, tray resident, auto-start, and in-app online updates.
 
 **Security boundaries**
@@ -419,7 +419,7 @@ Production systemd and Nginx templates are in `deploy/`. Example domains and pro
 .
 ├── local_proxy_app.py         Unified application entry point
 ├── local_proxy/               Local proxy, protocols, provider catalogs, lifecycle
-├── proxy_static/              Classic and Vue Codex/Claude control panels
+├── proxy_static/              Shared classic interface and Vue components for Codex and Claude
 ├── probe_tools/               Provider probe tools
 ├── provider_status/           Health worker, storage, and status page
 ├── config/                    Public example configuration

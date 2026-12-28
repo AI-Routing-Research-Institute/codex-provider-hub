@@ -1,5 +1,4 @@
 import asyncio
-import re
 import tempfile
 import threading
 import time
@@ -235,39 +234,13 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
         root = await self.client.get("/control/", follow_redirects=False)
         codex_page = await self.client.get("/control/codex/")
         claude_page = await self.client.get("/control/claude/")
-        codex_classic_page = await self.client.get("/control/codex/?ui=classic")
-        claude_classic_page = await self.client.get("/control/claude/?ui=classic")
-        invalid_override_page = await self.client.get("/control/codex/?ui=unknown")
-        script_match = re.search(r'src="\./static/(assets/[^"]+\.js)"', codex_page.text)
-        style_match = re.search(r'href="\./static/(assets/[^"]+\.css)"', codex_page.text)
-        classic_script_match = re.search(
-            r'src="\./static/(app\.js)[^"]*"', codex_classic_page.text
-        )
-        classic_style_match = re.search(
-            r'href="\./static/(styles\.css)[^"]*"', codex_classic_page.text
-        )
-        self.assertIsNotNone(script_match)
-        self.assertIsNotNone(style_match)
-        self.assertIsNotNone(classic_script_match)
-        self.assertIsNotNone(classic_style_match)
-        codex_script = await self.client.get(
-            f"/control/codex/static/{script_match.group(1)}"
-        )
-        claude_script = await self.client.get(
-            f"/control/claude/static/{script_match.group(1)}"
-        )
-        codex_styles = await self.client.get(
-            f"/control/codex/static/{style_match.group(1)}"
-        )
-        claude_styles = await self.client.get(
-            f"/control/claude/static/{style_match.group(1)}"
-        )
-        classic_script = await self.client.get(
-            f"/control/codex/static/{classic_script_match.group(1)}"
-        )
-        classic_styles = await self.client.get(
-            f"/control/codex/static/{classic_style_match.group(1)}"
-        )
+        for service in ("codex", "claude"):
+            for mode in ("classic", "modern", "unknown"):
+                with self.subTest(service=service, mode=mode):
+                    page = await self.client.get(f"/control/{service}/?ui={mode}")
+                    self.assertEqual(page.status_code, 200)
+                    self.assertEqual(page.content, codex_page.content)
+                    self.assertEqual(page.headers["cache-control"], "no-store")
         codex_config = await self.client.get("/control/codex/api/ui-config")
         claude_config = await self.client.get("/control/claude/api/ui-config")
         codex_fragment = await self.client.get("/control/codex/api/codex-config")
@@ -289,28 +262,25 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(root.status_code, 307)
         self.assertEqual(root.headers["location"], "/control/codex/")
         self.assertEqual(codex_page.content, claude_page.content)
-        self.assertEqual(codex_classic_page.content, claude_classic_page.content)
-        self.assertEqual(invalid_override_page.content, codex_page.content)
-        self.assertEqual(codex_script.status_code, 200)
-        self.assertEqual(codex_script.content, claude_script.content)
-        self.assertEqual(codex_styles.status_code, 200)
-        self.assertEqual(codex_styles.content, claude_styles.content)
-        self.assertEqual(classic_script.status_code, 200)
-        self.assertIn(b"runtime-console-ui", classic_script.content)
-        self.assertEqual(classic_styles.status_code, 200)
-        self.assertIn(b".setting-segmented", classic_styles.content)
-        for asset_name in ("classic-features.js", "classic-features.css"):
-            self.assertIn(f"./static/assets/{asset_name}", codex_classic_page.text)
-            codex_asset = await self.client.get(f"/control/codex/static/assets/{asset_name}")
-            claude_asset = await self.client.get(f"/control/claude/static/assets/{asset_name}")
+        self.assertNotIn("runtime-console-ui", codex_page.text)
+        for asset_name in (
+            "app.js",
+            "styles.css",
+            "assets/classic-features.js",
+            "assets/classic-features.css",
+        ):
+            self.assertIn(f"./static/{asset_name}", codex_page.text)
+            codex_asset = await self.client.get(f"/control/codex/static/{asset_name}")
+            claude_asset = await self.client.get(f"/control/claude/static/{asset_name}")
             self.assertEqual(codex_asset.status_code, 200)
+            self.assertEqual(claude_asset.status_code, 200)
             self.assertEqual(codex_asset.content, claude_asset.content)
             self.assertEqual(codex_asset.headers["cache-control"], "no-store")
-            if asset_name == "classic-features.css":
-                # Classic does not link the hashed stylesheet from the modern entry.
+            if asset_name == "assets/classic-features.css":
                 for selector in (b".cache-rate", b"#request-token-tip", b".rt-cache-row"):
                     self.assertIn(selector, codex_asset.content)
-            self.assertIn("javascript" if asset_name.endswith(".js") else "text/css", codex_asset.headers["content-type"])
+            content_type = "javascript" if asset_name.endswith(".js") else "text/css"
+            self.assertIn(content_type, codex_asset.headers["content-type"])
         traversal = await self.client.get("/control/codex/static/../index.html")
         self.assertEqual(traversal.status_code, 404)
         self.assertEqual(codex_config.json()["service_id"], "codex")
@@ -501,7 +471,7 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
                     "port": 18888,
                     "database_path": str(database),
                     "health_status_url": "https://status.example.test/api",
-                    "console_ui": "classic",
+                    "console_ui": "modern",
                 },
             )
             claude_view = await self.client.get("/control/claude/api/runtime-settings")
@@ -526,12 +496,14 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(codex_update.status_code, 200)
         self.assertEqual(claude_view.json()["configured_port"], 18888)
-        self.assertEqual(claude_view.json()["console_ui"], "classic")
+        self.assertNotIn("console_ui", codex_update.json())
+        self.assertNotIn("console_ui", claude_view.json())
         self.assertIn('./static/app.js', classic_page.text)
-        self.assertIn('./static/assets/', modern_override_page.text)
+        self.assertEqual(modern_override_page.content, classic_page.content)
         self.assertEqual(claude_update.status_code, 200)
         self.assertEqual(codex_view.json()["configured_port"], 19999)
-        self.assertEqual(codex_view.json()["console_ui"], "classic")
+        self.assertNotIn("console_ui", claude_update.json())
+        self.assertNotIn("console_ui", codex_view.json())
         self.assertEqual(applied, ["codex", "claude", "codex", "claude"])
         self.assertEqual(retry_update.status_code, 200)
         self.assertEqual(codex_status.json()["retry"]["max_attempts"], 7)

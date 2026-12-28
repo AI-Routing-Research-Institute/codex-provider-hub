@@ -1,5 +1,5 @@
 <template>
-  <section v-if="classic" class="studio-page studio-mask" aria-labelledby="masking-title">
+  <section class="studio-page studio-mask" aria-labelledby="masking-title">
     <div class="title">
       <h1 id="masking-title">脱敏报告</h1>
       <div class="tools">
@@ -104,7 +104,7 @@
           <div v-if="selected.memory_warning" class="tip warn"><StudioIcon name="alert" /><span>本地记忆读写受限，脱敏照常执行。重启后可能需要重新识别。</span></div>
           <template v-if="displayHits">
             <div class="block-title">本地识别内容<span>共 {{ number(displayHits) }} 处</span></div>
-            <OriginalPreview v-for="group in previewGroups" :key="selected.id + group.token" :record="selected" :group="group" classic />
+            <OriginalPreview v-for="group in previewGroups" :key="selected.id + group.token" :record="selected" :group="group" />
             <div v-if="!previewGroups.length" class="helper">此项未包含在报告保留的前 20 处命中内。</div>
             <template v-if="previewGroups.length">
               <div class="block-title">发送给供应商的内容</div>
@@ -127,109 +127,14 @@
       <span>识别记录中可按类型筛选</span>
     </div>
   </section>
-  <section v-else id="masking-view" class="masking-page masking-report-page" :class="{ 'mr-records-page': recordsOpen }" aria-labelledby="masking-title">
-    <div class="mr-shell">
-      <header class="mp-heading mr-topbar">
-        <div class="mr-heading"><span class="mr-mark" aria-hidden="true"><UiIcon name="shield" :size="21" /></span><div><h2 id="masking-title">{{ recordsOpen ? '识别记录' : '脱敏报告' }}</h2><p v-if="!recordsOpen">查看敏感信息识别与替换结果</p></div></div>
-        <div class="mp-actions mr-actions">
-          <button v-if="recordsOpen" type="button" class="mr-action" @click="showOverview">返回概览</button>
-          <span v-if="!recordsOpen" class="mp-status mr-live" :class="{ enabled: settings.enabled }">{{ settings.enabled ? '脱敏已开启' : '脱敏已关闭' }}</span>
-          <label v-if="!recordsOpen" class="mp-switch-label mr-toggle"><span>启用脱敏</span><input type="checkbox" role="switch" :checked="settings.enabled" :disabled="saving || !ready" @change="toggle($event.target.checked)" /><i aria-hidden="true" /></label>
-          <label v-if="!recordsOpen" class="mp-switch-label mr-toggle mr-retention-toggle" title="命中原值仅保存在本机内存 24 小时，重启或关闭开关即清空"><span>保留原值<small>24 小时</small></span><input type="checkbox" role="switch" :checked="settings.retain_originals" :disabled="saving || !ready" @change="saveSettings({ retain_originals: $event.target.checked })" /><i aria-hidden="true" /></label>
-          <select v-model="period" class="mr-period" aria-label="报告时间范围" @change="resetAndLoad"><option value="24h">最近 24 小时</option><option value="7d">最近 7 天</option></select>
-          <button type="button" class="mr-button icon-button" aria-label="刷新脱敏报告" title="刷新脱敏报告" :disabled="loading" @click="load()"><UiIcon name="refresh" /></button>
-        </div>
-      </header>
-
-      <div v-if="error" class="mp-error" role="alert">{{ error }}<button type="button" class="secondary-button" @click="load()">重新读取</button></div>
-      <div v-if="settings.storage_warning" class="mp-notice warning" role="status"><UiIcon name="info" :size="16" /><p>脱敏报告写入异常，部分记录可能缺失。请求仍会继续发送，请检查本地磁盘。</p></div>
-
-      <template v-if="!recordsOpen">
-        <div class="mp-summary mr-stats" :aria-busy="loading">
-          <button type="button" v-for="(metric, index) in metrics" @click="showRecords(metric.id === 'checked' ? 'all' : metric.id)" :key="metric.id" :class="['mr-stat', metric.id, { warn: metric.id === 'warning', fail: metric.id === 'failed' }]">
-            <div class="mr-stat-top"><span>{{ metric.label }}</span><span class="mr-stat-symbol"><UiIcon :name="index === 0 ? 'search' : index === 1 ? 'shield' : index === 2 ? 'warning' : 'info'" :size="15" /></span></div>
-            <strong class="mr-stat-number">{{ ready ? number(summary[metric.id]) : '—' }}</strong><small>{{ metric.note }}</small>
-          </button>
-        </div>
-
-        <aside class="mp-notice mr-notice" role="note"><UiIcon name="info" :size="16" /><p>脱敏失败时仍会发送请求，并在对应记录中提示原因。</p></aside>
-        <section class="mr-panel mr-distribution">
-          <header class="mp-toolbar mr-panel-head">
-            <h3>命中类型分布</h3>
-            <button ref="recordsButton" type="button" class="mr-action" @click="showRecords('all')">查看记录 <UiIcon name="arrowRight" /></button>
-          </header>
-            <div class="mp-types mr-type-list" aria-label="命中类型统计">
-              <div v-for="type in typeStats" :key="type.id" class="mp-type mr-type-row"><span class="mr-type-name">{{ type.label }}</span><div class="mp-track mr-track"><i :style="{ width: `${100 * type.count / maxType}%` }"></i></div><b class="mr-type-count" :title="type.requests == null ? '命中次数' : '命中次数，涉及 ' + number(type.requests) + ' 个请求'">{{ number(type.count) }}</b></div>
-              <span v-if="!typeStats.length" class="mp-muted mr-empty">{{ settings.enabled ? '等待检查新请求' : '开启后，新请求的处理记录将显示在这里' }}</span>
-            </div>
-        </section>
-        <div v-if="latestIssue" class="mr-last-issue">
-          <strong>最近{{ latestIssue.state === 'failed' ? '异常' : '提醒' }}</strong>
-          <time>{{ recordTime(latestIssue.at) }}</time>
-          <span>{{ latestIssue.warning }}</span>
-          <button type="button" class="mp-text-button mr-link" @click="showRecords(latestIssue.state)">查看记录</button>
-        </div>
-      </template>
-
-      <div v-else class="mr-records-workspace">
-        <section class="mp-registry mr-panel" aria-labelledby="mp-records-title">
-          <header class="mp-toolbar mr-panel-head"><h3 id="mp-records-title">请求列表</h3><div class="mr-record-filters"><div class="mp-tabs mr-tabs" role="group" aria-label="处理状态筛选"><button v-for="option in filters" :key="option.id" class="mr-tab" type="button" :aria-pressed="filter === option.id" @click="filter = option.id; resetAndLoad()">{{ option.label }}</button></div><select v-model="kindFilter" class="mr-period mr-kind-filter" aria-label="脱敏类型筛选" @change="resetAndLoad"><option value="all">全部类型</option><option v-for="option in typeOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></div></header>
-          <div ref="recordList" class="mp-records mr-table-wrap">
-            <table class="mr-record-table"><thead><tr><th>时间</th><th>会话 / 供应商</th><th>状态</th><th>命中</th><th>耗时</th></tr></thead><tbody>
-              <tr v-for="item in items" :key="item.id" class="mp-record" :class="{ selected: selected?.id === item.id }" :aria-selected="selected?.id === item.id" tabindex="0" @click="selectedId = item.id" @keydown.enter.prevent="selectedId = item.id" @keydown.space.prevent="selectedId = item.id"><td class="mp-record-time">{{ recordTime(item.at) }}</td><td class="mp-record-origin"><strong :title="item.session_name || item.client">{{ item.session_name || item.client }}</strong><small>{{ item.provider }}</small></td><td><span class="mp-badge mr-pill" :class="item.state">{{ stateLabel(item.state) }}</span></td><td class="mp-record-count">{{ hitLabel(item) }}</td><td class="mr-num">{{ item.duration_ms ?? '—' }} ms</td></tr>
-            </tbody></table>
-            <p v-if="!items.length" class="mp-empty mr-empty" role="status">{{ loading ? '正在读取处理记录…' : '此范围暂无处理记录' }}</p>
-          </div>
-          <div class="mp-list-footer mr-footer"><span>已显示 {{ items.length }} 条 · 最多保留 7 天 / 5,000 条</span><button v-if="cursor" type="button" class="mp-text-button mr-link" :disabled="loading" @click="load(true)">加载更多</button></div>
-        </section>
-
-        <aside class="mp-detail mr-panel mr-detail" aria-labelledby="mp-detail-title">
-          <header class="mp-detail-heading mr-panel-head"><div><h3 id="mp-detail-title">请求详情</h3><small v-if="selected">请求 #{{ selected.request_id }} · {{ selected.session_name || selected.client }}</small></div><span v-if="selected" class="mp-badge mr-pill" :class="selected.state">{{ stateLabel(selected.state) }}</span>
-          </header>
-          <div v-if="selected" :key="selected.id" class="mp-detail-body mr-detail-content">
-            <div class="mr-detail-meta"><span>客户端 <strong>{{ selected.client }}</strong></span><span>供应商 <strong>{{ selected.provider }}</strong></span><span>处理 <strong>{{ selected.duration_ms ?? '—' }} ms</strong></span></div>
-            <p v-if="selected.state === 'clean'">本次检查未命中，按原文发送。</p>
-            <p v-if="selected.memory_warning" class="mp-notice warning">本地记忆读写受限，脱敏照常执行。重启后可能需要重新识别。</p>
-            <div v-if="selected.state === 'warning' || selected.state === 'failed'" class="mp-detail-warning" :class="selected.state" role="status">
-              <strong>{{ selected.state === 'failed' ? '检查未完成' : selected.warning?.startsWith('回复') ? '回复还原提醒' : '已跳过检查' }}</strong>
-              <span>{{ selected.warning }}</span>
-            </div>
-            <template v-if="hits(selected)">
-              <section v-if="previewGroups.length">
-                <div class="mr-detail-label"><span>本地识别内容</span><span>{{ kindFilter === 'all' ? '默认隐藏' : `仅显示${ruleLabel(kindFilter)}` }}</span></div>
-                <div class="mr-code"><OriginalPreview v-for="group in previewGroups" :key="group.token" :group="group" :record="selected" /></div>
-              </section>
-              <section v-if="previewGroups.length">
-                <div class="mr-detail-label"><span>发送给供应商的内容</span><span>替换后的标记</span></div>
-                <div class="mr-code"><div v-for="group in previewGroups" :key="group.token">{{ group.label }} <code>{{ group.token }}</code></div></div>
-              </section>
-              <div v-if="previewGroups.length < uniqueFindings.length || displayHits > detailFindings.length" class="mr-preview-note">
-                展示 {{ previewGroups.length }} 个标记，{{ kindFilter === 'all' ? '报告最多保留前 20 处命中。' : `${ruleLabel(kindFilter)} 共命中 ${number(displayHits)} 处。` }}
-                <button v-if="previewGroups.length < uniqueFindings.length" type="button" class="mr-link mp-text-button" @click="expandedId = selected.id">展开本条全部标记</button>
-              </div>
-              <div><div class="mr-detail-label">命中信息</div>
-                <div class="mr-findings"><span v-for="(count, kind) in displayCounts" :key="kind" class="mr-finding">{{ ruleLabel(kind) }} × {{ count }}</span><span class="mr-finding">共 {{ number(displayHits) }} 处</span></div>
-              </div>
-            </template>
-            <div class="mp-detail-note mr-footer"><span>报告仅存替换信息，原始正文不保存</span><button type="button" class="mr-link mp-text-button" @click="copyRequestId">{{ copiedId === selected.id ? '已复制' : '复制请求 ID' }}</button></div>
-          </div>
-          <p v-else class="mp-empty" role="status">{{ loading ? '正在读取详情…' : '暂无记录可显示' }}</p>
-        </aside>
-      </div>
-    </div>
-  </section>
 </template>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { controlFetch, jsonOptions } from '../api.js'
 import OriginalPreview from './OriginalPreview.vue'
-import UiIcon from './ui/UiIcon.vue'
-import '../masking.css'
 import StudioIcon from './StudioIcon.vue'
 import StudioSelect from './StudioSelect.vue'
-
-const props = defineProps({ classic: Boolean })
 
 const settings = ref({ enabled: false, rules: {} })
 const summary = ref({})
@@ -264,7 +169,7 @@ function reportCount(payload) {
 const visibleRecords = computed(() => items.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
 const selected = computed(() => {
   if (!recordsOpen.value) return null
-  const rows = props.classic ? visibleRecords.value : items.value
+  const rows = visibleRecords.value
   return rows.find(item => item.id === selectedId.value) || rows[0] || null
 })
 const filters = [{ id: 'all', label: '全部' }, { id: 'masked', label: '已脱敏' }, { id: 'warning', label: '提醒' }, { id: 'failed', label: '异常' }]
@@ -281,8 +186,6 @@ const displayCounts = computed(() => {
   return kindFilter.value === 'all' ? counts : Object.hasOwn(counts, kindFilter.value) ? { [kindFilter.value]: counts[kindFilter.value] } : {}
 })
 const displayHits = computed(() => Object.values(displayCounts.value).reduce((sum, count) => sum + count, 0))
-const latestIssue = ref(null)
-const recordList = ref(null)
 const recordsButton = ref(null)
 const periods = [{ value: '24h', label: '近 24 小时' }, { value: '7d', label: '近 7 天' }]
 const kinds = computed(() => [{ value: 'all', label: '全部类型' }, ...typeOptions.value.map(item => ({ value: item.id, label: item.label }))])
@@ -378,7 +281,6 @@ async function copyRequestId() {
     window.prompt('复制请求 ID', String(item.request_id))
   }
 }
-const maxType = computed(() => Math.max(1, ...typeStats.value.map(item => item.count)))
 const ruleLabel = kind => settings.value.rules?.[kind] || kind
 const stateLabel = state => ({ masked: '已脱敏', warning: '处理提醒', failed: '处理异常', clean: '未命中' })[state] || state
 const number = value => Math.max(0, Number(value) || 0).toLocaleString('zh-CN')
@@ -393,7 +295,7 @@ let timer
 let disposed = false
 function canRefresh() {
   return document.visibilityState === 'visible' && !loading.value && !saving.value &&
-    !browsingHistory.value && !page.value && !selectedId.value && !recordList.value?.scrollTop
+    !browsingHistory.value && !page.value && !selectedId.value
 }
 async function load(more = false, background = false) {
   if (disposed) return
@@ -413,7 +315,6 @@ async function load(more = false, background = false) {
     // A click or page turn while polling must not jump the list back to the latest record.
     if (sequence !== generation || (background && !canRefresh())) return
     if (!saving.value) settings.value = payload.settings
-    latestIssue.value = payload.latest_issue || null
     issues.value = payload.latest_issues || (payload.latest_issue ? [payload.latest_issue] : [])
     summary.value = payload.summary
     typeRequests.value = payload.type_requests || {}
@@ -434,7 +335,7 @@ async function load(more = false, background = false) {
     error.value = ''
   } catch (reason) {
     if (sequence !== generation || (background && !canRefresh())) return
-    retryNextPage = props.classic && more
+    retryNextPage = more
     error.value = (retryNextPage ? '读取下一页失败：' : '读取脱敏报告失败：') + reason.message
   } finally {
     if (sequence === generation) loading.value = false
@@ -449,10 +350,8 @@ function resetAndLoad() {
   cursor.value = null
   cursorId.value = null
   items.value = []
-  latestIssue.value = null
   issues.value = []
   browsingHistory.value = false
-  if (recordList.value) recordList.value.scrollTop = 0
   return load()
 }
 function toggle(enabled) { return saveSettings({ enabled }) }

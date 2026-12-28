@@ -1,4 +1,4 @@
-/* Classic-only entry, loaded after the shared component styles. */
+/* Loaded after the component styles. */
 .stage, .studio-dialog, .studio-choices, .studio-page {
   --gutter:20px; --titleSize:24px; --warn:#efbb80; --soft-text:#94a2bd;
   --surface:var(--panel); --surface-soft:var(--field); --line:var(--rule);
@@ -678,9 +678,6 @@
   .pref .setting-path-value code { max-width:100%; white-space:normal; line-height:1.6; background:none }
   .pref .setting-action-button { width:auto; font-size:13px; border:1px solid var(--line-strong); background:var(--field); color:var(--accent); height:35px; padding:0 10px; border-radius:8px; font-weight:520; text-decoration:none }
   .pref .setting-action-button:hover { background:var(--wash) }
-  .pref .setting-segmented { border-radius:10px; flex:none }
-  .pref .setting-segmented span { padding:6px 12px; border-radius:7px; font-size:13px; font-weight:500 }
-  .pref .setting-segmented input:checked + span { background:var(--wash); color:var(--accent) }
   .timeout-control { flex:none; min-width:136px }
   .timeout-control .picker { width:100%; height:35px; font-size:13px }
   .timeout-control.custom { grid-template-columns:136px 100px; align-items:center }
@@ -706,7 +703,6 @@
     #runtime-local .pref code { text-align:left; max-width:100% }
   }
   @media(max-width:590px) {
-    .pref:has(.setting-segmented) { flex-wrap:wrap }
     .title .tools { flex:0 1 auto }
     .title h1 { flex:none }
     .title .tools .action { min-width:0 }
@@ -791,7 +787,7 @@
   .mask-focus .mr-original+.mr-original { margin-top:7px }
   .mr-original mark { background:none; color:var(--text); max-height:7em; font-family:Consolas,monospace; overflow:auto; word-break:break-all; flex:1 1 70px; text-align:right }
   .mr-original small,.mr-original>span { font-size:12px; color:var(--sub) }
-  .mr-original button { gap:4px; font-size:12px }
+  .mr-original button { gap:4px; font-size:12px; white-space:nowrap; color:var(--teal); border:0; background:none; cursor:pointer }
   .mr-original button[aria-pressed=true] { color:var(--accent) }
   .masked-row + .link { margin-top:10px }
   .type-line>span:first-child { white-space:normal; text-align:left }

@@ -1,7 +1,6 @@
 import asyncio
 import gzip
 import json
-import re
 import sqlite3
 import socket
 import tempfile
@@ -6540,10 +6539,10 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(upstream_client.aclose)
 
         page = await client.get("/control/")
-        classic_page = await client.get("/control/?ui=classic")
-        invalid_override_page = await client.get("/control/?ui=unknown")
-        script = None
-        styles = None
+        for mode in ("classic", "modern", "unknown"):
+            with self.subTest(mode=mode):
+                legacy_page = await client.get(f"/control/?ui={mode}")
+                self.assertEqual(legacy_page.content, page.content)
         ui_config = await client.get("/control/api/ui-config")
         refreshed = await client.post(
             "/control/api/refresh",
@@ -6557,39 +6556,25 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(page.status_code, 200)
         self.assertIn("本地中转", page.text)
-        self.assertIn('./static/app.js', classic_page.text)
-        self.assertEqual(invalid_override_page.content, page.content)
-        script_match = re.search(r'src="\./static/(assets/[^"]+\.js)"', page.text)
-        style_matches = re.findall(r'href="\./static/(assets/[^"]+\.css)"', page.text)
-        self.assertIsNotNone(script_match)
-        self.assertTrue(style_matches)
-        script = await client.get(f"/control/static/{script_match.group(1)}")
-        style_responses = []
-        for asset in style_matches:
-            style_responses.append(await client.get(f"/control/static/{asset}"))
-        classic_script = await client.get("/control/static/app.js")
-        classic_styles = await client.get("/control/static/styles.css")
-        self.assertEqual(script.status_code, 200)
-        self.assertTrue(all(response.status_code == 200 for response in style_responses))
-        self.assertEqual(classic_script.status_code, 200)
-        self.assertIn("runtime-console-ui", classic_script.text)
-        self.assertEqual(classic_styles.status_code, 200)
-        self.assertIn(".setting-segmented", classic_styles.text)
-        self.assertGreater(len(script.content), 50_000)
-        styles_text = "\n".join(response.text for response in style_responses)
-        self.assertGreater(sum(len(response.content) for response in style_responses), 10_000)
-        self.assertIn("local-proxy-theme", script.text)
-        self.assertIn("/api/ui-config", script.text)
-        self.assertIn("/api/runtime-settings", script.text)
-        self.assertIn("/api/providers/", script.text)
-        self.assertIn(":root[data-theme=dark]", styles_text)
-        self.assertIn(".app-window", styles_text)
-        self.assertIn("height:100dvh", styles_text)
-        self.assertRegex(styles_text, r"@media\s*\(max-width:\s*680px\)")
-        self.assertNotIn("width:min(1440px,100%)", styles_text)
-        self.assertIn("scrollbar-gutter:stable", styles_text)
-        self.assertEqual(script.headers["cache-control"], "no-store")
-        self.assertTrue(all(response.headers["cache-control"] == "no-store" for response in style_responses))
+        self.assertEqual(page.headers["cache-control"], "no-store")
+        self.assertNotIn("runtime-console-ui", page.text)
+        assets = {}
+        for name in ("app.js", "styles.css", "assets/classic-features.js", "assets/classic-features.css"):
+            self.assertIn(f"./static/{name}", page.text)
+            response = await client.get(f"/control/static/{name}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            assets[name] = response.text
+        script = assets["app.js"]
+        self.assertIn("local-proxy-theme", script)
+        self.assertIn("/api/ui-config", script)
+        self.assertIn("/api/runtime-settings", script)
+        self.assertIn("/api/providers/", script)
+        self.assertNotIn("console_ui", script)
+        self.assertIn(':root[data-theme="dark"]', assets["styles.css"])
+        self.assertIn(".app-window", assets["styles.css"])
+        self.assertIn("local-proxy:classic-view-change", assets["assets/classic-features.js"])
+        self.assertIn(".classic-feature-surface", assets["assets/classic-features.css"])
         self.assertEqual(ui_config.headers["cache-control"], "no-store")
         self.assertEqual(ui_config.json()["service_id"], "codex")
         self.assertEqual(ui_config.json()["config_endpoint"], "/control/api/codex-config")

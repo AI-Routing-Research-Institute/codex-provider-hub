@@ -1,10 +1,9 @@
-/* Shared by the modern console and the classic console's Vue mount. */
 #sources-view:not([hidden]) { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 .client-sources-page {
   --cs-bg: #f5f6fb; --surface: #fff; --surface-soft: #f5f7fc;
   --line: #e0e5ef; --line-strong: #c9d2e4; --text: #202a40; --muted: #738099;
   --teal: #5a70c8; --teal-soft: #eaf0ff; --green: #23846c; --red: #cb4c57;
-  --cs-summary: #edf1fc; --cs-primary-ink: #fff; --cs-shadow: 0 12px 34px #202e4b08;
+  --cs-primary-ink: #fff;
   width: 100%; min-height: 0; height: 100%; overflow: auto; overscroll-behavior: contain;
   background: var(--cs-bg); color: var(--text); box-sizing: border-box;
   scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
@@ -13,92 +12,19 @@
   --cs-bg: #0d111b; --surface: #141a27; --surface-soft: #101622;
   --line: #263044; --line-strong: #39455e; --text: #ecf0f8; --muted: #94a1b8;
   --teal: #a9b8ff; --teal-soft: #222c41; --green: #77d8bc; --red: #f28e9b;
-  --cs-summary: #1d2843; --cs-primary-ink: #202c57; --cs-shadow: none;
+  --cs-primary-ink: #202c57;
 }
 .client-sources-page .cs-content { max-width: 1320px; margin: 0 auto; padding: 30px 36px 28px; box-sizing: border-box; }
-.client-sources-page .cs-heading { display: flex; align-items: center; justify-content: space-between; gap: 22px; margin-bottom: 24px; }
-.client-sources-page .cs-eyebrow { display: block; font-size: 10px; letter-spacing: 1px; color: var(--muted); margin-bottom: 8px; font-weight: 550; }
-.client-sources-page h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 25px; line-height: 1.3; font-weight: 650; letter-spacing: -.5px; }
 .client-sources-page p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
-.client-sources-page .cs-heading p { margin-top: 9px; }
-.client-sources-page .cs-count { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; min-width: 22px; line-height: 22px; text-align: center; padding: 0 4px; }
-.client-sources-page .cs-head-actions { display: flex; align-items: center; gap: 18px; }
-.client-sources-page .cs-shared { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .client-sources-page .primary-button { min-height: 35px; border: 1px solid var(--teal); border-radius: 7px; background: var(--teal); color: var(--cs-primary-ink); font-size: 12px; font-weight: 600; }
 .client-sources-page .primary-button:hover { background: color-mix(in srgb, var(--teal) 85%, var(--text)); }
-.client-sources-page .cs-add-button { display: inline-flex; align-items: center; gap: 6px; padding: 8px 13px; white-space: nowrap; }
 .client-sources-page button:disabled { opacity: .4; cursor: default; }
 .client-sources-page button:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
-.client-sources-page .cs-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 21px 25px; margin-bottom: 22px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(115deg, var(--cs-summary), var(--surface)); box-shadow: var(--cs-shadow); }
-.client-sources-page .cs-summary > div { min-width: 0; }
-.client-sources-page .cs-summary > div + div { border-left: 1px solid var(--line); padding-left: 30px; }
-.client-sources-page .cs-summary strong { display: block; font-size: 27px; line-height: 1.3; letter-spacing: -.7px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.client-sources-page .cs-summary span { display: block; margin-top: 5px; font-size: 10px; color: var(--muted); }
-.client-sources-page .cs-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 16px; }
-.client-sources-page .cs-filters { display: flex; align-items: center; gap: 4px; }
-.client-sources-page .cs-filters button { display: flex; align-items: center; gap: 8px; border: 1px solid transparent; border-radius: 6px; padding: 6px 10px; font: inherit; font-size: 11px; color: var(--muted); background: transparent; cursor: pointer; white-space: nowrap; }
-.client-sources-page .cs-filters button.active { background: var(--teal-soft); color: var(--text); }
-.client-sources-page .cs-filters button:hover { color: var(--text); }
-.client-sources-page .cs-filters button span { font-size: 10px; color: var(--muted); }
-.client-sources-page .cs-toolbar-actions { display: flex; align-items: center; gap: 8px; }
-.client-sources-page .cs-search { display: flex; align-items: center; gap: 8px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; background: var(--surface); }
-.client-sources-page .cs-search input { width: 160px; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 11px; }
-.client-sources-page .cs-search input::placeholder { color: var(--muted); opacity: .85; }
-.client-sources-page .cs-search:focus-within { border-color: var(--teal); }
-.client-sources-page .cs-app-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.client-sources-page .cs-app-card { --cs-tone: #5e79bc; min-width: 0; padding: 21px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); box-shadow: var(--cs-shadow); transition: border-color .15s; }
-.client-sources-page .cs-app-card[data-tone="1"] { --cs-tone: #298b76; }
-.client-sources-page .cs-app-card[data-tone="2"] { --cs-tone: #a98346; }
-:root[data-theme="dark"] .client-sources-page .cs-app-card { --cs-tone: #a9b8ff; }
-:root[data-theme="dark"] .client-sources-page .cs-app-card[data-tone="1"] { --cs-tone: #84cbb3; }
-:root[data-theme="dark"] .client-sources-page .cs-app-card[data-tone="2"] { --cs-tone: #c3a470; }
-.client-sources-page .cs-app-card:hover { border-color: var(--line-strong); }
-.client-sources-page .cs-app-card.is-disabled { background: color-mix(in srgb, var(--surface) 72%, var(--cs-bg)); }
-.client-sources-page .cs-app-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.client-sources-page .cs-app-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.client-sources-page .cs-app-identity > div { min-width: 0; }
-.client-sources-page .cs-app-mark { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--cs-tone) 20%, transparent); color: var(--cs-tone); background: color-mix(in srgb, var(--cs-tone) 10%, transparent); font-size: 14px; font-weight: 650; }
-.client-sources-page .cs-app-heading h3 { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
-.client-sources-page .cs-app-caption { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
-.client-sources-page .cs-edit-arrow { flex-shrink: 0; }
-.client-sources-page .cs-key-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 20px 0; color: var(--muted); }
-.client-sources-page .cs-key-meta code { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono, Consolas, monospace); font-size: 10px; }
-.client-sources-page .cs-state { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 20px; padding: 2px 7px; color: var(--muted); font-size: 9px; white-space: nowrap; }
-.client-sources-page .cs-state i { width: 5px; height: 5px; background: var(--muted); border-radius: 50%; opacity: .7; }
-.client-sources-page .cs-state.is-enabled { color: var(--green); }
-.client-sources-page .cs-state.is-enabled i { background: var(--green); opacity: 1; }
-.client-sources-page .cs-token-label { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 10px; }
-.client-sources-page .cs-token-total { display: flex; align-items: baseline; gap: 6px; margin-top: 3px; }
-.client-sources-page .cs-token-total strong { font-family: var(--font-mono, Consolas, monospace); font-size: 28px; line-height: 1.4; font-weight: 600; letter-spacing: -.8px; font-variant-numeric: tabular-nums; }
-.client-sources-page .cs-token-total > span { font-size: 11px; color: var(--muted); }
-.client-sources-page .cs-token-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 10px; color: var(--muted); margin-top: 3px; }
-.client-sources-page .cs-token-detail i { display: inline-block; width: 5px; height: 5px; border-radius: 50%; margin-right: 4px; }
-.client-sources-page .cs-input-dot { background: var(--cs-tone); }
-.client-sources-page .cs-output-dot { background: var(--line-strong); }
-.client-sources-page .cs-card-metrics { display: grid; grid-template-columns: 1fr 1.3fr; gap: 10px; border-top: 1px solid var(--line); padding: 15px 0; margin: 16px 0 0; }
-.client-sources-page .cs-card-metrics dt { color: var(--muted); font-size: 10px; margin-bottom: 5px; }
-.client-sources-page .cs-card-metrics dd { margin: 0; font-family: var(--font-mono, Consolas, monospace); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.client-sources-page .cs-card-metrics dd span { font-size: 9px; color: var(--muted); margin-left: 4px; font-weight: 400; }
-.client-sources-page .cs-card-metrics .cs-last-call { font-family: inherit; font-size: 11px; padding-top: 2px; white-space: nowrap; }
-.client-sources-page .cs-card-actions { display: flex; align-items: center; gap: 9px; margin-top: 2px; }
-.client-sources-page .cs-copy-button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--teal-soft); color: var(--text); font: inherit; font-size: 11px; cursor: pointer; }
-.client-sources-page .cs-copy-button:hover { border-color: var(--teal); }
 .client-sources-page .cs-text-button { display: inline-flex; align-items: center; gap: 5px; border: 0; padding: 4px 2px; color: var(--muted); background: transparent; font: inherit; font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .client-sources-page .cs-text-button:hover { color: var(--text); }
 .client-sources-page .cs-icon-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; border-radius: 6px; }
 .client-sources-page .cs-icon-button:hover { background: var(--teal-soft); color: var(--text); }
 .client-sources-page .cs-delete:hover { color: var(--red); }
-.client-sources-page .cs-list-meta { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 15px; color: var(--muted); font-size: 10px; }
-.client-sources-page .cs-list-meta > span:last-child { display: inline-flex; align-items: center; gap: 6px; }
-.client-sources-page .cs-access-note { display: flex; align-items: flex-start; gap: 8px; margin-top: 22px; }
-.client-sources-page .cs-access-note .ui-icon { flex-shrink: 0; margin-top: 3px; color: var(--muted); }
-.client-sources-page .cs-access-note p { font-size: 10px; line-height: 1.9; }
-.client-sources-page .cs-note-secondary { display: block; }
-.client-sources-page .cs-empty { display: flex; min-height: 210px; padding: 30px 20px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: 12px; box-sizing: border-box; }
-.client-sources-page .cs-empty strong { color: var(--text); font-size: 14px; font-weight: 550; }
-.client-sources-page .cs-empty-icon { display: grid; place-items: center; width: 40px; height: 40px; border: 1px dashed var(--line-strong); border-radius: 11px; color: var(--muted); margin-bottom: 6px; }
-.client-sources-page .cs-error strong { color: var(--red); }
-.client-sources-page .secondary-button { color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px; padding: 6px 11px; cursor: pointer; font-size: 11px; }
 .client-sources-page .cs-editor-dialog { position: fixed; inset: 0; margin: auto; width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); padding: 0; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: 0 24px 80px #0005; overflow: auto; box-sizing: border-box; }
 .client-sources-page .cs-editor-dialog::backdrop { background: #0007; backdrop-filter: blur(3px); }
 .client-sources-page .cs-editor { position: relative; }
@@ -137,27 +63,8 @@
 .client-sources-page .cs-manual-dialog h3 { margin: 0; }
 .client-sources-page .cs-manual-dialog textarea { resize: none; width: 100%; height: 86px; box-sizing: border-box; padding: 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-soft); color: var(--text); font-family: var(--font-mono, Consolas, monospace); font-size: 12px; }
 .client-sources-page .cs-manual-dialog .primary-button { justify-self: end; }
-@media (max-width: 1150px) { .client-sources-page .cs-app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .client-sources-page .cs-shared { display: none; } }
 @media (max-width: 860px) { #sources-view { overflow: visible; } .client-sources-page { height: auto; min-height: 0; overflow: visible; } .client-sources-page .cs-content { padding: 26px 24px; } }
-@media (max-width: 720px) { .client-sources-page .cs-app-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 600px) {
   .client-sources-page .cs-content { padding: 24px 16px; }
-  .client-sources-page h2 { font-size: 23px; }
-  .client-sources-page .cs-heading { align-items: flex-start; gap: 10px; }
-  .client-sources-page .cs-heading p { max-width: 200px; font-size: 11px; }
-  .client-sources-page .cs-add-button { padding: 8px 10px; font-size: 11px; }
-  .client-sources-page .cs-summary { padding: 16px; }
-  .client-sources-page .cs-summary strong { font-size: 22px; }
-  .client-sources-page .cs-summary > div + div { padding-left: 14px; }
-  .client-sources-page .cs-summary span { font-size: 9px; }
-  .client-sources-page .cs-toolbar { flex-wrap: wrap; gap: 12px; }
-  .client-sources-page .cs-filters button { padding: 6px 9px; }
-  .client-sources-page .cs-toolbar-actions { width: 100%; }
-  .client-sources-page .cs-search { flex: 1; min-width: 0; }
-  .client-sources-page .cs-search input { width: 100%; }
-  .client-sources-page .cs-list-meta { align-items: flex-start; font-size: 9px; }
-  .client-sources-page .cs-list-meta > span:last-child { max-width: 190px; text-align: right; justify-content: flex-end; }
-  .client-sources-page .cs-app-card { padding: 20px; }
   .client-sources-page .cs-card-heading, .client-sources-page .cs-form-body, .client-sources-page .cs-form-footer { padding-left: 18px; padding-right: 18px; }
 }
-@media (prefers-reduced-motion: reduce) { .client-sources-page .cs-app-card { transition: none; } }

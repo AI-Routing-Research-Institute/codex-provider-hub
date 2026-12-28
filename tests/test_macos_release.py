@@ -31,8 +31,8 @@ class MacOSReleaseTests(unittest.TestCase):
             result["control_paths"],
             ["/control/codex/", "/control/claude/"],
         )
-        self.assertGreaterEqual(result["control_asset_count"], 6)
-        self.assertEqual(result["control_ui_modes"], ["classic", "modern"])
+        self.assertEqual(result["control_asset_count"], 5)
+        self.assertNotIn("control_ui_modes", result)
         self.assertEqual(result["claude_provider_count"], 1)
         self.assertEqual(result["claude_compatible_provider_count"], 1)
         self.assertTrue(result["tray_backend_available"])
@@ -47,7 +47,10 @@ class MacOSReleaseTests(unittest.TestCase):
 
         self.assertIn('ROOT / "proxy_static"', spec)
         self.assertIn('ROOT / "proxy_static" / "classic"', spec)
-        self.assertIn('ROOT / "proxy_static" / "dist"', spec)
+        self.assertIn('ROOT / "proxy_static" / "dist" / "static" / "assets"', spec)
+        self.assertIn('control_assets / "classic-features.js"', spec)
+        self.assertIn('control_assets / "classic-features.css"', spec)
+        self.assertNotIn('ROOT / "proxy_static" / "dist"),', spec)
         self.assertNotIn('ROOT / "local_proxy_static"', spec)
         self.assertNotIn('ROOT / "claude_proxy_static"', spec)
         self.assertIn('collect_submodules("tiktoken_ext")', spec)

@@ -5,16 +5,16 @@ const path = require("node:path");
 const vm = require("node:vm");
 const test = require("node:test");
 const vue = fs.readFileSync(path.join(__dirname, "../proxy_static/src/components/MaskingView.vue"), "utf8");
-const css = fs.readFileSync(path.join(__dirname, "../proxy_static/src/masking.css"), "utf8");
+const css = fs.readFileSync(path.join(__dirname, "../proxy_static/src/classic-studio.css"), "utf8");
 
-function fixture(classic = false) {
+function fixture() {
   const hooks = [];
   let report = { settings: { enabled: false, rules: { key: 'API Key', email: '邮箱', phone: '手机号' } }, items: [{ id: 'a', counts: { key: 2 }, findings: [] }], summary: { checked: 1, masked: 1 }, types: { key: 2 }, next_cursor: null };
   const calls = [];
   let delayed;
   let failSave = false;
   const context = vm.createContext({
-    defineProps: () => ({ classic }), nextTick: fn => Promise.resolve().then(fn), ref: value => ({ value }), computed: fn => ({ get value() { return fn(); } }), onMounted() {}, onBeforeUnmount: fn => hooks.push(fn), URLSearchParams,
+    nextTick: fn => Promise.resolve().then(fn), ref: value => ({ value }), computed: fn => ({ get value() { return fn(); } }), onMounted() {}, onBeforeUnmount: fn => hooks.push(fn), URLSearchParams,
     window: { clearInterval() {}, setInterval() { return 1; } }, document: { visibilityState: 'visible' },
     jsonOptions: (method, body) => ({ method, body }),
     controlFetch: async (url, options) => {
@@ -139,36 +139,31 @@ test('save failure leaves switch unchanged and unmount ignores pending reads', a
   assert.equal(f.calls.length, count);
 });
 
-test('records keep a bounded scrolling list and persistent details', () => {
-  assert.match(vue, /v-else class="mr-records-workspace"/);
-  assert.match(vue, /<aside class="mp-detail mr-panel mr-detail"/);
-  assert.doesNotMatch(vue, /关闭详情|closeDetails/);
-  assert.match(css, /\.mr-records-workspace \.mr-table-wrap\s*\{[^}]*overflow:\s*auto/);
-  assert.match(css, /\.mr-records-workspace \.mr-record-table th\s*\{[^}]*position:\s*sticky/);
-  assert.match(css, /\.app-window:has\(\.mr-records-page\)\s*\{[^}]*100dvh/);
+test('masking records show paginated rows and persistent details', () => {
+  assert.match(vue, /v-else class="split mask-split"/);
+  assert.match(vue, /v-for="item in visibleRecords"/);
+  assert.match(vue, /<aside ref="details" class="panel pad mask-focus"/);
+  assert.match(vue, /@click="movePage\(-1\)"/);
+  assert.match(vue, /@click="movePage\(1\)"/);
+  assert.match(css, /\.mask-split \{ grid-template-columns:minmax\(0,1fr\) \}/);
 });
 
-test('masking report follows the report sample information hierarchy', () => {
-  assert.match(vue, /class="masking-page masking-report-page"/);
+test('masking report groups metrics, filters, previews and outgoing markers', () => {
+  assert.match(vue, /class="studio-page studio-mask"/);
   assert.match(vue, /脱敏报告/);
-  assert.match(vue, /class="[^"]*mr-stats/);
-  assert.match(vue, /class="mr-record-table"/);
-  assert.match(vue, /<th>会话 \/ 供应商<\/th>/);
-  assert.match(vue, /class="mr-detail-meta"/);
-  assert.match(vue, /aria-label="脱敏类型筛选"/);
-  assert.match(vue, /原始正文不保存/);
-  assert.match(vue, /替换后的标记/);
-  assert.match(css, /\.masking-report-page \.mr-shell/);
-  assert.match(css, /\.masking-report-page \.mr-record-table/);
-  assert.match(css, /\.masking-report-page \.mr-code/);
+  assert.match(vue, /class="[^"]*mask-stats/);
+  assert.match(vue, /会话 \/ 供应商/);
+  assert.match(vue, /label="脱敏类型筛选"/);
+  assert.match(vue, /<OriginalPreview/);
+  assert.match(vue, /发送给供应商的内容/);
+  assert.match(vue, /当前不保留新请求的原值/);
+  assert.match(css, /\.mask-focus \.mr-original/);
 });
 
 test('masking switches keep original retention beside the enable switch', () => {
-  assert.match(vue, /class="mp-switch-label mr-toggle mr-retention-toggle"/);
+  assert.match(vue, /data-toggle="mask"[\s\S]*data-toggle="retain"/);
   assert.match(vue, /:checked="settings\.retain_originals"/);
   assert.match(vue, /saveSettings\(\{ retain_originals: \$event\.target\.checked \}\)/);
-  assert.doesNotMatch(vue, /class="mr-retention"/);
-  assert.match(css, /\.masking-report-page \.mr-retention-toggle/);
 });
 
 test('original preview loads only on click, conceals on exit and ignores a late response', async () => {
@@ -225,7 +220,7 @@ function maskBatch(start, count, more, extra = {}) {
 }
 
 test('classic masking keeps the 24h total across 6-row pages and 50-row API batches on legacy services', async () => {
-  const f = fixture(true);
+  const f = fixture();
   f.report(maskBatch(0, 50, true));
   await f.ui.showRecords('all');
   assert.equal(f.ui.pageCount.value, 226);
@@ -245,7 +240,7 @@ test('classic masking keeps the 24h total across 6-row pages and 50-row API batc
 });
 
 test('classic masking uses exact totals where possible, never guesses a combined filter or exposes stale details', async () => {
-  const f = fixture(true);
+  const f = fixture();
   f.report(maskBatch(0, 50, true));
   await f.ui.showRecords('masked');
   assert.equal(f.ui.filteredCount.value, 739);
@@ -271,7 +266,7 @@ test('classic masking uses exact totals where possible, never guesses a combined
 });
 
 test('a background report refresh cannot eat a page click or overwrite a newer filter', async () => {
-  const f = fixture(true);
+  const f = fixture();
   f.report(maskBatch(0, 50, true));
   await f.ui.showRecords('all');
   let release;
@@ -296,7 +291,7 @@ test('a background report refresh cannot eat a page click or overwrite a newer f
 });
 
 test('a failed next batch can be retried from the same cursor without losing the current selection', async () => {
-  const f = fixture(true);
+  const f = fixture();
   f.report(maskBatch(0, 50, true, { filtered_count: 61, next_cursor_id: 'row-49' }));
   await f.ui.showRecords('all');
   for (let n = 1; n < 8; n++) await f.ui.movePage(1);
@@ -318,7 +313,7 @@ test('a failed next batch can be retried from the same cursor without losing the
 });
 
 test('background errors do not interrupt browsing, and selecting a new filter clears the failed cursor', async () => {
-  const f = fixture(true);
+  const f = fixture();
   f.report(maskBatch(0, 50, true));
   await f.ui.showRecords('all');
   let fail;

@@ -16,17 +16,12 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.background import BackgroundTask
 
-from local_proxy.control_ui import (
-    control_index_path,
-    resolve_control_asset,
-    select_control_ui,
-)
+from local_proxy.control_ui import CONTROL_ASSET_DIR, CONTROL_INDEX, resolve_control_asset
 from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
 from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.masking import MaskingService, safe_label
 from local_proxy.core import (
-    CONTROL_ASSET_DIR,
     RECOVERY_HISTORY_API_LIMIT,
     REQUEST_HISTORY_HOURS,
     REQUEST_HISTORY_WINDOWS,
@@ -489,14 +484,8 @@ def _register_control_routes(
         payload["catalog"] = dict(result)
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 
-    async def control_page(request: Request) -> FileResponse:
-        settings = (
-            profile.runtime_settings_snapshot()
-            if profile.runtime_settings_snapshot is not None
-            else None
-        )
-        console_ui = select_control_ui(settings, request.query_params.get("ui"))
-        return FileResponse(control_index_path(control_asset_dir, console_ui))
+    async def control_page() -> FileResponse:
+        return FileResponse(control_asset_dir / CONTROL_INDEX, headers={"Cache-Control": "no-store"})
 
     async def control_ui_config():
         configured = dict(profile.ui_config() if profile.ui_config is not None else {})

@@ -1,204 +1,102 @@
 <template>
-  <dialog ref="panel" :class="classic ? 'studio-page sheet' : 'rt-panel'" aria-labelledby="rt-title" @close="emit('close')" @click.self="panel.close()">
-    <template v-if="classic">
-      <div class="pop-top">
-        <div><h2 id="rt-title">请求详情</h2>
-          <small><template v-if="requestId">#{{ requestId }} · </template>{{ startLabel }}</small>
-        </div>
-        <button class="iconbtn" type="button" aria-label="关闭请求详情" autofocus @click="panel.close()"><StudioIcon name="close" /></button>
+  <dialog ref="panel" class="studio-page sheet" aria-labelledby="rt-title" @close="emit('close')" @click.self="panel.close()">
+    <div class="pop-top">
+      <div><h2 id="rt-title">请求详情</h2>
+        <small><template v-if="requestId">#{{ requestId }} · </template>{{ startLabel }}</small>
       </div>
-      <div class="pop-content">
-        <div class="pair reqname">
-          <b :title="item.session_tooltip">{{ sessionTitle }}</b>
-          <span class="tagstate" :class="stateTone">{{ stateText }}</span>
-        </div>
-        <div class="facts">
-          <div class="pair"><span>调用来源</span><b>{{ item.source_name || '未标记来源' }}</b></div>
-          <div class="pair"><span>请求模型</span><b :title="item.reasoning_tooltip">{{ item.model }} · {{ effort }}</b></div>
-          <div class="pair"><span>映射模型 / 响应模型</span><b :class="{ gold: item.upstream_model_mismatch }">{{ modelLabel }}</b></div>
-          <div class="pair" :title="timeInfo">
-            <span>{{ view.waiting ? '下次尝试' : live ? '本次' : '末次' }} / 累计耗时</span>
-            <b>{{ view.waiting ? view.countdown : duration(view.current) }} / {{ duration(view.total) }}</b>
-          </div>
-        </div>
-        <p v-if="stopError" class="pink" role="alert">{{ stopError }}</p>
-        <p v-if="error" class="pink" role="alert">{{ error }} <button type="button" class="link" @click="load()">重新读取</button></p>
-        <p v-if="!data && !error" class="helper">正在读取尝试记录…</p>
-        <template v-if="data">
-          <div class="block-title">尝试时间线<span>{{ attemptInfo }}</span></div>
-          <p v-if="failureCount < current.retry_count" class="helper">部分早期失败明细已过期或未记录。</p>
-          <button v-if="data.before" class="link" :disabled="busy" @click="load(true)">加载更早的尝试</button>
-          <div class="steps">
-            <article v-for="group in chronological" :key="group.first.id" class="step">
-              <span class="index">{{ group.events.at(-1).attempt }}</span>
-              <div class="step-info">
-                <div class="pair"><b>{{ group.first.provider_name }}</b><span>{{ eventTime(group.first) }}</span></div>
-                <div class="gold">{{ errorName(group.first.kind) }}<template v-if="group.first.summary"> · {{ group.first.summary }}</template>
-                  <button v-if="group.first.summary" type="button" class="mini-copy" :aria-label="copyLabel(group.first.id) + '失败原因'" @click="copy(group.first.summary, group.first.id)">
-                    <StudioIcon :name="copied === group.first.id ? 'check' : 'copy'" />
-                  </button>
-                </div>
-                <small v-if="group.first.delay_seconds > 0">计划等待 {{ duration(elapsed(group.first.delay_seconds * 1000)) }} 后重试</small>
-                <details v-if="group.events.length > 1">
-                  <summary>共 {{ group.events.length }} 次相同错误</summary>
-                  <p v-for="event in [...group.events].reverse()" :key="event.id">第 {{ event.attempt }} 次 · {{ clock(event.recorded_at) }} · {{ detail(event) }}<br />{{ attemptTraffic(event) }}</p>
-                </details>
-              </div>
-            </article>
-            <article v-if="!terminalEvent" class="step">
-              <span class="index">{{ view.waiting || cancelledDuringWait ? '…' : current.retry_count + 1 }}</span>
-              <div class="step-info">
-                <div class="pair"><b>{{ current.provider_name || item.provider_name }}</b><span>{{ view.waiting ? view.countdown : duration(view.current) }}</span></div>
-                <div :class="stateTone">
-                  {{ cancelledDuringWait ? '等待期间结束，未发起下一次尝试' : result }}{{ current.succeeded ? ' · 成功' : '' }}
-                  <small v-if="view.progress" :class="{ gold: view.progress.idle }">{{ view.progress.detail }}</small>
-                  <template v-if="!live && current.error_summary"> · {{ current.error_summary }}
-                    <button type="button" class="mini-copy" :aria-label="copyLabel('last') + '失败原因'" @click="copy(current.error_summary, 'last')">
-                      <StudioIcon :name="copied === 'last' ? 'check' : 'copy'" />
-                    </button>
-                  </template>
-                </div>
-              </div>
-            </article>
-          </div>
-          <div class="block-title">流量与构成<span :title="trafficCaption">{{ partCaption }}</span></div>
-          <div class="tiny-stats" :title="trafficCaption">
-            <div><small>请求体</small><b>{{ byteLabel(current.request_body_bytes) }}</b></div>
-            <div><small>累计发送</small><b>{{ byteLabel(data.traffic?.attempt_send_bytes) }}</b></div>
-            <div><small>累计接收</small><b>{{ byteLabel(data.traffic?.response_read_bytes) }}</b></div>
-          </div>
-          <RequestCache :current="current" />
-          <template v-if="partsTotal">
-            <div class="segments" role="img" :aria-label="breakdownLabel">
-              <i v-for="part in coloredParts" :key="part.key" :style="{width:partWidth(part.value), background:part.color}" :title="part.label + ' · ' + partShare(part.value)"></i>
-            </div>
-            <div class="breaks">
-              <div v-for="part in coloredParts" :key="part.key">
-                <span class="legend"><i :style="{ '--tint': part.color }"></i>{{ part.label }}</span>
-                <span>{{ byteLabel(part.value) }} · {{ partShare(part.value) }}</span>
-              </div>
-            </div>
-            <p v-if="legacyImages" class="helper">旧记录中的图像已计入会话内容。</p>
-          </template>
-          <p v-else class="helper">{{ !current.request_body_bytes ? (current.request_body_bytes === 0 ? '空请求体' : live ? '正在读取请求体…' : '此历史记录未保存流量数据') : '本次没有可用的正文构成数据' }}</p>
-          <details class="more-info">
-            <summary>各次流量与时间</summary>
-            <p>{{ timeInfo }}</p>
-            <p v-if="current.request_parts?.history_items != null">历史消息 {{ current.request_parts.history_items }} 条 · 用户消息 {{ current.request_parts.user_messages ?? '—' }} 条</p>
-            <p v-for="(count, kind) in data.counts" :key="kind">{{ errorName(kind) }} · {{ count }} 次</p>
-            <p v-for="event in [...data.events].reverse()" :key="event.id">
-              第 {{ event.attempt }} 次 · {{ clock(event.recorded_at) }} · {{ detail(event) }}<br />{{ attemptTraffic(event) }}
-            </p>
-            <p v-if="!terminalEvent && !view.waiting && !cancelledDuringWait">第 {{ current.retry_count + 1 }} 次 · {{ clock(current.attempt_started_at) }} · {{ attemptTraffic(current) }}</p>
-            <p>{{ trafficCaption }}。各项按 JSON 字段估算。累计发送按构建的请求体统计，实际送达量可能较少。接收只计已读取的正文。</p>
-          </details>
-        </template>
+      <button class="iconbtn" type="button" aria-label="关闭请求详情" autofocus @click="panel.close()"><StudioIcon name="close" /></button>
+    </div>
+    <div class="pop-content">
+      <div class="pair reqname">
+        <b :title="item.session_tooltip">{{ sessionTitle }}</b>
+        <span class="tagstate" :class="stateTone">{{ stateText }}</span>
       </div>
-      <div class="sheet-actions">
-        <button type="button" class="plain" @click="panel.close()">关闭</button>
-        <button type="button" class="action" :class="{ danger: live }" :disabled="!live || !current.timeline_key || isStopping(current)"
-          aria-haspopup="dialog" :data-stop-key="live ? current.timeline_key : null" @click="endRequest">{{ isStopping(current) ? '结束中' : '结束请求' }}</button>
+      <div class="facts">
+        <div class="pair"><span>调用来源</span><b>{{ item.source_name || '未标记来源' }}</b></div>
+        <div class="pair"><span>请求模型</span><b :title="item.reasoning_tooltip">{{ item.model }} · {{ effort }}</b></div>
+        <div class="pair"><span>映射模型 / 响应模型</span><b :class="{ gold: item.upstream_model_mismatch }">{{ modelLabel }}</b></div>
+        <div class="pair" :title="timeInfo">
+          <span>{{ view.waiting ? '下次尝试' : live ? '本次' : '末次' }} / 累计耗时</span>
+          <b>{{ view.waiting ? view.countdown : duration(view.current) }} / {{ duration(view.total) }}</b>
+        </div>
       </div>
-    </template>
-    <div v-else class="rt-content">
-      <header>
-        <div><h2 id="rt-title">请求详情</h2><p>{{ item.session_display_name || item.session_name }} · {{ item.model }}</p></div>
-        <button type="button" class="request-stop" :disabled="!live || !current.timeline_key || isStopping(current)" @click="endRequest"
-          aria-haspopup="dialog" :data-stop-key="live ? current.timeline_key : null">{{ isStopping(current) ? '结束中' : '结束' }}</button>
-        <button aria-label="关闭请求详情" autofocus @click="panel.close()">×</button>
-      </header>
-      <div class="rt-body">
-        <div class="rt-summary">
-          <div>累计耗时<strong>{{ view.total }}</strong></div>
-          <div>{{ view.waiting ? '下次尝试' : live ? '本次耗时' : '末次耗时' }}<strong>{{ view.waiting ? view.countdown : view.current }}</strong></div>
-          <div>{{ live ? '当前阶段' : '最终结果' }}<strong :class="{ good: current.succeeded }">{{ result }}</strong></div>
-        </div>
-        <div class="rt-meta">
-          <span>开始 {{ clock(current.started_at) }}</span>
-          <span v-if="!live">结束 {{ clock(current.finished_at) }}</span>
-          <span v-if="view.progress" :class="{ 'stream-idle': view.progress.idle }">{{ view.progress.detail }}</span>
-          <span v-else-if="current.phase === 'receiving'">最近收包 {{ clock(current.last_activity_at) }}</span>
-          <span v-if="data?.planned_delay_ms">计划等待合计 {{ elapsed(data.planned_delay_ms) }}</span>
-        </div>
-        <section v-if="data" class="rt-traffic">
-          <h3>请求流量 <small>{{ trafficCaption }}</small></h3>
-          <div class="rt-traffic-summary">
-            <div><span>客户端请求体</span><strong>{{ byteLabel(current.request_body_bytes) }}</strong></div>
-            <div><span>累计尝试请求体</span><strong>{{ byteLabel(data.traffic?.attempt_send_bytes) }}</strong></div>
-            <div><span>上游响应已读取</span><strong>{{ byteLabel(data.traffic?.response_read_bytes) }}</strong></div>
-          </div>
-          <RequestCache :current="current" />
-          <div v-if="current.request_parts?.parsed" class="rt-traffic-breakdown">
-            <div class="rt-traffic-caption">
-              <b>正文构成</b>
-              <span>按字节估算</span>
-              <span v-if="current.request_parts.history_items != null">{{ current.request_parts.history_items }} 个历史消息</span>
-              <span v-if="current.request_parts.user_messages != null">{{ current.request_parts.user_messages }} 条用户消息</span>
-            </div>
-            <div class="rt-breakdown-bar" role="img" :aria-label="breakdownLabel">
-              <i v-for="part in requestParts" :key="part.key" class="rt-breakdown-segment" :class="part.key"
-                :style="{ width: partWidth(part.value) }" :title="`${part.label} · ${byteLabel(part.value)} · ${partShare(part.value)}`" />
-            </div>
-            <div class="rt-traffic-legend">
-              <div v-for="part in requestParts" :key="part.key" class="rt-legend-item">
-                <i class="rt-legend-swatch" :class="part.key" />
-                <span>{{ part.label }}</span><b>{{ byteLabel(part.value) }}</b><small>{{ partShare(part.value) }}</small>
+      <p v-if="stopError" class="pink" role="alert">{{ stopError }}</p>
+      <p v-if="error" class="pink" role="alert">{{ error }} <button type="button" class="link" @click="load()">重新读取</button></p>
+      <p v-if="!data && !error" class="helper">正在读取尝试记录…</p>
+      <template v-if="data">
+        <div class="block-title">尝试时间线<span>{{ attemptInfo }}</span></div>
+        <p v-if="failureCount < current.retry_count" class="helper">部分早期失败明细已过期或未记录。</p>
+        <button v-if="data.before" class="link" :disabled="busy" @click="load(true)">加载更早的尝试</button>
+        <div class="steps">
+          <article v-for="group in chronological" :key="group.first.id" class="step">
+            <span class="index">{{ group.events.at(-1).attempt }}</span>
+            <div class="step-info">
+              <div class="pair"><b>{{ group.first.provider_name }}</b><span>{{ eventTime(group.first) }}</span></div>
+              <div class="gold">{{ errorName(group.first.kind) }}<template v-if="group.first.summary"> · {{ group.first.summary }}</template>
+                <button v-if="group.first.summary" type="button" class="mini-copy" :aria-label="copyLabel(group.first.id) + '失败原因'" @click="copy(group.first.summary, group.first.id)">
+                  <StudioIcon :name="copied === group.first.id ? 'check' : 'copy'" />
+                </button>
               </div>
-            </div>
-            <p v-if="legacyImages" class="rt-traffic-image-note">
-              {{ current.request_parts.image_count }} 项图片内容计入会话内容。
-            </p>
-          </div>
-          <p v-else-if="current.request_body_bytes == null" class="rt-traffic-empty">
-            {{ live ? '读取请求体后开始统计。' : '此历史记录没有流量元数据。' }}
-          </p>
-          <p v-else-if="current.request_body_bytes === 0" class="rt-traffic-empty">空请求体，没有可分类的正文构成。</p>
-          <p v-else-if="current.request_parts && !current.request_parts.parsed" class="rt-traffic-empty">请求体不是可解析的 JSON，未估算正文构成。</p>
-          <p class="rt-traffic-note">分项按 JSON 字段估算；累计请求体按每次尝试构建的正文计算，不保证完整到达上游。响应值是代理已读取的正文，中断时可能只有部分数据。</p>
-        </section>
-        <p v-if="stopError" role="alert">{{ stopError }}</p>
-        <p v-if="error" role="alert">{{ error }} <button @click="load()">重新读取</button></p>
-        <p v-if="!data && !error">正在读取尝试记录…</p>
-        <template v-if="data">
-          <section v-if="failureCount">
-            <h3>失败原因 <small>{{ failureCount }} 条记录</small></h3>
-            <div v-for="(count, kind) in data.counts" :key="kind" class="rt-reason">
-              <span>{{ errorName(kind) }}</span><div><i :style="{ width: (count / failureCount * 100) + '%' }" /></div><b>{{ count }} 次</b>
-            </div>
-          </section>
-          <section>
-            <h3>尝试时间线 <small>最近在前</small></h3>
-            <p v-if="failureCount < current.retry_count">部分早期失败明细已过期或未记录。</p>
-            <article v-if="!terminalEvent" class="rt-final" :class="{ good: current.succeeded }">
-              <div class="rt-line">
-                <b>{{ view.waiting ? '等待重试' : cancelledDuringWait ? '等待期间结束' : '第 ' + (current.retry_count + 1) + ' 次' }}</b>
-                <time>{{ clock(current.finished_at || current.attempt_started_at) }}</time>
-                <strong>{{ result }}</strong>
-              </div>
-              <p>{{ current.provider_name }} · {{ view.waiting ? view.countdown : cancelledDuringWait ? '未发起下一次尝试' : '单次耗时 ' + view.current }}</p>
-              <p class="rt-attempt-traffic">{{ attemptTraffic(current) }}</p>
-              <p v-if="!live && current.error_summary">{{ current.error_summary }}
-                <button @click="copy(current.error_summary, 'last')">{{ copyLabel('last') }}</button>
-              </p>
-            </article>
-            <article v-for="group in groups" :key="group.first.id">
-              <div class="rt-line">
-                <b>第 {{ group.first.attempt }} 次</b>
-                <time>{{ clock(group.first.recorded_at) }}</time>
-                <strong>{{ errorName(group.first.kind) }}</strong>
-              </div>
-              <p>{{ group.first.provider_name }} · {{ detail(group.first) }}</p>
-              <p class="rt-attempt-traffic">{{ attemptTraffic(group.first) }}</p>
-              <p>{{ group.first.summary }} <button @click="copy(group.first.summary, group.first.id)">{{ copyLabel(group.first.id) }}</button></p>
+              <small v-if="group.first.delay_seconds > 0">计划等待 {{ duration(elapsed(group.first.delay_seconds * 1000)) }} 后重试</small>
               <details v-if="group.events.length > 1">
-                <summary>另有 {{ group.events.length - 1 }} 次相同错误</summary>
-                <p v-for="event in group.events.slice(1)" :key="event.id">第 {{ event.attempt }} 次 · {{ clock(event.recorded_at) }} · {{ detail(event) }}</p>
+                <summary>共 {{ group.events.length }} 次相同错误</summary>
+                <p v-for="event in [...group.events].reverse()" :key="event.id">第 {{ event.attempt }} 次 · {{ clock(event.recorded_at) }} · {{ detail(event) }}<br />{{ attemptTraffic(event) }}</p>
               </details>
-            </article>
-            <button v-if="data.before" class="rt-more" :disabled="busy" @click="load(true)">加载更早的尝试</button>
-          </section>
+            </div>
+          </article>
+          <article v-if="!terminalEvent" class="step">
+            <span class="index">{{ view.waiting || cancelledDuringWait ? '…' : current.retry_count + 1 }}</span>
+            <div class="step-info">
+              <div class="pair"><b>{{ current.provider_name || item.provider_name }}</b><span>{{ view.waiting ? view.countdown : duration(view.current) }}</span></div>
+              <div :class="stateTone">
+                {{ cancelledDuringWait ? '等待期间结束，未发起下一次尝试' : result }}{{ current.succeeded ? ' · 成功' : '' }}
+                <small v-if="view.progress" :class="{ gold: view.progress.idle }">{{ view.progress.detail }}</small>
+                <template v-if="!live && current.error_summary"> · {{ current.error_summary }}
+                  <button type="button" class="mini-copy" :aria-label="copyLabel('last') + '失败原因'" @click="copy(current.error_summary, 'last')">
+                    <StudioIcon :name="copied === 'last' ? 'check' : 'copy'" />
+                  </button>
+                </template>
+              </div>
+            </div>
+          </article>
+        </div>
+        <div class="block-title">流量与构成<span :title="trafficCaption">{{ partCaption }}</span></div>
+        <div class="tiny-stats" :title="trafficCaption">
+          <div><small>请求体</small><b>{{ byteLabel(current.request_body_bytes) }}</b></div>
+          <div><small>累计发送</small><b>{{ byteLabel(data.traffic?.attempt_send_bytes) }}</b></div>
+          <div><small>累计接收</small><b>{{ byteLabel(data.traffic?.response_read_bytes) }}</b></div>
+        </div>
+        <RequestCache :current="current" />
+        <template v-if="partsTotal">
+          <div class="segments" role="img" :aria-label="breakdownLabel">
+            <i v-for="part in coloredParts" :key="part.key" :style="{width:partWidth(part.value), background:part.color}" :title="part.label + ' · ' + partShare(part.value)"></i>
+          </div>
+          <div class="breaks">
+            <div v-for="part in coloredParts" :key="part.key">
+              <span class="legend"><i :style="{ '--tint': part.color }"></i>{{ part.label }}</span>
+              <span>{{ byteLabel(part.value) }} · {{ partShare(part.value) }}</span>
+            </div>
+          </div>
+          <p v-if="legacyImages" class="helper">旧记录中的图像已计入会话内容。</p>
         </template>
-      </div>
+        <p v-else class="helper">{{ !current.request_body_bytes ? (current.request_body_bytes === 0 ? '空请求体' : live ? '正在读取请求体…' : '此历史记录未保存流量数据') : '本次没有可用的正文构成数据' }}</p>
+        <details class="more-info">
+          <summary>各次流量与时间</summary>
+          <p>{{ timeInfo }}</p>
+          <p v-if="current.request_parts?.history_items != null">历史消息 {{ current.request_parts.history_items }} 条 · 用户消息 {{ current.request_parts.user_messages ?? '—' }} 条</p>
+          <p v-for="(count, kind) in data.counts" :key="kind">{{ errorName(kind) }} · {{ count }} 次</p>
+          <p v-for="event in [...data.events].reverse()" :key="event.id">
+            第 {{ event.attempt }} 次 · {{ clock(event.recorded_at) }} · {{ detail(event) }}<br />{{ attemptTraffic(event) }}
+          </p>
+          <p v-if="!terminalEvent && !view.waiting && !cancelledDuringWait">第 {{ current.retry_count + 1 }} 次 · {{ clock(current.attempt_started_at) }} · {{ attemptTraffic(current) }}</p>
+          <p>{{ trafficCaption }}。各项按 JSON 字段估算。累计发送按构建的请求体统计，实际送达量可能较少。接收只计已读取的正文。</p>
+        </details>
+      </template>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" class="plain" @click="panel.close()">关闭</button>
+      <button type="button" class="action" :class="{ danger: live }" :disabled="!live || !current.timeline_key || isStopping(current)"
+        aria-haspopup="dialog" :data-stop-key="live ? current.timeline_key : null" @click="endRequest">{{ isStopping(current) ? '结束中' : '结束请求' }}</button>
     </div>
   </dialog>
 </template>
@@ -211,7 +109,7 @@ import { confirmRequestStop } from '../request-stop-confirm.js'
 import { clock, elapsed, errorName, formatBytes, groupEvents, shareLabel, shareWidth, timing } from '../request-timing.js'
 import StudioIcon from './StudioIcon.vue'
 import RequestCache from './RequestCache.vue'
-const props = defineProps({ item: { type: Object, required: true }, classic: Boolean })
+const props = defineProps({ item: { type: Object, required: true } })
 const emit = defineEmits(['close', 'stopped'])
 const stopError = ref('')
 const panel = ref(null)
