@@ -6,6 +6,7 @@ from pathlib import Path
 CONTROL_ASSET_DIR = Path(__file__).resolve().parents[1] / "proxy_static"
 CONTROL_INDEX = "classic/index.html"
 CONTROL_ASSETS = {
+    "hub.svg": "classic/hub.svg",
     "app.js": "classic/app.js",
     "styles.css": "classic/styles.css",
     "assets/classic-features.js": "dist/static/assets/classic-features.js",

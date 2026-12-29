@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>本地中转</title>
+  <link rel="icon" href="./static/hub.svg" type="image/svg+xml">
   <script>
     (() => {
       const key = "local-proxy-theme";
@@ -18,7 +19,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=41">
+  <link rel="stylesheet" href="./static/styles.css?v=42">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -27,7 +28,10 @@
       <header class="titlebar">
         <div class="brand">
           <button id="open-page-menu" type="button" aria-label="打开菜单栏" popovertarget="page-menu"><span data-provider-icon="menu"></span></button>
-          <svg class="studio-brand" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#abbaff"/><path d="m15 10-8 8 8 8m6-16 8 8-8 8" stroke="#172249" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/><path d="m20 11-4 14" stroke="#172249" stroke-linecap="round" stroke-width="2.2"/></svg>
+          <svg class="studio-brand" viewBox="0 0 36 36" aria-hidden="true">
+            <rect width="36" height="36" rx="11"/>
+            <use href="./static/hub.svg#mark" transform="scale(.36)"/>
+          </svg>
           <div class="brand-mark" aria-hidden="true">CX</div>
           <div class="brand-copy">
             <h1>本地中转</h1>

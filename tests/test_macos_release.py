@@ -31,7 +31,7 @@ class MacOSReleaseTests(unittest.TestCase):
             result["control_paths"],
             ["/control/codex/", "/control/claude/"],
         )
-        self.assertEqual(result["control_asset_count"], 5)
+        self.assertEqual(result["control_asset_count"], 6)
         self.assertNotIn("control_ui_modes", result)
         self.assertEqual(result["claude_provider_count"], 1)
         self.assertEqual(result["claude_compatible_provider_count"], 1)
@@ -55,7 +55,7 @@ class MacOSReleaseTests(unittest.TestCase):
         self.assertNotIn('ROOT / "claude_proxy_static"', spec)
         self.assertIn('collect_submodules("tiktoken_ext")', spec)
         self.assertIn('"_cffi_backend"', spec)
-        self.assertIn('"pystray._appkit"', spec)
+        self.assertIn('"pystray._darwin"', spec)
         self.assertIn("target_arch=\"arm64\"", spec)
         self.assertIn("name=\"CodexLocalProxy-macos-arm64\"", spec)
         self.assertIn("console=False", spec)

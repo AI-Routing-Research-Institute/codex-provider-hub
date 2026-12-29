@@ -177,7 +177,7 @@ def _show_error(message: str):
 
 def _run_early_tray(argv: list[str], root: Path, lock: InstanceLock, trace: StartupTrace) -> int:
     import pystray
-    from local_proxy.tray_icon import create_app_icon
+    from local_proxy.tray_icon import create_tray_icon
 
     cancelled, loop_exited, stop_requested = threading.Event(), threading.Event(), threading.Event()
     result = {"code": 0}
@@ -206,7 +206,7 @@ def _run_early_tray(argv: list[str], root: Path, lock: InstanceLock, trace: Star
         icon.update_menu()
 
     context["failed"] = failed
-    icon = pystray.Icon("codex-local-proxy", create_app_icon(), "模型路由服务：正在启动",
+    icon = create_tray_icon("模型路由服务：正在启动",
         menu=pystray.Menu(pystray.MenuItem("正在启动…", lambda *_: None, enabled=False),
                          pystray.MenuItem("退出本地中转", stop)))
     context["icon"] = icon

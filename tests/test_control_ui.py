@@ -11,6 +11,7 @@ class ControlUiTests(unittest.TestCase):
             root = Path(temp_dir)
             self.assertEqual(CONTROL_INDEX, "classic/index.html")
             for name, relative_path in {
+                "hub.svg": "classic/hub.svg",
                 "app.js": "classic/app.js",
                 "styles.css": "classic/styles.css",
                 "assets/classic-features.js": "dist/static/assets/classic-features.js",
@@ -25,8 +26,10 @@ class ControlUiTests(unittest.TestCase):
 
             (root / "dist/static/assets/index-old.js").touch()
             (root / "dist/static/assets/index-old.css").touch()
+            (root / "classic/hub-mark.png").touch()
             (root / CONTROL_INDEX).touch()
             for name in (
+                "hub-mark.png",
                 "assets/index-old.js",
                 "assets/index-old.css",
                 "assets/../assets/classic-features.js",

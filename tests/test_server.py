@@ -263,7 +263,10 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(root.headers["location"], "/control/codex/")
         self.assertEqual(codex_page.content, claude_page.content)
         self.assertNotIn("runtime-console-ui", codex_page.text)
+        self.assertIn('rel="icon" href="./static/hub.svg"', codex_page.text)
+        self.assertIn('<use href="./static/hub.svg#mark"', codex_page.text)
         for asset_name in (
+            "hub.svg",
             "app.js",
             "styles.css",
             "assets/classic-features.js",
@@ -279,7 +282,9 @@ class UnifiedProxyAppTests(unittest.IsolatedAsyncioTestCase):
             if asset_name == "assets/classic-features.css":
                 for selector in (b".cache-rate", b"#request-token-tip", b".rt-cache-row"):
                     self.assertIn(selector, codex_asset.content)
-            content_type = "javascript" if asset_name.endswith(".js") else "text/css"
+            content_type = {
+                ".js": "javascript", ".css": "text/css", ".svg": "image/svg+xml",
+            }[Path(asset_name).suffix]
             self.assertIn(content_type, codex_asset.headers["content-type"])
         traversal = await self.client.get("/control/codex/static/../index.html")
         self.assertEqual(traversal.status_code, 404)

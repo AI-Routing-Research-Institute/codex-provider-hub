@@ -2,7 +2,7 @@
 #
 # Mirrors packaging/CodexLocalProxy.spec (the Windows build) with the
 # platform-specific differences:
-#   * tray backend hidden import is pystray._appkit (AppKit) instead of win32
+#   * tray backend hidden import is pystray._darwin (AppKit) instead of win32
 #   * no Windows VSVersionInfo; the bundle version comes from Info.plist
 #   * produces a CodexLocalProxy-macos-arm64.app via BUNDLE
 #
@@ -24,7 +24,7 @@ APP_VERSION = os.environ["CODEX_LOCAL_PROXY_VERSION"]
 
 hidden_imports = [
     "_cffi_backend",
-    "pystray._appkit",
+    "pystray._darwin",
     "paramiko",
     "paramiko.transport",
     "cryptography.hazmat.primitives.asymmetric.ed25519",

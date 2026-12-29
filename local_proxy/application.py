@@ -52,6 +52,7 @@ from local_proxy.shared_settings import (
     save_shared_settings as save_settings,
     shared_settings_path as settings_path,
 )
+from local_proxy.tray_icon import create_app_icon, create_tray_icon
 from local_proxy.version import resolve_app_version
 
 
@@ -225,11 +226,13 @@ def smoke_test(database: Path = DEFAULT_DATABASE) -> dict[str, Any]:
         )
     from local_proxy.claude import load_claude_proxy_providers
     tray_backend_available = True
-    if os.name == "nt":
+    if sys.platform in ("win32", "darwin"):
         import pystray
-        from pystray import _win32
-
-        tray_backend_available = pystray is not None and _win32 is not None
+        if sys.platform == "darwin":
+            from pystray import _darwin as backend
+        else:
+            from pystray import _win32 as backend
+        tray_backend_available = pystray.Icon is backend.Icon
     # Exercise the dynamic native backend and the persisted-key code path too.
     # Import-only checks missed failures occurring when keys were first encrypted.
     from local_proxy.client_sources import ClientSourceStore
@@ -480,10 +483,9 @@ def _run_tray(
     try:
         import pystray
     except ImportError as exc:
-        raise RuntimeError("托盘模式需要安装 pystray 和 Pillow") from exc
+        raise RuntimeError("托盘模式需要安装 pystray，请更新 requirements-status.txt 中的依赖") from exc
 
     external_icon = tray_holder.get("icon") if tray_holder.get("external_loop") else None
-    image = None if external_icon is not None else create_app_icon()
     restart_requested = threading.Event()
     update_state: dict[str, Any] = {"info": None, "busy": False}
 
@@ -637,9 +639,7 @@ def _run_tray(
         )
     )
 
-    icon = external_icon or pystray.Icon(
-        "codex-local-proxy",
-        image,
+    icon = external_icon or create_tray_icon(
         "模型路由服务",
         menu=pystray.Menu(*menu_items),
     )
@@ -868,11 +868,6 @@ def _relaunch_target(target: Path) -> None:
     _spawn_detached([str(target), "--no-browser", "--tray"], target.parent)
 
 
-def create_app_icon() -> Any:
-    from local_proxy.tray_icon import create_app_icon as create
-    return create()
-
-
 def write_app_icon(path: Path) -> None:
     target = path.expanduser().resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -888,7 +883,11 @@ def write_app_icon(path: Path) -> None:
         image_format = "ICNS"
     else:
         image_format = "ICO"
-    create_app_icon().save(target, format=image_format, sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
+    if image_format == "ICNS":
+        create_app_icon(1024).save(target, format=image_format)
+    else:
+        sizes = [(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)]
+        create_app_icon(256).save(target, format=image_format, sizes=sizes)
 
 
 def main(argv: list[str] | None = None, *, startup_context: dict[str, Any] | None = None) -> int:
