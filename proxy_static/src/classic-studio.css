@@ -986,6 +986,21 @@ body:has(dialog.sheet[open]) { overflow:hidden }
   .studio-usage .stats.overview.five>div:nth-child(n+4) { grid-column:span 3; display:block }
   .studio-usage .stats.overview.five>div:nth-child(4) { border-left:none; padding-left:0 }
 }
+/* Keep the dot with the label, separate from the selection arrow. When
+   navigation collapses, move the same cue into the open More menu. */
+[data-debug-alert] > .debug-nav-label,
+body:has([data-view=runtime][data-debug-alert]) :is(#more-pages > .debug-nav-label, [data-view-choice=runtime]) {
+  display:inline-flex; align-items:center; gap:6px; white-space:nowrap;
+  &::after {
+    content:""; flex:none; width:6px; height:6px; border-radius:50%;
+    background:var(--debug-warning); pointer-events:none;
+  }
+}
+body:has([data-debug-alert=error]) :is(.debug-nav-label, [data-view-choice=runtime])::after { background:var(--danger) }
+/* Preserve the text and arrow positions as the 6px dot and gap disappear. */
+.app-window:not([data-menu-position=side]) [data-view=runtime]:not([data-debug-alert]) { margin-inline-end:12px }
+.side-nav .debug-nav-label::after { margin-inline-end:-12px }
+#more-pages[aria-expanded=true] > .debug-nav-label::after { visibility:hidden }
 :root[data-theme=light] {
   .stage,.studio-page,.studio-choices { --debug-warning:#ae4e0a }
   .studio-page .req-line .rphase[data-stream=reasoning]:not(.is-idle) b { color:#7042b1 }

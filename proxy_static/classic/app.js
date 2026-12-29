@@ -1403,6 +1403,7 @@ function setRuntimeTab(key) {
     tab.setAttribute("aria-pressed", String(selected));
     document.getElementById(tab.getAttribute("aria-controls")).hidden = !selected;
   }
+  syncDebugIndicators();
   if (key === "forward") void readDebugStorage();
 }
 
@@ -1671,6 +1672,27 @@ function debugStorageMessage(data, enabled) {
   return notices.join("");
 }
 
+function syncDebugIndicators() {
+  const data = latestDebugStorage;
+  const level = data?.paused || data?.last_error ? "error"
+    : data?.size_level === "critical" || data?.low_space ? "warning" : "";
+  const runtime = document.querySelector('[data-view="runtime"]');
+  const forward = document.querySelector('[data-runtime-tab="forward"]');
+  const target = document.querySelector("#runtime-view").hidden ? runtime
+    : document.querySelector("#runtime-forward").hidden ? forward : null;
+  for (const button of [runtime, forward]) {
+    if (level && button === target) {
+      button.dataset.debugAlert = level;
+      button.title = data.last_error || document.querySelector("#debug-notice").textContent;
+      button.setAttribute("aria-description", button.title);
+    } else if (button.dataset.debugAlert) {
+      delete button.dataset.debugAlert;
+      button.removeAttribute("title");
+      button.removeAttribute("aria-description");
+    }
+  }
+}
+
 function renderDebugStorage(data) {
   latestDebugStorage = data;
   const enabled = latestRuntimeSettings?.full_request_logging_enabled === true;
@@ -1691,6 +1713,7 @@ function renderDebugStorage(data) {
   error.textContent = data.last_error || "";
   error.hidden = !data.last_error;
   document.querySelector("#debug-clear").disabled = debugClearing || !data.can_clear;
+  syncDebugIndicators();
 }
 
 async function readDebugStorage() {
@@ -1706,6 +1729,7 @@ async function readDebugStorage() {
   } catch (error) {
     if (revision !== debugRevision) return;
     latestDebugStorage = null;
+    syncDebugIndicators();
     const note = document.querySelector("#debug-notice");
     note.textContent = error?.message || "暂时无法读取调试日志占用";
     note.hidden = false;
@@ -2637,6 +2661,7 @@ function switchView(viewName, { persist = true } = {}) {
   document.querySelector("#settings-view").hidden = viewName !== "settings";
   document.querySelector("#runtime-view").hidden = viewName !== "runtime";
   document.querySelector("#monitor-view").hidden = viewName !== "monitor";
+  syncDebugIndicators();
   if (viewName === "runtime" && latestRuntimeSettings === null) {
     readRuntimeSettings();
   }

@@ -50,7 +50,7 @@ status = "verified"
 - `local_proxy/request_debug.py` 去除 300 条和 512 MiB 自动淘汰，按请求复用重复上游正文，检查主记录，分页读取请求与尝试，兼容旧结构。增加安全清空、缺失文件重建、暂停标记和空库识别。
 - `local_proxy/background_debug.py` 和 `local_proxy/debug_storage.py` 在后台检查实际卷的余量及日志文件占用。低于 5 GiB、写满或无法读取余量时暂停，达到 8 GiB 且可写后恢复。用代次隔离旧请求、排队事件和晚到的重试。状态只返回计数和文件元数据，大库无需打开，小空库在首次查询时检查是否有数据。
 - `local_proxy/debug_control.py`、`local_proxy/core.py` 和 `local_proxy/server.py` 为单协议和统一代理注册共用本地控制接口，限制清理范围，并验证请求头和显式确认。
-- `proxy_static/classic/index.html`、`proxy_static/classic/app.js`、`proxy_static/src/classic-studio.css` 和 `docs/codex-local-proxy.md` 增加存储状态、分级提醒、按协议确认清空和使用说明。状态刷新不覆盖未保存的设置。
+- `proxy_static/classic/index.html`、`proxy_static/classic/app.js`、`proxy_static/src/classic-studio.css` 和 `docs/codex-local-proxy.md` 增加存储状态、分级提醒、菜单标记、按协议确认清空和使用说明。状态刷新不覆盖未保存的设置。
 - `tests/test_request_debug.py`、`tests/test_background_debug.py`、`tests/test_debug_storage.py` 和 `tests/local_proxy_full_request_logging.test.js` 覆盖保留、迁移、去重、磁盘暂停与恢复、转发、清理隔离和控制台交互。
 
 ## 验证结果
