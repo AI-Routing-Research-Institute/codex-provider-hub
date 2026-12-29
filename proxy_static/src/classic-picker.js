@@ -73,6 +73,7 @@ export function showChoices(anchor, { label, value, options, period }, choose) {
     }
     const caption = document.createElement('span')
     caption.textContent = option.label
+    if (anchor.id === 'more-pages') caption.dataset.viewChoice = option.value
     row.title = option.label
     row.append(caption)
     if (selected || custom) row.insertAdjacentHTML('beforeend', window.providerIcon(selected ? 'check' : 'right'))

@@ -68,10 +68,10 @@ class RequestDebugStoreTests(unittest.TestCase):
             self.assertEqual(detail["attempts"][0]["forwarded_body"]["text"], "data: forwarded\n\n")
             self.assertEqual(detail["attempts"][0]["response_headers"]["Set-Cookie"], "<redacted>")
 
-    def test_retains_latest_logical_requests_and_recovers_running_records(self) -> None:
+    def test_paging_keeps_older_logical_requests_and_recovers_running_records(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "request-debug.sqlite3"
-            store = RequestDebugStore(path, retention=2)
+            store = RequestDebugStore(path, page_limit=2)
             for request_id in (1, 2, 3):
                 session = store.start_request(
                     run_id="run-a",
@@ -87,7 +87,9 @@ class RequestDebugStoreTests(unittest.TestCase):
                 session.finish(finished_at=float(request_id), state="succeeded")
             self.assertEqual([item["request_id"] for item in store.list(limit=10)], [3, 2])
 
-            recovered = RequestDebugStore(path, retention=2)
+            self.assertEqual(store.page()["next_offset"], 2)
+            recovered = RequestDebugStore(path, page_limit=2)
+            self.assertEqual(recovered.list(offset=2)[0]["request_id"], 1)
             item = recovered.get("run-a:3")
             self.assertIsNotNone(item)
 
@@ -95,7 +97,7 @@ class RequestDebugStoreTests(unittest.TestCase):
                 connection.execute(
                     "UPDATE debug_requests SET state = 'running' WHERE request_key = 'run-a:3'"
                 )
-            restarted = RequestDebugStore(path, retention=2)
+            restarted = RequestDebugStore(path, page_limit=2)
             item = restarted.get("run-a:3")
             self.assertEqual(item["state"], "interrupted")
             self.assertEqual(item["error_kind"], "process_restarted")

@@ -32,6 +32,7 @@ from local_proxy.control_ui import (
     resolve_control_asset,
 )
 from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
+from local_proxy.debug_control import register_debug_routes
 from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
@@ -5210,33 +5211,7 @@ def create_proxy_app(
             return JSONResponse(status_code=503, content={"detail": "无法读取本地请求记录"})
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 
-    @app.get("/control/api/request-debug", include_in_schema=False)
-    async def control_request_debug(request: Request):
-        if request_debug_store is None:
-            return JSONResponse(status_code=503, content={"detail": "请求调试记录功能不可用"})
-        try:
-            limit = int(request.query_params.get("limit", "50"))
-            items = await asyncio.to_thread(request_debug_store.list, limit=limit)
-        except (TypeError, ValueError):
-            return JSONResponse(status_code=422, content={"detail": "调试记录数量无效"})
-        except (OSError, sqlite3.Error):
-            return JSONResponse(status_code=503, content={"detail": "无法读取请求调试记录"})
-        return JSONResponse(
-            content={"retention": request_debug_store.retention, "items": items},
-            headers={"Cache-Control": "no-store"},
-        )
-
-    @app.get("/control/api/request-debug/{debug_id:path}", include_in_schema=False)
-    async def control_request_debug_detail(debug_id: str):
-        if request_debug_store is None:
-            return JSONResponse(status_code=503, content={"detail": "请求调试记录功能不可用"})
-        try:
-            item = await asyncio.to_thread(request_debug_store.get, debug_id)
-        except (OSError, sqlite3.Error, ValueError):
-            return JSONResponse(status_code=503, content={"detail": "无法读取请求调试记录"})
-        if item is None:
-            return JSONResponse(status_code=404, content={"detail": "未找到请求调试记录"})
-        return JSONResponse(content=item, headers={"Cache-Control": "no-store"})
+    register_debug_routes(app, "/control", request_debug_store, _valid_control_request)
 
     @app.get("/control/api/sessions", include_in_schema=False)
     async def control_sessions():

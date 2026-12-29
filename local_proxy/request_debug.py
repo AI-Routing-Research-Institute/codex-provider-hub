@@ -1,8 +1,9 @@
-"""Bounded local persistence for request-level proxy debugging."""
+"""Local request evidence, retained until explicitly cleared."""
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import sqlite3
@@ -15,9 +16,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
-DEFAULT_REQUEST_DEBUG_RETENTION = 300
+DEFAULT_DEBUG_PAGE_LIMIT = 300
 DEFAULT_REQUEST_DEBUG_BODY_BYTES = 16 * 1024 * 1024
-DEFAULT_REQUEST_DEBUG_TOTAL_BYTES = 512 * 1024 * 1024
+ATTEMPTS_PER_PAGE = 50
+ATTEMPT_PAGE_BYTES = 32 * 1024 * 1024
 REQUEST_DEBUG_FLUSH_BYTES = 64 * 1024
 REQUEST_DEBUG_FLUSH_INTERVAL_SECONDS = 0.25
 _SENSITIVE_HEADER_RE = re.compile(
@@ -68,26 +70,25 @@ def _body_payload(body: bytes | None, truncated: bool) -> dict[str, Any]:
 
 
 class RequestDebugStore:
-    """Keep bounded, local-only request evidence without affecting request flow."""
+    """Keep local request evidence with bounded bodies and paged reads."""
 
     def __init__(
         self,
         path: Path,
         *,
         service_id: str = "proxy",
-        retention: int = DEFAULT_REQUEST_DEBUG_RETENTION,
+        page_limit: int = DEFAULT_DEBUG_PAGE_LIMIT,
         max_body_bytes: int = DEFAULT_REQUEST_DEBUG_BODY_BYTES,
-        max_total_bytes: int = DEFAULT_REQUEST_DEBUG_TOTAL_BYTES,
         initialize: bool = True,
     ) -> None:
         self.path = path.expanduser().resolve()
         self.service_id = str(service_id)[:32]
         self.run_id = uuid.uuid4().hex[:64]
-        self.retention = max(1, int(retention))
+        self.page_limit = max(1, int(page_limit))
         self.max_body_bytes = max(1024, int(max_body_bytes))
-        self.max_total_bytes = max(1024 * 1024, int(max_total_bytes))
         self._lock = threading.RLock()
         self._batch_local = threading.local()
+        self._identity = None
         if initialize:
             self._initialize()
 
@@ -95,6 +96,19 @@ class RequestDebugStore:
         batched = getattr(self._batch_local, "connection", None)
         if batched is not None:
             return _BorrowedConnection(batched)
+        with self._lock:
+            if self._identity is None or self._identity != self._file_identity():
+                self._initialize()
+            return self._open()
+
+    def _file_identity(self):
+        try:
+            info = self.path.stat()
+        except FileNotFoundError:
+            return None
+        return (info.st_dev, info.st_ino) if info.st_size else None
+
+    def _open(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=5.0)
         connection.execute("PRAGMA busy_timeout = 5000")
@@ -102,12 +116,11 @@ class RequestDebugStore:
 
     @contextlib.contextmanager
     def write_batch(self):
-        """One writer transaction; readers keep using independent WAL snapshots."""
-        with closing(self._connect()) as connection, connection:
+        """Run nested operations in one writer transaction."""
+        with self._lock, closing(self._connect()) as connection, connection:
             self._batch_local.connection = connection
             try:
                 yield
-                self._prune(connection)
             finally:
                 self._batch_local.connection = None
 
@@ -115,7 +128,10 @@ class RequestDebugStore:
         """Read only bounded metadata from a uniquely matched retained request."""
         from local_proxy.session_attribution import clean_context, request_context
 
-        with closing(self._connect()) as connection:
+        # Backfill must not open a missing database for writing or run migrations.
+        if not self.path.is_file():
+            return {}
+        with self._lock, closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as connection:
             rows = connection.execute(
                 "SELECT substr(request_headers_json, 1, 262145) FROM debug_requests "
                 "WHERE thread_id = ? AND model = ? AND started_at BETWEEN ? AND ? LIMIT 2",
@@ -134,8 +150,13 @@ class RequestDebugStore:
         return f"{str(run_id)[:64]}:{int(request_id)}"
 
     def _initialize(self) -> None:
-        with self._lock, closing(self._connect()) as connection, connection:
+        with self._lock, closing(self._open()) as connection:
             connection.execute("PRAGMA journal_mode = WAL")
+            self._prepare_schema(connection)
+            self._identity = self._file_identity()
+
+    def _prepare_schema(self, connection: sqlite3.Connection) -> None:
+        with connection:
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS debug_requests (
@@ -172,6 +193,8 @@ class RequestDebugStore:
                     ON debug_requests(started_at DESC);
                 CREATE INDEX IF NOT EXISTS debug_requests_thread_id
                     ON debug_requests(thread_id, started_at DESC);
+                CREATE INDEX IF NOT EXISTS debug_requests_running
+                    ON debug_requests(request_key) WHERE state='running';
                 CREATE TABLE IF NOT EXISTS debug_attempts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     request_key TEXT NOT NULL,
@@ -197,6 +220,12 @@ class RequestDebugStore:
                 );
                 CREATE INDEX IF NOT EXISTS debug_attempts_request_key
                     ON debug_attempts(request_key, attempt);
+                CREATE TABLE IF NOT EXISTS debug_request_payloads (
+                    request_key TEXT NOT NULL,
+                    digest BLOB NOT NULL,
+                    attempt_id INTEGER NOT NULL,
+                    PRIMARY KEY(request_key, digest)
+                ) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS debug_body_chunks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     request_key TEXT NOT NULL,
@@ -215,6 +244,8 @@ class RequestDebugStore:
             }
             if "forwarded_body" not in attempt_columns:
                 connection.execute("ALTER TABLE debug_attempts ADD COLUMN forwarded_body BLOB")
+            if "request_body_ref" not in attempt_columns:
+                connection.execute("ALTER TABLE debug_attempts ADD COLUMN request_body_ref INTEGER")
             if "forwarded_body_truncated" not in attempt_columns:
                 connection.execute(
                     "ALTER TABLE debug_attempts ADD COLUMN forwarded_body_truncated INTEGER NOT NULL DEFAULT 0"
@@ -237,11 +268,21 @@ class RequestDebugStore:
                     connection.execute(f"ALTER TABLE debug_attempts ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
                     old_field = {"body_bytes": "request_body", "response_bytes": "response_body", "forwarded_bytes": "forwarded_body"}[field]
                     connection.execute(f"UPDATE debug_attempts SET {field}=COALESCE(length(CAST({old_field} AS BLOB)),0)")
-            stale = connection.execute(
-                "SELECT request_key FROM debug_requests WHERE state = 'running'"
-            ).fetchall()
-            if stale:
+            if connection.execute("SELECT 1 FROM debug_requests WHERE state='running' LIMIT 1").fetchone():
                 now = time.time()
+                # Only touch unfinished attempts for these parents, not all
+                # interrupted history or orphaned attempts from earlier builds.
+                connection.execute(
+                    """
+                    UPDATE debug_attempts
+                    SET updated_at = ?, finished_at = COALESCE(finished_at, ?),
+                        state = 'interrupted', error_kind = 'process_restarted',
+                        error_summary = '本地中转在调试记录完成前退出或重启'
+                    WHERE state='running' AND request_key IN
+                        (SELECT request_key FROM debug_requests WHERE state='running')
+                    """,
+                    (now, now),
+                )
                 connection.execute(
                     """
                     UPDATE debug_requests
@@ -253,38 +294,74 @@ class RequestDebugStore:
                     """,
                     (now, now),
                 )
-                connection.execute(
-                    """
-                    UPDATE debug_attempts
-                    SET updated_at = ?, finished_at = COALESCE(finished_at, ?),
-                        state = CASE WHEN state = 'running' THEN 'interrupted' ELSE state END,
-                        error_kind = CASE WHEN state = 'running' THEN 'process_restarted' ELSE error_kind END,
-                        error_summary = CASE WHEN state = 'running' THEN '本地中转在调试记录完成前退出或重启' ELSE error_summary END
-                    WHERE request_key IN (SELECT request_key FROM debug_requests WHERE state = 'interrupted')
-                    """,
-                    (now, now),
-                )
             # Cover metadata reads without walking legacy multi-megabyte BLOB rows.
             connection.execute("CREATE INDEX IF NOT EXISTS debug_requests_retention_meta ON debug_requests(started_at DESC,request_key DESC,body_bytes)")
             connection.execute("CREATE INDEX IF NOT EXISTS debug_attempts_retention_meta ON debug_attempts(request_key,body_bytes,response_bytes,forwarded_bytes)")
-            self._prune(connection)
 
-    def _prune(self, connection: sqlite3.Connection) -> None:
-        rows = connection.execute("""
-            SELECT r.request_key, r.body_bytes + COALESCE(a.bytes,0) AS bytes
-            FROM debug_requests r INDEXED BY debug_requests_retention_meta LEFT JOIN (
-                SELECT request_key,SUM(body_bytes+response_bytes+forwarded_bytes) AS bytes
-                FROM debug_attempts INDEXED BY debug_attempts_retention_meta GROUP BY request_key
-            ) a ON a.request_key=r.request_key
-            ORDER BY r.started_at DESC,r.request_key DESC
-        """).fetchall()
-        total = 0
-        for index, (key, size) in enumerate(rows):
-            total += int(size)
-            if index >= self.retention or total > self.max_total_bytes:
-                connection.execute("DELETE FROM debug_body_chunks WHERE request_key=?", (key,))
-                connection.execute("DELETE FROM debug_attempts WHERE request_key=?", (key,))
-                connection.execute("DELETE FROM debug_requests WHERE request_key=?", (key,))
+    def clear(self) -> None:
+        """Replace this database with a small empty schema under an exclusive lock."""
+        def check_backup(status, remaining, total):
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise sqlite3.OperationalError("debug database is busy")
+
+        with self._lock:
+            if self._file_identity() is None:
+                self._identity = None
+                return
+            # DELETE leaves the space allocated. A backup from an empty database
+            # truncates the destination without making a second large file.
+            with closing(self._open()) as dest, closing(sqlite3.connect(":memory:")) as empty:
+                dest.execute("PRAGMA busy_timeout=1500")
+                dest.execute("PRAGMA locking_mode=EXCLUSIVE")
+                dest.execute("BEGIN EXCLUSIVE")
+                dest.commit()
+                tables = {row[0] for row in dest.execute(
+                    "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*'"
+                )}
+                allowed = {"debug_requests", "debug_attempts", "debug_body_chunks", "debug_request_payloads"}
+                columns = {row[1] for row in dest.execute("PRAGMA table_info(debug_requests)")}
+                if (not {"debug_requests", "debug_attempts"} <= tables <= allowed
+                        or not {"request_key", "request_id", "request_headers_json", "request_body"} <= columns):
+                    raise sqlite3.DatabaseError("not a dedicated debug store")
+                page_size = int(dest.execute("PRAGMA page_size").fetchone()[0])
+                empty.execute(f"PRAGMA page_size={page_size}")
+                self._prepare_schema(empty)
+                empty.backup(dest, progress=check_backup)
+                dest.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            self._identity = None
+
+    def is_empty_schema(self) -> bool:
+        """Recognize a cleared database after restart without running migrations."""
+        try:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+                # Older builds could leave attempts or chunks without parents.
+                # A single index lookup per table suffices. Never fetch a body.
+                return not db.execute("""
+                    SELECT EXISTS(SELECT 1 FROM debug_requests)
+                        OR EXISTS(SELECT 1 FROM debug_attempts)
+                        OR EXISTS(SELECT 1 FROM debug_body_chunks)
+                        OR EXISTS(SELECT 1 FROM debug_request_payloads)
+                """).fetchone()[0]
+        except sqlite3.Error:
+            # Older schemas, occupied or invalid files cannot be assumed empty.
+            return False
+
+    def interrupt_captures(self, message: str) -> int:
+        """Close partial logs on a disk pause without changing proxy requests."""
+        with self._lock:
+            if self._identity is None or self._identity != self._file_identity():
+                return 0
+            now = time.time()
+            with closing(self._connect()) as connection, connection:
+                connection.execute("""
+                    UPDATE debug_attempts SET updated_at=?, finished_at=?, state='incomplete',
+                        error_summary=? WHERE state='running' AND request_key IN
+                        (SELECT request_key FROM debug_requests WHERE state='running')
+                """, (now, now, message))
+                return connection.execute("""
+                    UPDATE debug_requests SET updated_at=?, finished_at=?, state='incomplete',
+                        phase='logging_incomplete', capture_error=? WHERE state='running'
+                """, (now, now, message)).rowcount
 
     def start_request(
         self,
@@ -328,8 +405,6 @@ class RequestDebugStore:
                     sqlite3.Binary(b""),
                 ),
             )
-            if getattr(self._batch_local, "connection", None) is None:
-                self._prune(connection)
         return RequestDebugSession(self, key)
 
     def update_request(self, key: str, **fields: Any) -> None:
@@ -399,14 +474,21 @@ class RequestDebugStore:
         bounded, truncated = _bounded_body(body, self.max_body_bytes)
         now = time.time() if started_at is None else float(started_at)
         with self._lock, closing(self._connect()) as connection, connection:
+            # Clearing or externally removing the parent invalidates late retries.
+            if not connection.execute("SELECT 1 FROM debug_requests WHERE request_key=?", (key,)).fetchone():
+                return RequestDebugAttempt(self, key, -1, self.max_body_bytes)
+            digest = hashlib.sha256(bounded).digest()
+            previous = connection.execute(
+                "SELECT attempt_id FROM debug_request_payloads WHERE request_key=? AND digest=?",
+                (key, digest),
+            ).fetchone()
             row = connection.execute(
                 """
                 INSERT INTO debug_attempts (
                     request_key, attempt, started_at, updated_at, provider_id, url,
-                    request_headers_json, request_body, request_body_truncated, body_bytes, state
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')
-                ON CONFLICT(request_key, attempt) DO UPDATE SET updated_at = excluded.updated_at
-                RETURNING id
+                    request_headers_json, request_body, request_body_ref, request_body_truncated, body_bytes, state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')
+                ON CONFLICT(request_key, attempt) DO NOTHING RETURNING id
                 """,
                 (
                     key,
@@ -416,12 +498,25 @@ class RequestDebugStore:
                     str(provider_id)[:240],
                     _safe_url(url),
                     _json(_safe_headers(headers)),
-                    sqlite3.Binary(bounded),
+                    None if previous else sqlite3.Binary(bounded),
+                    previous[0] if previous else None,
                     int(truncated),
                     len(bounded),
                 ),
             ).fetchone()
+            if row is None:
+                # Duplicate notifications never associate a different digest
+                # with a previously stored attempt.
+                existing = connection.execute(
+                    "SELECT id FROM debug_attempts WHERE request_key=? AND attempt=?", (key, int(attempt))
+                ).fetchone()
+                return RequestDebugAttempt(self, key, int(existing[0]), self.max_body_bytes)
             attempt_id = int(row[0])
+            if not previous:
+                connection.execute(
+                    "INSERT OR IGNORE INTO debug_request_payloads(request_key,digest,attempt_id) VALUES(?,?,?)",
+                    (key, digest, attempt_id),
+                )
             connection.execute(
                 "UPDATE debug_requests SET updated_at = ?, provider_id = ?, phase = ? WHERE request_key = ?",
                 (now, str(provider_id)[:240], "connecting", key),
@@ -496,9 +591,12 @@ class RequestDebugStore:
                 values,
             )
 
-    def list(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        bounded = max(1, min(int(limit), self.retention))
-        with closing(self._connect()) as connection:
+    def list(self, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        return self.page(limit=limit, offset=offset)["items"]
+
+    def page(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        bounded = max(1, min(int(limit), self.page_limit))
+        with self._lock, closing(self._connect()) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 """
@@ -508,11 +606,12 @@ class RequestDebugStore:
                        error_kind, error_summary, body_bytes AS request_body_bytes,
                        request_body_truncated, capture_error, body_capture_state,
                        exception_type, exception_message
-                FROM debug_requests ORDER BY started_at DESC, request_key DESC LIMIT ?
+                FROM debug_requests ORDER BY started_at DESC, request_key DESC LIMIT ? OFFSET ?
                 """,
-                (bounded,),
+                (bounded + 1, offset),
             ).fetchall()
-        return [self._request_summary(row) for row in rows]
+        return {"items": [self._request_summary(row) for row in rows[:bounded]],
+                "next_offset": offset + bounded if len(rows) > bounded else None}
 
     @staticmethod
     def _request_summary(row: sqlite3.Row) -> dict[str, Any]:
@@ -549,9 +648,9 @@ class RequestDebugStore:
             "exception_message": row["exception_message"] if "exception_message" in row.keys() else None,
         }
 
-    def get(self, debug_id: str) -> dict[str, Any] | None:
+    def get(self, debug_id: str, *, attempt_offset: int = 0) -> dict[str, Any] | None:
         key = str(debug_id)[:100]
-        with closing(self._connect()) as connection:
+        with self._lock, closing(self._connect()) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("BEGIN")
             request = connection.execute(
@@ -560,12 +659,30 @@ class RequestDebugStore:
             ).fetchone()
             if request is None:
                 return None
-            attempts = connection.execute(
-                "SELECT * FROM debug_attempts WHERE request_key = ? ORDER BY attempt ASC",
-                (key,),
-            ).fetchall()
-            attempts = [dict(row) for row in attempts]
-            for row in attempts:
+            # Long retries can reference the same payload thousands of times.
+            # Bound the expanded response as well as the number of attempts.
+            attempts = []
+            next_offset = None
+            expanded = 0
+            for meta in connection.execute(
+                "SELECT id,body_bytes+response_bytes+forwarded_bytes AS size FROM debug_attempts "
+                "WHERE request_key=? ORDER BY attempt ASC LIMIT ? OFFSET ?",
+                (key, ATTEMPTS_PER_PAGE + 1, attempt_offset),
+            ):
+                if attempts and (len(attempts) >= ATTEMPTS_PER_PAGE or expanded + meta["size"] > ATTEMPT_PAGE_BYTES):
+                    next_offset = attempt_offset + len(attempts)
+                    break
+                expanded += meta["size"]
+                row = dict(connection.execute("SELECT * FROM debug_attempts WHERE id=?", (meta["id"],)).fetchone())
+                if row["request_body_ref"] is not None:
+                    source = connection.execute(
+                        "SELECT request_body FROM debug_attempts WHERE id=? AND request_key=?",
+                        (row["request_body_ref"], key),
+                    ).fetchone()
+                    if source is None:
+                        raise sqlite3.DatabaseError("missing debug payload")
+                    row["request_body"] = source[0]
+                attempts.append(row)
                 for direction in ("response", "forwarded"):
                     legacy = row[direction + "_body"] or b""
                     legacy = legacy.encode("utf-8") if isinstance(legacy, str) else bytes(legacy)
@@ -582,6 +699,7 @@ class RequestDebugStore:
                 "query": request["query"],
                 "request_headers": json.loads(request["request_headers_json"] or "{}"),
                 "request_body": _body_payload(request["request_body"], bool(request["request_body_truncated"])),
+                "next_attempt_offset": next_offset,
                 "attempts": [
                     {
                         "attempt": int(row["attempt"]),
@@ -655,7 +773,7 @@ class RequestDebugAttempt:
         self._pending = bytearray()
         self._pending_forwarded = bytearray()
         self._last_flush_at = time.monotonic()
-        self._finished = False
+        self._finished = attempt_id < 0
 
     def response(self, data: bytes) -> None:
         if self._finished or not data:
@@ -688,7 +806,8 @@ class RequestDebugAttempt:
             self.store.append_attempt_forwarded(self.key, self.attempt_id, forwarded)
 
     def set_response(self, *, status_code: int, headers: Mapping[str, Any] | None) -> None:
-        self.store.set_attempt_response(self.key, self.attempt_id, status_code=status_code, headers=headers)
+        if not self._finished:
+            self.store.set_attempt_response(self.key, self.attempt_id, status_code=status_code, headers=headers)
 
     def finish(self, *, state: str, error_kind: str | None = None, error_summary: str | None = None,
                finished_at: float | None = None) -> None:
