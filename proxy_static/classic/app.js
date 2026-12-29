@@ -506,6 +506,7 @@ function applyUiConfig(config) {
     "hidden",
     uiConfig.features.full_request_logging !== true,
   );
+  document.querySelector("#runtime-debug-storage")?.toggleAttribute("hidden", uiConfig.features.full_request_logging !== true);
   text("#provider-endpoint", uiConfig.proxy_url || "—");
   renderProviderManagementState();
   const refreshButton = document.querySelector("#refresh-button");
@@ -1402,6 +1403,7 @@ function setRuntimeTab(key) {
     tab.setAttribute("aria-pressed", String(selected));
     document.getElementById(tab.getAttribute("aria-controls")).hidden = !selected;
   }
+  if (key === "forward") void readDebugStorage();
 }
 
 function formatRetryKind(kind) {
@@ -1623,6 +1625,126 @@ async function responseDetail(response, fallback) {
     return typeof payload?.detail === "string" && payload.detail ? payload.detail : fallback;
   } catch (error) {
     return fallback;
+  }
+}
+
+let latestDebugStorage = null;
+let lastDebugPoll = 0;
+let debugReading = false;
+let debugClearing = false;
+let debugRevision = 0;
+
+function debugBytes(bytes) {
+  if (!Number.isFinite(bytes)) return "—";
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const index = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log(bytes) / Math.log(1024))));
+  return (bytes / 1024 ** index).toLocaleString("zh-CN", { maximumFractionDigits: 2 }) + " " + units[index];
+}
+
+function debugTime(ms) {
+  if (!ms) return "暂无记录";
+  return new Date(ms).toLocaleString("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}
+
+function debugStorageMessage(data, enabled) {
+  if (data.paused) {
+    const reason = data.pause_reason === "unavailable" ? "无法读取磁盘余量"
+      : data.pause_reason === "write_error" ? "日志库暂时无法写入" : "磁盘空间不足";
+    const counts = ["已跳过 " + data.skipped_requests + " 个请求"];
+    if (data.interrupted_requests) counts.push(data.interrupted_requests + " 条记录不完整");
+    const state = enabled ? "自 " + debugTime(data.paused_at) + " 暂停完整日志，" + counts.join("，") + "。请求照常转发。" : "完整日志已关闭。";
+    const resume = data.pause_reason === "write_error" ? "日志库可写且剩余空间达到 " : "剩余空间达到 ";
+    return reason + "，" + state + resume + debugBytes(data.resume_at_bytes) + " 后" + (enabled ? "自动恢复。" : "可继续记录。");
+  }
+  const notices = [];
+  if (data.low_space) notices.push("磁盘空间偏低，剩余不足 " + debugBytes(data.pause_below_bytes) + " 时将暂停记录。");
+  if (data.size_level && data.size_level !== "normal") {
+    const threshold = { warning: 1, high: 5, critical: 10 }[data.size_level];
+    notices.push("日志占用已达到 " + threshold + " GiB 预警线，" + (data.size_level === "critical" ? "建议尽快确认是否需要保留。" : "建议排查结束后清空。"));
+  }
+  if (data.skipped_requests || data.interrupted_requests) {
+    notices.push("上次暂停期间跳过 " + data.skipped_requests + " 个请求，" + data.interrupted_requests + " 条记录不完整。");
+  }
+  return notices.join("");
+}
+
+function renderDebugStorage(data) {
+  latestDebugStorage = data;
+  const enabled = latestRuntimeSettings?.full_request_logging_enabled === true;
+  const block = document.querySelector("#runtime-debug-storage");
+  block.dataset.level = data.size_level;
+  block.dataset.disk = data.paused ? "paused" : data.low_space ? "low" : "normal";
+  text("#debug-size", debugBytes(data.size_bytes));
+  text("#debug-free", debugBytes(data.free_bytes));
+  text("#debug-written", debugTime(data.last_write_at));
+  text("#debug-body-limit", debugBytes(data.max_body_bytes));
+  document.querySelector("#debug-queue-info").hidden = !data.max_queue_bytes;
+  text("#debug-queue-limit", debugBytes(data.max_queue_bytes));
+  const message = debugStorageMessage(data, enabled);
+  const note = document.querySelector("#debug-notice");
+  note.textContent = message;
+  note.hidden = !message;
+  const error = document.querySelector("#runtime-request-debug-error");
+  error.textContent = data.last_error || "";
+  error.hidden = !data.last_error;
+  document.querySelector("#debug-clear").disabled = debugClearing || !data.can_clear;
+}
+
+async function readDebugStorage() {
+  if (uiConfig.features.full_request_logging !== true || debugReading || debugClearing || document.hidden) return;
+  debugReading = true;
+  const revision = debugRevision;
+  lastDebugPoll = Date.now();
+  try {
+    const response = await fetchControl(controlUrl("/api/request-debug/storage"), { cache: "no-store" });
+    if (!response.ok) throw new Error(await responseDetail(response, "暂时无法读取调试日志占用"));
+    const data = await response.json();
+    if (revision === debugRevision) renderDebugStorage(data);
+  } catch (error) {
+    if (revision !== debugRevision) return;
+    latestDebugStorage = null;
+    const note = document.querySelector("#debug-notice");
+    note.textContent = error?.message || "暂时无法读取调试日志占用";
+    note.hidden = false;
+    document.querySelector("#debug-clear").disabled = true;
+  } finally {
+    debugReading = false;
+  }
+}
+
+async function clearDebugStorage() {
+  if (!latestDebugStorage?.can_clear || debugClearing) return;
+  const button = document.querySelector("#debug-clear");
+  const service = uiConfig.service_id === "claude" ? "Claude" : "Codex";
+  if (!await confirmProviderChange(
+    "清空 " + service + " 完整请求日志？",
+    "将永久清除当前协议的请求和响应正文及调试详情（占用 " + debugBytes(latestDebugStorage.size_bytes) + "）。正在进行的请求会继续转发，但不再保存其调试内容。请求列表、重试历史和 Token 统计会保留。",
+    "确认清空",
+  )) return;
+  debugClearing = true;
+  debugRevision++;
+  button.disabled = true;
+  button.textContent = "清空中…";
+  try {
+    const response = await fetchControl(controlUrl("/api/request-debug/clear"), {
+      method: "POST", headers: { ...CONTROL_HEADER, "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    if (!response.ok) throw new Error(await responseDetail(response, "清空调试日志失败"));
+    const data = await response.json();
+    renderDebugStorage(data);
+    showToast("已清空 " + service + " 调试日志", data.released_bytes
+      ? "已释放 " + debugBytes(data.released_bytes) + "，请求记录及 Token 统计已保留。" : "请求记录及 Token 统计已保留。");
+  } catch (error) {
+    showToast("清空日志未完成", error?.message || "请刷新后检查日志占用。", "error");
+  } finally {
+    debugClearing = false;
+    button.textContent = "清空日志";
+    button.disabled = !latestDebugStorage?.can_clear;
+    void readDebugStorage();
   }
 }
 
@@ -2518,6 +2640,7 @@ function switchView(viewName, { persist = true } = {}) {
   if (viewName === "runtime" && latestRuntimeSettings === null) {
     readRuntimeSettings();
   }
+  if (viewName === "runtime") void readDebugStorage();
   if (viewName === "requests" && requestHistoryItems.length === 0 && !requestLoading) {
     readRequests({ reset: true });
   }
@@ -5652,6 +5775,7 @@ for (const control of runtimeForm.querySelectorAll("input, select")) {
     renderRuntimeSettingsSummary();
   });
 }
+document.querySelector("#debug-clear").addEventListener("click", clearDebugStorage);
 runtimeForm.addEventListener("submit", saveRuntimeSettings);
 runtimeForm.addEventListener("invalid", event => {
   const page = event.target.closest("[data-runtime-panel]");
@@ -5936,7 +6060,10 @@ window.addEventListener("resize", () => {
   hideHistoryDetail({ force: true });
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) void readStatus({ quiet: true, force: true });
+  if (!document.hidden) {
+    void readStatus({ quiet: true, force: true });
+    void readDebugStorage();
+  }
 });
 themeMedia.addEventListener("change", () => {
   if (themePreference() === "system") applyTheme("system");
@@ -5946,6 +6073,12 @@ async function initialize() {
   await readUiConfig();
   await readRuntimeSettings({ quiet: true });
   restoreView();
+  void readDebugStorage();
+  window.setInterval(() => {
+    if (document.hidden) return;
+    const visible = !document.querySelector("#runtime-view").hidden && !document.querySelector("#runtime-forward").hidden;
+    if (visible || Date.now() - lastDebugPoll >= 30000) void readDebugStorage();
+  }, 5000);
   if (!uiConfig.proxy_url) text("#proxy-url", `${window.location.origin}/v1`);
   applyTheme(themePreference());
   readStatus({ force: true });

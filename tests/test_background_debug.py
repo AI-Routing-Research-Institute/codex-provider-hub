@@ -95,9 +95,9 @@ class BackgroundDebugTests(unittest.TestCase):
             self.assertEqual(detail["exception_message"], "safe diagnostic")
             self.assertEqual(detail["request_body"]["text"], '{"partial":"request"}')
 
-    def test_byte_limits_and_retention_cleanup_including_chunks(self):
+    def test_per_body_limit_and_pagination_preserve_older_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store = self.make_store(Path(tmp), max_body_bytes=1024, retention=2)
+            store = self.make_store(Path(tmp), max_body_bytes=1024, page_limit=2)
             for index in (1, 2, 3):
                 s = session(store, index)
                 s.body(b"q"*1100)
@@ -116,12 +116,15 @@ class BackgroundDebugTests(unittest.TestCase):
                 self.assertEqual(d["attempts"][0][direction]["bytes"], 1024)
                 self.assertTrue(d["attempts"][0][direction]["truncated"])
             with contextlib.closing(sqlite3.connect(store.path)) as db, db:
-                self.assertEqual(db.execute("SELECT count(*) FROM debug_body_chunks WHERE request_key=?",
-                                            (store.run_id+":1",)).fetchone()[0], 0)
+                self.assertGreater(db.execute("SELECT count(*) FROM debug_body_chunks WHERE request_key=?",
+                                              (store.run_id+":1",)).fetchone()[0], 0)
+            store.clear()
+            with contextlib.closing(sqlite3.connect(store.path)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM debug_body_chunks").fetchone()[0], 0)
 
-    def test_capacity_cleanup_counts_chunk_bytes_without_scanning_body(self):
+    def test_capacity_is_no_longer_an_automatic_deletion_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store = self.make_store(Path(tmp), max_total_bytes=1024*1024)
+            store = self.make_store(Path(tmp))
             for index in (1, 2, 3):
                 s = session(store, index)
                 a = attempt(s)
@@ -130,9 +133,9 @@ class BackgroundDebugTests(unittest.TestCase):
                 a.finish(state="succeeded")
                 s.finish(state="succeeded")
             store.drain()
-            self.assertEqual([x["request_id"] for x in store.list()], [3, 2])
+            self.assertEqual([x["request_id"] for x in store.list()], [3, 2, 1])
             with contextlib.closing(sqlite3.connect(store.path)) as db, db:
-                self.assertLessEqual(db.execute("SELECT sum(body_bytes+response_bytes+forwarded_bytes) FROM debug_attempts").fetchone()[0], 1024*1024)
+                self.assertGreater(db.execute("SELECT sum(body_bytes+response_bytes+forwarded_bytes) FROM debug_attempts").fetchone()[0], 1024*1024)
 
     def test_queue_overflow_and_failed_write_are_visible(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,17 +164,19 @@ class BackgroundDebugTests(unittest.TestCase):
             first = session(store)
             failed_attempt = attempt(first)
             store.drain()
-            original_prune = store._store._prune
+            original_write = store._store.write_batch
             calls = 0
 
-            def fail_commit_once(connection):
+            @contextlib.contextmanager
+            def fail_commit_once():
                 nonlocal calls
                 calls += 1
-                if calls == 1:
-                    raise sqlite3.OperationalError("simulated transaction rollback")
-                return original_prune(connection)
+                with original_write():
+                    yield
+                    if calls == 1:
+                        raise sqlite3.OperationalError("simulated transaction rollback")
 
-            with mock.patch.object(store._store, "_prune", side_effect=fail_commit_once):
+            with mock.patch.object(store._store, "write_batch", side_effect=fail_commit_once):
                 with self.assertLogs("local_proxy.background_debug", level="ERROR"):
                     failed_attempt.response(b"rolled back")
                     failed_attempt.flush()

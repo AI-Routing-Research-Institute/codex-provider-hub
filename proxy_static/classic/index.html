@@ -436,11 +436,22 @@
             <section class="panel group">
               <h2><span data-provider-icon="file"></span>日志与诊断</h2>
               <label id="runtime-full-request-logging-row" class="pref setting-toggle" hidden>
-                <span><strong>完整请求日志</strong><small>调试时开启，后台保存请求头、正文及完整响应（敏感请求头脱敏）。默认关闭以减少开销；请求列表和 Token 统计始终保留，保存后对新请求生效</small><small id="runtime-request-debug-error" role="status" hidden></small></span>
+                <span><strong>完整请求日志</strong><small>调试时保存请求头、正文及响应。默认关闭以减少开销，保存设置后对新请求生效。</small><small id="runtime-request-debug-error" role="status" hidden></small></span>
                 <input id="runtime-full-request-logging" type="checkbox" class="switch" role="switch">
               </label>
+              <div id="runtime-debug-storage" hidden>
+                <div class="debug-storage-line">
+                  <dl class="debug-storage-stats">
+                    <div><dt>日志占用</dt><dd id="debug-size">—</dd></div>
+                    <div><dt>磁盘剩余</dt><dd id="debug-free">—</dd></div>
+                    <div><dt>最后写入</dt><dd id="debug-written">—</dd></div>
+                  </dl>
+                  <button id="debug-clear" type="button" class="action" disabled>清空日志</button>
+                </div>
+                <div id="debug-notice" role="status" hidden></div>
+              </div>
             </section>
-            <div class="tip warn" id="logging-advice"><span data-provider-icon="alert"></span><span>完整日志可能包含敏感信息并占用大量磁盘空间，建议仅在排查时开启。</span></div>
+            <div class="tip warn" id="logging-advice"><span data-provider-icon="alert"></span><span>敏感请求头已脱敏，正文仍可能含隐私信息。日志保留至手动清空，清空不影响请求列表和 Token 统计。<br>单份正文最多保存 <span id="debug-body-limit">16 MiB</span><span id="debug-queue-info">，后台队列上限 <span id="debug-queue-limit">64 MiB</span></span>。</span></div>
           </div>
           <div class="sections" id="runtime-local" data-runtime-panel="local" hidden>
             <section class="panel group">
@@ -687,7 +698,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=52" defer></script>
+  <script src="./static/app.js?v=53" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

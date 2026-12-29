@@ -1,6 +1,7 @@
 /* Loaded after the component styles. */
 .stage, .studio-dialog, .studio-choices, .studio-page {
   --gutter:20px; --titleSize:24px; --warn:#efbb80; --soft-text:#94a2bd;
+  --debug-warning:#f6aa62;
   --surface:var(--panel); --surface-soft:var(--field); --line:var(--rule);
   --line-strong:#343e56; --teal:var(--accent); --teal-soft:var(--wash); --muted:var(--sub);
 }
@@ -697,6 +698,26 @@
   .pref:has(.switch:not(:disabled)) { cursor:pointer }
   #runtime-restart-notice { margin-top:14px }
   #runtime-request-debug-error { color:var(--danger) }
+  #runtime-debug-storage { border-top:1px solid var(--fine); padding:16px 0 19px; --log-tone:var(--sub) }
+  .debug-storage-line, .debug-storage-stats { display:flex; align-items:center; gap:18px; flex-wrap:wrap }
+  .debug-storage-line { justify-content:space-between }
+  .debug-storage-stats { margin:0; gap:12px clamp(24px,4vw,70px); font-variant-numeric:tabular-nums }
+  .debug-storage-stats dt { color:var(--sub); font-size:12px }
+  .debug-storage-stats dd { margin:4px 0 0; font-size:15px; color:var(--ink); font-weight:560 }
+  #debug-clear { white-space:nowrap; font-size:13px; border:1px solid var(--line-strong); background:var(--field); color:var(--text); padding:0 14px; height:35px; border-radius:8px }
+  #debug-clear:enabled:hover,#debug-clear:focus-visible { border-color:var(--danger); color:var(--danger) }
+  #debug-clear:disabled { opacity:.5; cursor:default }
+  #runtime-debug-storage:not([data-level=normal]) { --log-tone:var(--debug-warning) }
+  #runtime-debug-storage:not([data-level=normal]) #debug-size, #debug-notice { color:var(--log-tone) }
+  #runtime-debug-storage[data-disk=low] :is(#debug-free,#debug-notice) { color:var(--debug-warning) }
+  #runtime-debug-storage[data-disk=paused] :is(#debug-free,#debug-notice) { color:var(--danger) }
+  #debug-notice { font-size:13px; line-height:1.6; margin-top:12px }
+  #logging-advice :is(#debug-body-limit,#debug-queue-limit,#debug-queue-info) { margin-right:0; white-space:nowrap }
+  @media(max-width:620px) {
+    .debug-storage-line { gap:12px; align-items:flex-end }
+    .debug-storage-stats { gap:12px 24px; flex:1; min-width:190px }
+    .debug-storage-stats dd { font-size:14px }
+  }
   #update-panel .setting-control-with-action { display:flex; justify-content:end; flex-wrap:wrap }
   #update-panel .setting-control-with-action code { white-space:normal }
   #update-result { margin-bottom:14px }
@@ -966,6 +987,7 @@ body:has(dialog.sheet[open]) { overflow:hidden }
   .studio-usage .stats.overview.five>div:nth-child(4) { border-left:none; padding-left:0 }
 }
 :root[data-theme=light] {
+  .stage,.studio-page,.studio-choices { --debug-warning:#ae4e0a }
   .studio-page .req-line .rphase[data-stream=reasoning]:not(.is-idle) b { color:#7042b1 }
   .stage,.studio-page,.studio-dialog,.studio-choices { --warn:#95550a; --raise:#f1f5ff; --line-strong:#c9d2e6; --soft-text:#647490 }
   .studio-choices,.studio-dialog:is(#session-route-popover,#time-range-popover),dialog.sheet { background:#fff; border-color:var(--rule); box-shadow:0 16px 55px #12265126 }
