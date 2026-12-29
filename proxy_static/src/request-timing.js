@@ -56,6 +56,23 @@ export function upstreamCache(current) {
   }
 }
 
+export function sessionTokenStats(info) {
+  if (info === undefined) return null
+  const { actual, logged } = info || {}
+  if (![actual, logged].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    return { label: '暂无本地用量记录', tone: 'ash' }
+  }
+  const difference = logged - actual
+  return {
+    label: difference === 0 ? '一致' : difference > 0 ? '日志偏高' : '日志偏低',
+    tone: difference === 0 ? 'green' : 'gold',
+    hint: difference > 0 ? '按轮次触发自动压缩可能使日志累计偏高。' : '',
+    actual: actual.toLocaleString('zh-CN'),
+    logged: logged.toLocaleString('zh-CN'),
+    difference: (difference > 0 ? '+' : '') + difference.toLocaleString('zh-CN'),
+  }
+}
+
 export function maskingSummary(info) {
   if (!info) return ''
   if (info.state === 'failed') return '脱敏异常，已发送原文'

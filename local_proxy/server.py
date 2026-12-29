@@ -705,7 +705,9 @@ def _register_control_routes(
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
     async def control_request_attempts(key: str, before: int | None = None):
-        return await request_attempts_response(profile.usage_store, profile.router, key, before)
+        return await request_attempts_response(
+            profile.usage_store, profile.router, key, before, codex=profile.service_id == "codex",
+        )
 
     async def control_requests(request: Request):
         if profile.usage_store is None:

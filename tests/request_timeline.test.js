@@ -7,6 +7,36 @@ const test = require("node:test");
 const helpers = import("../proxy_static/src/request-timing.js");
 const cacheViews = import("../proxy_static/src/request-cache.js");
 
+test("session totals compare one snapshot and preserve the sign of the difference", async () => {
+  const { sessionTokenStats } = await helpers;
+  const sample = sessionTokenStats({ actual: 1572, logged: 245848 });
+  assert.equal(sample.actual, "1,572");
+  assert.equal(sample.logged, "245,848");
+  assert.equal(sample.difference, "+244,276");
+  assert.equal(sample.label, "日志偏高");
+  assert.match(sample.hint, /自动压缩/);
+  const lower = sessionTokenStats({ actual: 12345678901, logged: 12345678900 });
+  assert.equal(lower.actual, "12,345,678,901");
+  assert.equal(lower.difference, "-1");
+  assert.equal(lower.label, "日志偏低");
+  assert.equal(lower.hint, "");
+  const zero = sessionTokenStats({ actual: 0, logged: 0 });
+  assert.equal(zero.label, "一致");
+  assert.equal(zero.difference, "0");
+  assert.equal(zero.actual, "0");
+});
+
+test("missing session data stays distinct from zero and legacy details omit the section", async () => {
+  const { sessionTokenStats } = await helpers;
+  assert.equal(sessionTokenStats(undefined), null);
+  for (const invalid of [null, {}, { actual: 1, logged: null }, { actual: "20", logged: 20 },
+    { actual: 10, logged: -1 }, { actual: 2 ** 53, logged: 0 }]) {
+    const summary = sessionTokenStats(invalid);
+    assert.equal(summary.label, "暂无本地用量记录");
+    assert.equal(summary.actual, undefined);
+  }
+});
+
 test("list cache rates match details and use unrounded hit ratios for color", async () => {
   const { requestCache } = await cacheViews;
   const { upstreamCache } = await helpers;

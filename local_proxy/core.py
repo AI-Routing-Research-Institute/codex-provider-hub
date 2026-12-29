@@ -37,6 +37,7 @@ from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
 from local_proxy.request_reasoning import RequestReasoning, normalize_effort, reasoning_tooltip, request_reasoning
 from local_proxy.codex_compaction import compaction_threshold, is_compaction_request
+from local_proxy.codex_session_tokens import session_token_summary
 from local_proxy.protocols.responses_compaction import CompactionSignal
 from local_proxy.protocols.responses_history import (
     ConversationTurnLimit, count_conversation_turns, limit_conversation_history,
@@ -1779,6 +1780,7 @@ class UsageStore:
 
     def request_timeline(
         self, key: str, router: ProviderRouter, before: int | None = None,
+        *, codex: bool = False,
     ) -> dict[str, Any] | None:
         cutoff = time.time() - REQUEST_HISTORY_HOURS * 3600
         status = router.status()
@@ -1789,6 +1791,7 @@ class UsageStore:
             db.row_factory = sqlite3.Row
             if active:
                 started, request_id = active.started_wall_at, active.request_id
+                thread_id = active.thread_id
                 current = _live_timing(active, status.retrying_by_request.get(request_id))
                 current.update(provider_id=active.provider_id, started_at=_milliseconds(started))
                 current.update(
@@ -1808,7 +1811,7 @@ class UsageStore:
                 else:
                     return None
                 row = db.execute(
-                    "SELECT started_at, finished_at, provider_id, origin_request_id, attempt_started_at, "
+                    "SELECT started_at, finished_at, provider_id, origin_request_id, attempt_started_at, thread_id, "
                     "status_code, succeeded, outcome, duration_ms, retry_count, error_kind, error_summary, "
                     "input_tokens, cached_tokens, usage_source, request_body_bytes, request_parts_json, attempt_request_bytes, "
                     "attempt_response_bytes, attempt_response_complete "
@@ -1818,6 +1821,7 @@ class UsageStore:
                     return None
                 started, request_id = row["started_at"], row["origin_request_id"]
                 current = dict(row)
+                thread_id = current.pop("thread_id")
                 current.pop("origin_request_id")
                 current["succeeded"] = bool(row["succeeded"])
                 current["state"] = "succeeded" if row["succeeded"] else "failed"
@@ -1867,6 +1871,8 @@ class UsageStore:
                 + ("AND id<? " if before else "") + "ORDER BY id DESC LIMIT ?",
                 (*params, *((before,) if before else ()), page_size + 1),
             ).fetchall()
+        if codex and thread_id:
+            current["session_tokens"] = session_token_summary(thread_id)
         events = []
         for row in rows[:page_size]:
             event = dict(row)
@@ -5144,7 +5150,9 @@ def create_proxy_app(
 
     @app.get("/control/api/requests/{key}/attempts", include_in_schema=False)
     async def control_request_attempts(key: str, before: int | None = None):
-        return await request_attempts_response(usage_store, router, key, before)
+        return await request_attempts_response(
+            usage_store, router, key, before, codex=service_name == "codex-local-proxy",
+        )
 
     @app.get("/control/api/requests", include_in_schema=False)
     async def control_requests(request: Request):
@@ -5828,13 +5836,14 @@ def _manual_stop_response() -> JSONResponse:
 
 async def request_attempts_response(
     usage_store: UsageStore | None, router: ProviderRouter, key: str, before: int | None,
+    *, codex: bool = False,
 ) -> JSONResponse:
     if usage_store is None:
         return JSONResponse(status_code=503, content={"detail": "请求记录功能不可用"})
     if before is not None and not 0 < before < 2**63:
         return JSONResponse(status_code=422, content={"detail": "无效的时间线游标"})
     try:
-        payload = await asyncio.to_thread(usage_store.request_timeline, key, router, before)
+        payload = await asyncio.to_thread(usage_store.request_timeline, key, router, before, codex=codex)
     except (OSError, sqlite3.Error):
         return JSONResponse(status_code=503, content={"detail": "无法读取请求详情"})
     if payload is None:
