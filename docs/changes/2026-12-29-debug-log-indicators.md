@@ -58,6 +58,8 @@ status = "verified"
 
 - 本轮整合最新 `origin/main`（`dd5b2618b8c09107a126a3e40622255f5f25eb57`）后，执行 `python -u -c "from scripts.team_policy import run_full_verification; run_full_verification()"` 通过 npm ci、前端构建、JavaScript 语法检查及 Python、JavaScript 全量验证，忽略基线既有失败 0 项，无新增失败。仅整理本地提交和同步主线，未推送、发版或重启用户服务。
 
+- 提交 `4d43f577568e83948db69e67c9ac086a51f843c2` 的实际推送前检查通过，忽略基线既有失败 0 项，无新增失败。PR #137 关联本次功能说明。
+
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/137

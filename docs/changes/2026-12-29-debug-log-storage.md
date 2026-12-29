@@ -66,6 +66,8 @@ status = "verified"
 - 本轮整合最新 `origin/main`（`dd5b2618b8c09107a126a3e40622255f5f25eb57`）后，执行 `python -u -c "from scripts.team_policy import run_full_verification; run_full_verification()"` 通过 npm ci、前端构建、JavaScript 语法检查及 Python、JavaScript 全量验证，忽略基线既有失败 0 项，无新增失败。仅整理本地提交和同步主线，未推送、发版或重启用户服务。
 - 拆分后的存储功能暂存内容通过 `git checkout-index` 导出到临时目录，`node --check proxy_static/classic/app.js`、`node --test --test-reporter=dot tests/local_proxy_full_request_logging.test.js tests/local_proxy_requests.test.js`（23 项）和 `python -B -m unittest tests.test_debug_storage tests.test_background_debug tests.test_request_debug`（36 项）均通过。未使用用户数据库。
 
+- 提交 `4d43f577568e83948db69e67c9ac086a51f843c2` 的实际推送前检查通过，忽略基线既有失败 0 项，无新增失败。PR #137 关联本次功能说明。
+
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/137
