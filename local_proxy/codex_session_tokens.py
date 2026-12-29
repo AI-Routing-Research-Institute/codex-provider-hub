@@ -18,12 +18,30 @@ _MAX_BYTES = 1024 * 1024
 _BLOCK = 16 * 1024
 
 
-def _rollout(home: Path, thread: str) -> Path | None:
+def _independent_thread(db: sqlite3.Connection, thread: str) -> bool:
+    """Exclude known parent/child relationships before considering a write."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
+    if "attached_thread_parent_id" in columns and db.execute(
+        "SELECT 1 FROM threads WHERE attached_thread_parent_id=? "
+        "OR (id=? AND attached_thread_parent_id IS NOT NULL) LIMIT 1", (thread, thread),
+    ).fetchone():
+        return False
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='thread_spawn_edges'").fetchone():
+        if db.execute(
+            "SELECT 1 FROM thread_spawn_edges WHERE parent_thread_id=? OR child_thread_id=? LIMIT 1",
+            (thread, thread),
+        ).fetchone():
+            return False
+    return True
+
+
+def _rollout(home: Path, thread: str, *, for_repair: bool = False) -> Path | None:
     databases = sorted(
         (p for p in home.glob("state_*.sqlite") if p.stem[6:].isdigit()),
         key=lambda p: int(p.stem[6:]), reverse=True,
     )
-    for database in databases:
+    # Never fall back to an obsolete state database for a write.
+    for database in (databases[:1] if for_repair else databases):
         try:
             if not database.is_file() or database.resolve() != database:
                 continue
@@ -36,6 +54,8 @@ def _rollout(home: Path, thread: str) -> Path | None:
                 continue
             with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as db:
                 row = db.execute("SELECT rollout_path FROM threads WHERE id=?", (thread,)).fetchone()
+                if for_repair and row and not _independent_thread(db, thread):
+                    return None
         except (OSError, sqlite3.Error):
             continue
         if not row:
@@ -48,6 +68,9 @@ def _rollout(home: Path, thread: str) -> Path | None:
         if path.anchor.lower() != home.anchor.lower() or ".." in path.parts or path.is_symlink():
             return None
         path = path.resolve(strict=True)
+        if for_repair and (not path.is_relative_to(home / "sessions")
+                           or not path.name.endswith(f"-{thread}.jsonl")):
+            return None
         # A reverted thread can append a separate rollout UUID to its filename.
         if (not re.fullmatch(rf"rollout-.+-{thread}(?:_{_THREAD.pattern})?\.jsonl", path.name)
                 or not any(path.is_relative_to(home / d) for d in ("sessions", "archived_sessions"))

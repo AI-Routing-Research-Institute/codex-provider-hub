@@ -51,6 +51,7 @@ test("history limit loads old settings, edits both modes and hides unsupported s
   });
   const hint = nodes.get("#runtime-turn-hint");
   assert.match(hint.textContent, /历史达到 6 轮.*Codex 压缩.*客户端统计可能偏高/);
+  assert.match(hint.textContent, /7 天内.*修正.*本地日志/);
   assert.equal(context.runtimePayloadFromForm().conversation_turn_limit_count, 7);
   assert.equal(context.runtimePayloadFromForm().conversation_turn_limit_mode, "compact");
   context.runtimeTurnCount.value = "99";

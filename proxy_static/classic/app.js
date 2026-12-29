@@ -1529,7 +1529,7 @@ function syncTurnLimitEditor() {
     hint.textContent = "请输入大于 0 的整数。";
   } else if (runtimeTurnMode.value === "compact") {
     const when = count === 1 ? "从首次请求起" : `历史达到 ${count - 1} 轮时`;
-    hint.textContent = `${when}，通过调高回复中的总 Token 数提示 Codex 压缩。代理保留真实用量，客户端统计可能偏高。压缩失败时不会删除历史。`;
+    hint.textContent = `${when}，通过调高回复中的总 Token 数提示 Codex 压缩。代理保留真实用量，客户端统计可能偏高。代理会在 7 天内尝试核对并修正已释放会话的本地日志累计。压缩失败时不会删除历史。`;
   } else {
     hint.textContent = `普通和压缩请求只发送最近 ${count} 轮，较早的内容和工具结果会被移除，压缩摘要也会丢失这部分上下文。`;
   }

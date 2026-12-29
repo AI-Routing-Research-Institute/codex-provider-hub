@@ -20,6 +20,7 @@ from local_proxy.control_ui import CONTROL_ASSET_DIR, CONTROL_INDEX, resolve_con
 from local_proxy.diagnostics import DiagnosticLog, EventLoopWatchdog
 from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
+from local_proxy.codex_token_repair import repair_worker
 from local_proxy.protocols.responses_history import ConversationTurnLimit
 from local_proxy.masking import MaskingService, safe_label
 from local_proxy.core import (
@@ -231,7 +232,9 @@ def create_unified_proxy_app(
         if watchdog is not None:
             watchdog.start()
         try:
-            yield
+            repair_path = codex.usage_store.path if codex.usage_store else None
+            async with repair_worker(repair_path, REQUEST_HISTORY_HOURS * 3600):
+                yield
         finally:
             if watchdog is not None:
                 watchdog.stop()

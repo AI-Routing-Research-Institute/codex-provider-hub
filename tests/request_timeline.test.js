@@ -37,6 +37,26 @@ test("missing session data stays distinct from zero and legacy details omit the 
   }
 });
 
+test("log correction status follows the latest session, without treating an old success as current", async () => {
+  const { sessionRepairStatus, sessionTokenStats } = await helpers;
+  const normal = sessionTokenStats({ actual: 1572, logged: 1572 });
+  const high = sessionTokenStats({ actual: 1572, logged: 245848 });
+  const missing = sessionTokenStats(null);
+  assert.equal(sessionRepairStatus(null, normal).label, "无需修正");
+  assert.equal(sessionRepairStatus("unneeded", normal).label, "无需修正");
+  assert.equal(sessionRepairStatus("pending", high).label, "等待修正");
+  assert.match(sessionRepairStatus("pending", missing).hint, /7 天/);
+  assert.equal(sessionRepairStatus("succeeded", normal).label, "修正成功");
+  assert.match(sessionRepairStatus("succeeded", normal).hint, /下次/);
+  assert.equal(sessionRepairStatus("failed", missing).label, "修正失败");
+  for (const status of [null, "succeeded", "skipped", "unneeded"]) {
+    assert.equal(sessionRepairStatus(status, high).label, "已跳过");
+  }
+  assert.equal(sessionRepairStatus(undefined, high), null);
+  assert.equal(sessionRepairStatus(null, missing), null);
+  assert.equal(sessionRepairStatus("pending", null), null);
+});
+
 test("list cache rates match details and use unrounded hit ratios for color", async () => {
   const { requestCache } = await cacheViews;
   const { upstreamCache } = await helpers;
