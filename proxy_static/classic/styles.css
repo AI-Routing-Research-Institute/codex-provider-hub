@@ -979,7 +979,7 @@ a.secondary-button.setting-action-button { display: inline-flex; align-items: ce
   .titlebar {display:contents}
   .brand {gap:11px;white-space:nowrap}
   .brand-copy h1 {font-size:17px;font-weight:650;letter-spacing:.1px}
-  .studio-brand {display:block;width:32px;height:32px;flex:none}
+  .studio-brand {display:block;width:32px;height:32px;flex:none;fill:#abbaff;color:#172249}
   .brand-mark,.brand-copy p,.connection-strip,.service-copy span {display:none}
   .title-actions {grid-column:3;grid-row:1;gap:12px}
   .service-state {order:-1;gap:9px;color:var(--text)}
@@ -1577,6 +1577,7 @@ body:has(#provider-editor[open],#provider-confirm[open]) {overflow:hidden}
     --wash:#e8edff; --green:#08795d; --danger:#b82943;
   }
   .stage:has(.app-window) .app-window::before {background:white}
+  .stage:has(.app-window) .studio-brand {fill:var(--accent);color:white}
   :is(.provider-studio,.studio-page) {
     .menu, &#provider-editor, &#provider-confirm, .action, .entry, .keyline, .advanced select, .advanced textarea, .directory-search {
       background:white;border-color:var(--rule);box-shadow:none;

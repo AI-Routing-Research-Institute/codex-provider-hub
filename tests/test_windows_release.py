@@ -27,7 +27,7 @@ class WindowsReleaseTests(unittest.TestCase):
             result["control_paths"],
             ["/control/codex/", "/control/claude/"],
         )
-        self.assertEqual(result["control_asset_count"], 5)
+        self.assertEqual(result["control_asset_count"], 6)
         self.assertNotIn("control_ui_modes", result)
         self.assertEqual(result["claude_provider_count"], 1)
         self.assertEqual(result["claude_compatible_provider_count"], 1)

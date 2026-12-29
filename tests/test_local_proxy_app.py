@@ -431,7 +431,7 @@ class CodexConfigTests(unittest.TestCase):
         tray_holder: dict[str, object] = {}
         with (
             mock.patch.dict(sys.modules, {"pystray": fake_pystray}),
-            mock.patch.object(local_proxy_app, "create_app_icon", return_value=object()),
+            mock.patch("local_proxy.tray_icon.create_app_icon", return_value=object()),
             mock.patch.object(local_proxy_app, "auto_start_supported", return_value=True),
             mock.patch.object(local_proxy_app, "is_auto_start_enabled", return_value=True),
             mock.patch.object(local_proxy_app.webbrowser, "open") as browser,
@@ -470,6 +470,21 @@ class CodexConfigTests(unittest.TestCase):
                 mock.call("http://127.0.0.1:17890/control/codex/"),
             ],
         )
+
+    def test_ready_tray_reuses_startup_icon_and_its_theme_listener(self) -> None:
+        icon = mock.Mock()
+        holder = {"icon": icon, "external_loop": True, "stop_requested": mock.Mock()}
+        with (
+            mock.patch.dict(sys.modules, {"pystray": mock.Mock()}),
+            mock.patch.object(local_proxy_app, "create_tray_icon") as create,
+            mock.patch.object(local_proxy_app.threading, "Thread"),
+        ):
+            self.assertFalse(local_proxy_app._run_tray(mock.Mock(), "http://localhost/", holder))
+        create.assert_not_called()
+        self.assertIs(holder["icon"], icon)
+        self.assertTrue(holder["ready"])
+        icon.update_menu.assert_called_once_with()
+        icon.run.assert_not_called()
 
     def test_run_server_opens_both_views_and_stops_once(self) -> None:
         server = mock.Mock(running=False)
@@ -679,32 +694,31 @@ class CodexConfigTests(unittest.TestCase):
         self.assertIn("GetAbsolutePathName", launcher)
         self.assertIn("shell.Run command, 0, False", launcher)
 
-    def test_app_icon_has_transparent_background(self) -> None:
+    def test_app_icon_has_rounded_tile_and_three_inputs(self) -> None:
         icon = local_proxy_app.create_app_icon()
         self.assertEqual(icon.mode, "RGBA")
         self.assertEqual(icon.size, (64, 64))
-        alpha = icon.getchannel("A")
-        histogram = alpha.histogram()
-        opaque = sum(histogram[254:])
-        self.assertGreater(opaque, 0)
-        # The transparent area must cover the outer frame, not just a sliver.
-        # The "CX" glyphs are opaque, the surrounding background is transparent.
-        self.assertGreater(histogram[0], 64 * 64 // 4)
         for corner in ((0, 0), (63, 0), (0, 63), (63, 63)):
-            self.assertEqual(alpha.getpixel(corner), 0)
+            self.assertEqual(icon.getpixel(corner)[3], 0)
+        self.assertEqual(icon.getpixel((32, 32)), (171, 186, 255, 255))
+        for point in ((9, 16), (7, 32), (9, 47), (54, 26)):
+            self.assertEqual(icon.getpixel(point), (23, 34, 73, 255))
 
-    def test_app_icon_glyphs_fill_canvas(self) -> None:
-        icon = local_proxy_app.create_app_icon()
-        bbox = icon.getchannel("A").getbbox()
-        self.assertIsNotNone(bbox)
-        width = bbox[2] - bbox[0]
-        height = bbox[3] - bbox[1]
-        # Glyphs must fill most of the 64px canvas instead of shrinking to a
-        # small wordmark floating on the transparent background. Width is the
-        # binding dimension for "CX" (two caps side by side), so the height
-        # floor is intentionally lower to stay portable across font metrics.
-        self.assertGreaterEqual(width, 44)
-        self.assertGreaterEqual(height, 28)
+    def test_export_app_icons_include_native_sizes(self) -> None:
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            for suffix, size in ((".ico", 256), (".icns", 1024)):
+                path = Path(directory) / ("hub" + suffix)
+                local_proxy_app.write_app_icon(path)
+                with self.subTest(suffix=suffix), Image.open(path) as icon:
+                    self.assertEqual(icon.size, (size, size))
+                    self.assertEqual(icon.getpixel((0, 0))[3], 0)
+                    self.assertEqual(icon.getpixel((size // 2, size // 2)), (171, 186, 255, 255))
+                    if suffix == ".ico":
+                        self.assertEqual(icon.ico.sizes(), {
+                            (n, n) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)
+                        })
 
 
 if __name__ == "__main__":
