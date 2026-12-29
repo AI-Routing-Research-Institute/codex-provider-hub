@@ -60,6 +60,20 @@
             </div>
           </article>
         </div>
+        <section v-if="sessionTokens" aria-label="会话 Token 统计">
+          <div class="block-title" title="当前会话最新的累计用量，同一会话的请求共享此统计">会话 Token 统计
+            <span :class="sessionTokens.tone" role="status">{{ sessionTokens.label }}</span>
+          </div>
+          <div v-if="sessionTokens.actual" class="tiny-stats session-tokens">
+            <div title="会话最新的累计输入与累计输出之和，已包含缓存和推理用量"><small>真实累计</small><b>{{ sessionTokens.actual }}</b></div>
+            <div title="Codex 日志最新的累计总数"><small>日志累计</small><b>{{ sessionTokens.logged }}</b></div>
+            <div title="日志累计减去真实累计"><small>差额</small><b :class="sessionTokens.tone">{{ sessionTokens.difference }}</b></div>
+          </div>
+          <small v-if="sessionRepair" role="status">
+            <b :class="sessionRepair.tone">{{ sessionRepair.label }}</b> {{ sessionRepair.hint }}
+          </small>
+          <small v-else-if="sessionTokens.hint">{{ sessionTokens.hint }}</small>
+        </section>
         <div class="block-title">流量与构成<span :title="trafficCaption">{{ partCaption }}</span></div>
         <div class="tiny-stats" :title="trafficCaption">
           <div><small>请求体</small><b>{{ byteLabel(current.request_body_bytes) }}</b></div>
@@ -106,7 +120,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { controlFetch } from '../api.js'
 import { isStopping, stopRequest } from '../request-stop.js'
 import { confirmRequestStop } from '../request-stop-confirm.js'
-import { clock, elapsed, errorName, formatBytes, groupEvents, shareLabel, shareWidth, timing } from '../request-timing.js'
+import { clock, elapsed, errorName, formatBytes, groupEvents, sessionRepairStatus, sessionTokenStats, shareLabel, shareWidth, timing } from '../request-timing.js'
 import StudioIcon from './StudioIcon.vue'
 import RequestCache from './RequestCache.vue'
 const props = defineProps({ item: { type: Object, required: true } })
@@ -125,6 +139,8 @@ const sessionTitle = computed(() => {
   return suffix && title.endsWith(suffix) ? title.slice(0, -suffix.length) : title
 })
 const current = computed(() => data.value?.current || props.item)
+const sessionTokens = computed(() => sessionTokenStats(current.value.session_tokens))
+const sessionRepair = computed(() => sessionRepairStatus(current.value.session_token_repair, sessionTokens.value))
 const live = computed(() => current.value.state === 'running')
 const view = computed(() => timing(current.value, now.value))
 const groups = computed(() => groupEvents(data.value?.events || []))
@@ -190,6 +206,7 @@ const attemptInfo = computed(() => {
   return count + ' 次尝试' + (providers.length === count && changes ? ' · 切换 ' + changes + ' 次' : '')
 })
 let timer
+let lastRefresh = 0
 let copyTimer
 function detail(event) {
   const duration = event.attempt_started_at == null ? '耗时未记录' : elapsed(event.recorded_at - event.attempt_started_at)
@@ -233,6 +250,7 @@ async function endRequest(event) {
 async function load(older = false) {
   if (busy.value) return
   busy.value = true
+  lastRefresh = Date.now()
   try {
     const suffix = older ? '?before=' + data.value.before : ''
     const next = await controlFetch('/api/requests/' + encodeURIComponent(props.item.timeline_key) + '/attempts' + suffix)
@@ -255,7 +273,9 @@ onMounted(() => {
   panel.value.showModal()
   load()
   timer = setInterval(() => {
-    if (!document.hidden && live.value) { now.value = Date.now(); load() }
+    if (document.hidden) return
+    if (live.value) { now.value = Date.now(); load() }
+    else if (current.value.session_token_repair === 'pending' && Date.now() - lastRefresh >= 60_000) load()
   }, 1000)
 })
 onBeforeUnmount(() => { clearInterval(timer); clearTimeout(copyTimer) })

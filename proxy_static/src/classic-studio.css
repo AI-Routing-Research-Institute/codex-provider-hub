@@ -871,6 +871,9 @@ dialog.studio-page.sheet {
   .block-title { margin:15px 0 11px; padding-top:15px }
   .tiny-stats { display:flex; align-items:center; gap:16px; justify-content:space-between }
   .tiny-stats b { display:block; font-weight:580; margin-top:3px; font-size:16px }
+  .session-tokens { flex-wrap:wrap; font-variant-numeric:tabular-nums; row-gap:4px }
+  .session-tokens small { margin-top:0 }
+  .session-tokens+small { margin-top:9px; line-height:1.55 }
   .segments { display:flex; gap:2px; height:8px; border-radius:5px; margin:11px 0; overflow:hidden }
   .breaks { display:grid; gap:5px }
   .breaks>div { display:flex; justify-content:space-between; font-size:13px; color:var(--text) }

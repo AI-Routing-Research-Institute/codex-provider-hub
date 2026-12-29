@@ -37,7 +37,11 @@ from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
 from local_proxy.request_reasoning import RequestReasoning, normalize_effort, reasoning_tooltip, request_reasoning
 from local_proxy.codex_compaction import compaction_threshold, is_compaction_request
-from local_proxy.protocols.responses_compaction import CompactionSignal
+from local_proxy.codex_session_tokens import session_token_summary
+from local_proxy.codex_token_repair import (
+    ensure_repair_schema, repair_status, repair_worker, request_repair_fields,
+)
+from local_proxy.protocols.responses_compaction import CompactionAdjustment, CompactionSignal
 from local_proxy.protocols.responses_history import (
     ConversationTurnLimit, count_conversation_turns, limit_conversation_history,
 )
@@ -902,6 +906,7 @@ class UsageStore:
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(request_history)")
             }
+            ensure_repair_schema(connection, history_columns)
             if "upstream_model" not in history_columns:
                 connection.execute(
                     "ALTER TABLE request_history ADD COLUMN upstream_model TEXT"
@@ -1288,6 +1293,7 @@ class UsageStore:
         error_summary: str | None = None,
         usage: TokenUsage | None = None,
         usage_id: int | None = None,
+        adjustment: CompactionAdjustment | None = None,
         finished_at: float | None = None,
         reasoning_effort: str | None = None,
         reasoning_effort_update: str | None = None,
@@ -1372,6 +1378,10 @@ class UsageStore:
             None if attempt_response_bytes is None else max(0, int(attempt_response_bytes)),
             None if attempt_response_complete is None else int(bool(attempt_response_complete)),
             *context_values(attribution),
+            *request_repair_fields(
+                safe_thread_id, adjustment if successful and status_code == 200 else None,
+                token_usage, completed_at,
+            ),
         )
         with self._lock, closing(self._connect()) as connection, connection:
             connection.execute(
@@ -1388,7 +1398,8 @@ class UsageStore:
                     request_body_bytes, request_parts_json, attempt_request_bytes,
                     attempt_response_bytes, attempt_response_complete,
                     parent_thread_id, root_thread_id, root_session_name, session_kind,
-                    request_kind, agent_name, agent_nickname, session_context_json
+                    request_kind, agent_name, agent_nickname, session_context_json,
+                    compaction_response_hash, compaction_delta, token_repair_status, token_repair_due
                 ) VALUES ({','.join('?' for _ in values)})
                 """,
                 values,
@@ -1779,6 +1790,7 @@ class UsageStore:
 
     def request_timeline(
         self, key: str, router: ProviderRouter, before: int | None = None,
+        *, codex: bool = False,
     ) -> dict[str, Any] | None:
         cutoff = time.time() - REQUEST_HISTORY_HOURS * 3600
         status = router.status()
@@ -1789,6 +1801,7 @@ class UsageStore:
             db.row_factory = sqlite3.Row
             if active:
                 started, request_id = active.started_wall_at, active.request_id
+                thread_id = active.thread_id
                 current = _live_timing(active, status.retrying_by_request.get(request_id))
                 current.update(provider_id=active.provider_id, started_at=_milliseconds(started))
                 current.update(
@@ -1808,7 +1821,7 @@ class UsageStore:
                 else:
                     return None
                 row = db.execute(
-                    "SELECT started_at, finished_at, provider_id, origin_request_id, attempt_started_at, "
+                    "SELECT started_at, finished_at, provider_id, origin_request_id, attempt_started_at, thread_id, "
                     "status_code, succeeded, outcome, duration_ms, retry_count, error_kind, error_summary, "
                     "input_tokens, cached_tokens, usage_source, request_body_bytes, request_parts_json, attempt_request_bytes, "
                     "attempt_response_bytes, attempt_response_complete "
@@ -1818,6 +1831,7 @@ class UsageStore:
                     return None
                 started, request_id = row["started_at"], row["origin_request_id"]
                 current = dict(row)
+                thread_id = current.pop("thread_id")
                 current.pop("origin_request_id")
                 current["succeeded"] = bool(row["succeeded"])
                 current["state"] = "succeeded" if row["succeeded"] else "failed"
@@ -1867,6 +1881,10 @@ class UsageStore:
                 + ("AND id<? " if before else "") + "ORDER BY id DESC LIMIT ?",
                 (*params, *((before,) if before else ()), page_size + 1),
             ).fetchall()
+            if codex and thread_id:
+                current["session_token_repair"] = repair_status(db, thread_id, cutoff)
+        if codex and thread_id:
+            current["session_tokens"] = session_token_summary(thread_id)
         events = []
         for row in rows[:page_size]:
             event = dict(row)
@@ -4875,7 +4893,9 @@ def create_proxy_app(
         if watchdog is not None:
             watchdog.start()
         try:
-            yield
+            repair_path = usage_store.path if service_name == "codex-local-proxy" and usage_store else None
+            async with repair_worker(repair_path, REQUEST_HISTORY_HOURS * 3600):
+                yield
         finally:
             if watchdog is not None:
                 watchdog.stop()
@@ -5144,7 +5164,9 @@ def create_proxy_app(
 
     @app.get("/control/api/requests/{key}/attempts", include_in_schema=False)
     async def control_request_attempts(key: str, before: int | None = None):
-        return await request_attempts_response(usage_store, router, key, before)
+        return await request_attempts_response(
+            usage_store, router, key, before, codex=service_name == "codex-local-proxy",
+        )
 
     @app.get("/control/api/requests", include_in_schema=False)
     async def control_requests(request: Request):
@@ -5828,13 +5850,14 @@ def _manual_stop_response() -> JSONResponse:
 
 async def request_attempts_response(
     usage_store: UsageStore | None, router: ProviderRouter, key: str, before: int | None,
+    *, codex: bool = False,
 ) -> JSONResponse:
     if usage_store is None:
         return JSONResponse(status_code=503, content={"detail": "请求记录功能不可用"})
     if before is not None and not 0 < before < 2**63:
         return JSONResponse(status_code=422, content={"detail": "无效的时间线游标"})
     try:
-        payload = await asyncio.to_thread(usage_store.request_timeline, key, router, before)
+        payload = await asyncio.to_thread(usage_store.request_timeline, key, router, before, codex=codex)
     except (OSError, sqlite3.Error):
         return JSONResponse(status_code=503, content={"detail": "无法读取请求详情"})
     if payload is None:
@@ -6246,6 +6269,7 @@ def _record_request_event(
     error_summary: str | None = None,
     usage: TokenUsage | None = None,
     usage_id: int | None = None,
+    adjustment: CompactionAdjustment | None = None,
     reasoning: RequestReasoning = RequestReasoning(),
     request_body_bytes: int | None = None,
     request_parts: Mapping[str, Any] | None = None,
@@ -6287,6 +6311,7 @@ def _record_request_event(
             error_summary=error_summary,
             usage=usage,
             usage_id=usage_id,
+            adjustment=adjustment,
             request_body_bytes=request_body_bytes,
             request_parts=request_parts,
             attempt_request_bytes=attempt_request_bytes,
@@ -6438,6 +6463,7 @@ def _record_stream_completion(
     stream_failure: tuple[str, str] | None,
     attempt: int,
     max_attempts: int,
+    adjustment: CompactionAdjustment | None = None,
     request_body_bytes: int | None = None,
     request_parts: Mapping[str, Any] | None = None,
     attempt_request_bytes: int | None = None,
@@ -6493,6 +6519,7 @@ def _record_stream_completion(
         error_summary=error_summary,
         usage=usage,
         usage_id=usage_id,
+        adjustment=adjustment,
         request_body_bytes=request_body_bytes,
         request_parts=request_parts,
         attempt_request_bytes=attempt_request_bytes,
@@ -8016,6 +8043,7 @@ async def _forward_request_with_lease(
                 upstream_model_mismatch=lifecycle.upstream_model_mismatch,
                 reasoning=reasoning,
                 usage=usage,
+                adjustment=signal.adjustment if signal is not None else None,
                 status_code=status_code,
                 outcome=state,
                 retry_count=max(0, attempt - 1),
