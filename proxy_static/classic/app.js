@@ -3618,6 +3618,8 @@ const providerPaths = {
  cloud:'M7 18a5 5 0 0 1-.8-10 6.5 6.5 0 0 1 12.6 1 4.5 4.5 0 0 1-.3 9H7Z',
  lift:'M12 21V7m-6 6 6-6 6 6M5 3h14',copy:'M9 8h10q2 0 2 2v9q0 2-2 2H9q-2 0-2-2v-9q0-2 2-2ZM3 15V5q0-2 2-2h10',
  back:'m10 6-6 6 6 6m-6-6h16',route:'M4 7h9l3 3M4 17h6l7-10h4m-4-3 4 3-4 3m-3 5 2 2h5m-4-3 4 3-4 3',
+ subagent:'M9 3h6v5H9zM5 16H2v5h6v-5H5Zm14 0h-3v5h6v-5h-3ZM12 8v4m-7 4v-4h14v4',
+ compaction:'M3 4h18M3 20h18M7 8l5 4 5-4M7 16l5-4 5 4',
  upmove:'M12 20V4m-7 7 7-7 7 7',downmove:'M12 4v16m-7-7 7 7 7-7'
 };
 function classicIconPath(name) {
@@ -3699,6 +3701,39 @@ function renderReserveList(current, retry) {
     item.append(Object.assign(document.createElement("strong"), {className: "ell", textContent: p.name, title: p.name}));
     list.append(item);
   }
+}
+
+const providerRoleNames = {subagent: "子代理供应商", compaction: "上下文压缩供应商"};
+
+function renderProviderRoles(status, current) {
+  const panel = document.querySelector("#provider-roles");
+  panel.hidden = !status.provider_roles || uiConfig.service_id === "claude";
+  if (panel.hidden) return;
+  for (const role of Object.keys(providerRoleNames)) {
+    const id = status.provider_roles[role];
+    const provider = id && status.providers.find(p => p.provider_id === id);
+    const unavailable = Boolean(id && (!provider?.has_credentials || provider.compatible === false));
+    const name = document.querySelector("#role-" + role);
+    name.classList.toggle("inherited", !id);
+    name.classList.toggle("unavailable", unavailable);
+    name.textContent = id ? (unavailable ? "不可用 · " : "") + (provider?.name || "未知供应商") : "跟随主供应商";
+    name.title = id ? name.textContent : "跟随主供应商" + (current ? " · " + current.name : "");
+  }
+}
+
+function providerRoleButtons(provider) {
+  if (!latestStatus?.provider_roles || uiConfig.service_id === "claude") return [];
+  return Object.entries(providerRoleNames).map(([role, name]) => {
+    const selected = latestStatus.provider_roles[role] === provider.provider_id;
+    const label = (selected ? "取消" : "设为") + name;
+    const button = providerButton(label, role, () => {
+      closeProviderActions();
+      void setProviderRole(role, selected ? null : provider);
+    }, "", label);
+    button.setAttribute("role", "menuitem");
+    button.disabled = !selected && (!provider.has_credentials || provider.compatible === false);
+    return button;
+  });
 }
 
 function renderUsageSummary() {
@@ -3793,6 +3828,7 @@ function openProviderActions(provider, anchor, sortOnly = false) {
   if (!sortOnly) {
     providerActionsMenu.append(document.createElement("hr"));
     if (!provider.current) addAction("切换到此供应商", "route", () => selectProvider(provider), !provider.has_credentials || provider.compatible === false);
+    providerActionsMenu.append(...providerRoleButtons(provider));
     if (uiConfig.features.provider_catalog) addAction("模型映射", "gear", () => openModelMappingEditor(provider));
     addAction(provider.hidden ? "恢复显示" : "隐藏供应商", provider.hidden ? "eye" : "hide", () => setProviderHidden(provider, !provider.hidden), provider.current);
     if (uiConfig.features.provider_catalog) {
@@ -3951,7 +3987,7 @@ function renderProviderList() {
   document.querySelector("#provider-reset-search").hidden = !searchInput.value;
   const signature = JSON.stringify([
     query,
-    manageProvidersMode, providerFilter, latestRuntimeSettings?.show_provider_launch_command,
+    manageProvidersMode, providerFilter, latestStatus.provider_roles, latestRuntimeSettings?.show_provider_launch_command,
     latestRuntimeSettings?.show_status_upload, Boolean(latestRuntimeSettings),
     latestStatus.usage?.window,
     latestStatus.providers.map((provider) => [
@@ -4049,6 +4085,7 @@ function renderProviderList() {
     }
     if (state.hasChildNodes()) top.append(state);
     const meta = Object.assign(document.createElement("div"), {className:"extras"});
+    meta.append(...providerRoleButtons(provider));
     if (
       uiConfig.features.provider_launch_command
       && latestRuntimeSettings !== null
@@ -4244,6 +4281,7 @@ function renderStatus(status) {
   document.querySelector("#last-request").classList.toggle("good", last >= 200 && last < 400);
   const retry = status.retry || {};
   renderReserveList(current, retry);
+  renderProviderRoles(status, current);
   const recoveryHistory = retry.history && typeof retry.history === "object"
     ? retry.history
     : null;
@@ -4415,6 +4453,27 @@ async function setProviderHidden(provider, hidden) {
     showToast(hidden ? "供应商已隐藏" : "供应商已恢复", provider.name);
   } catch (error) {
     showToast("更新显示状态失败", error.message || "本地中转没有接受这次修改。", "error");
+  } finally {
+    controlRequestActive = false;
+  }
+}
+
+async function setProviderRole(role, provider) {
+  if (controlRequestActive) return;
+  statusRequestSequence++;
+  controlRequestActive = true;
+  try {
+    const response = await fetch(controlUrl("/api/providers/roles") + "?" + timeRangeParams("usage"), {
+      method:"POST",
+      headers:{...CONTROL_HEADER, "Content-Type":"application/json"},
+      body:JSON.stringify({role, provider_id:provider?.provider_id ?? null}),
+      cache:"no-store",
+    });
+    if (!response.ok) throw new Error(await responseDetail(response, "供应商角色设置失败"));
+    renderStatus(await response.json());
+    showToast(providerRoleNames[role] + "已更新", provider?.name || "跟随主供应商");
+  } catch (error) {
+    showToast("供应商角色设置失败", error.message || "本地中转没有接受这项设置。", "error");
   } finally {
     controlRequestActive = false;
   }

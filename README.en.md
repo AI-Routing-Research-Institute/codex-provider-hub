@@ -282,6 +282,14 @@ Claude Code upstream requests always use `curl_cffi`, so the Claude control pane
 - Trend and cumulative support Tokens / requests / success-rate metric switching with auto-carousel (pauses on hover); all charts animate on entry and respect the system reduced-motion setting.
 - The "Share card" button on the providers page generates the daily Token report card — a terminal-style card with daily totals, day-over-day comparison, hourly distribution, and provider composition — downloadable or copyable. The exported image carries a dark backdrop, so pasting into messengers such as WeChat never shows white corners.
 
+### Codex subagent and compaction providers
+
+Use a provider card’s quick actions or the management menu to assign a global subagent provider or context compaction provider. Each role accepts one provider, and a provider can serve both roles. The current route panel lists both assignments below the backups. Use the same menu to clear an assignment.
+
+- An assigned provider handles matching requests first and stays selected when you switch the main provider. Backup providers still follow the existing failover settings.
+- Compaction takes priority even for a subagent. An unassigned role uses normal routing, including any session or source overrides, and otherwise follows the main provider.
+- For example, you can map `6.1sol` to `6.3a` on the subagent provider. Choose a compaction provider that supports the Codex compaction endpoint. Each selected provider receives the context of requests routed to it.
+
 ### Model mapping
 
 - Each provider can maintain a model mapping table: local model names on the left, upstream names this provider understands on the right. Requests are translated per the current provider's table automatically, with no CLI changes.

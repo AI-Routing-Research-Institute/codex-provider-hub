@@ -50,6 +50,7 @@ from local_proxy.core import (
     _forward_request,
     _public_control_status,
     _public_requests,
+    register_provider_role_route,
     request_attempts_response,
     stop_request_response,
     _public_sessions,
@@ -1688,6 +1689,8 @@ def _register_control_routes(
     )
     app.add_api_route(f"{prefix}/api/providers/order", control_provider_order, methods=["POST"], include_in_schema=False)
     app.add_api_route(f"{prefix}/api/providers/backups", control_provider_backups, methods=["POST"], include_in_schema=False)
+    if profile.service_id == "codex":
+        register_provider_role_route(app, prefix, profile.router, profile.provider_selectable, public_status_for_request)
     app.add_api_route(f"{prefix}/api/refresh", control_refresh, methods=["POST"], include_in_schema=False)
     app.add_api_route(
         f"{prefix}/api/{profile.config_endpoint_name}",

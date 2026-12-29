@@ -53,7 +53,7 @@ from local_proxy.response_models import (
     upstream_model_mismatch,
 )
 from local_proxy.session_attribution import (
-    ATTRIBUTION_COLUMNS, clean_context, context_values, decode_context,
+    ATTRIBUTION_COLUMNS, classify, clean_context, context_values, decode_context,
     display_attribution, request_context,
 )
 
@@ -3414,6 +3414,7 @@ class RouteSnapshot:
     credential_index: int = 0
     cooldown_wait_seconds: float = 0.0
     masking_route: tuple[str, ...] = ()
+    role_provider_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -3439,6 +3440,7 @@ class ActiveRequest:
     attempt_started_at: float | None = None
     retry_at: float | None = None
     stopping: bool = False
+    provider_role: str | None = None
 
 
 @dataclass
@@ -3814,6 +3816,19 @@ def _bounded_number(value: Any, *, minimum: float, maximum: float) -> float:
     return number
 
 
+PROVIDER_ROLES = ("subagent", "compaction")
+
+
+def normalize_provider_roles(value: Any) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        role: provider_id.strip()
+        for role in PROVIDER_ROLES
+        if isinstance(provider_id := value.get(role), str) and provider_id.strip()
+    }
+
+
 class ProviderRouter:
     def __init__(
         self,
@@ -3822,6 +3837,8 @@ class ProviderRouter:
         session_provider_overrides: Mapping[str, str] | None = None,
         source_provider_overrides: Mapping[str, str] | None = None,
         backup_provider_ids: Iterable[str] = (),
+        provider_roles: Mapping[str, str] | None = None,
+        on_provider_roles_changed: Callable[[dict[str, str]], None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._providers: dict[str, ProxyProvider] = {}
@@ -3868,6 +3885,8 @@ class ProviderRouter:
             and isinstance(provider_id, str)
             and provider_id
         }
+        self._provider_roles = normalize_provider_roles(provider_roles)
+        self._on_provider_roles_changed = on_provider_roles_changed
         self.replace_providers(providers, preferred_id=current_provider_id)
 
     @staticmethod
@@ -3902,6 +3921,35 @@ class ProviderRouter:
     def providers(self) -> tuple[ProxyProvider, ...]:
         with self._lock:
             return tuple(self._providers.values())
+
+    def provider_roles(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._provider_roles)
+
+    def _save_roles_locked(self, updated: dict[str, str]) -> None:
+        if updated == self._provider_roles:
+            return
+        if self._on_provider_roles_changed is not None:
+            self._on_provider_roles_changed(updated.copy())
+        self._provider_roles = updated
+
+    def set_provider_role(
+        self, role: str, provider_id: str | None, *,
+        selectable: Callable[[ProxyProvider], bool] | None = None,
+    ) -> None:
+        with self._lock:
+            if role not in PROVIDER_ROLES:
+                raise ValueError("供应商角色无效")
+            updated = self._provider_roles.copy()
+            if provider_id is None:
+                updated.pop(role, None)
+            else:
+                provider = self._providers.get(provider_id)
+                if (provider is None or not provider.has_credentials
+                        or (selectable is not None and not selectable(provider))):
+                    raise ValueError("请选择已配置认证且支持当前协议的供应商")
+                updated[role] = provider_id
+            self._save_roles_locked(updated)
 
     def backup_provider_ids(self) -> tuple[str, ...]:
         with self._lock:
@@ -3941,6 +3989,10 @@ class ProviderRouter:
             raise ProviderConfigurationError("CC Switch 包含重复的供应商 ID")
         with self._lock:
             previous_id = self._current_provider_id
+            self._save_roles_locked({
+                role: provider_id for role, provider_id in self._provider_roles.items()
+                if provider_id in by_id
+            })
             self._providers = by_id
             candidates = (
                 preferred_id,
@@ -3981,6 +4033,7 @@ class ProviderRouter:
         *,
         thread_id: str | None = None,
         source_id: str | None = None,
+        role: str | None = None,
         lifecycle: ForwardRequestLifecycle | None = None,
         failover_enabled: bool = False,
         eligible_provider_ids: Iterable[str] | None = None,
@@ -3997,7 +4050,8 @@ class ProviderRouter:
                 if session_override_id is not None
                 else self._source_provider_overrides.get(source_id or "")
             )
-            override_id = session_override_id or source_override_id
+            role_provider_id = self._provider_roles.get(role or "")
+            override_id = role_provider_id or session_override_id or source_override_id
             selected_provider = (
                 self._providers.get(override_id)
                 if override_id is not None
@@ -4033,7 +4087,7 @@ class ProviderRouter:
                     + configured_backups[:selected_index]
                 )
             elif configured_backups and selected_provider.provider_id == override_id:
-                # Only an explicit session binding rejoins the cycle after the backups.
+                # An explicit binding rejoins the cycle after the backups.
                 configured_backups = (override_id,) + configured_backups
             failover_provider_ids = configured_backups if failover_enabled else ()
             provider = selected_provider
@@ -4110,6 +4164,7 @@ class ProviderRouter:
                 provider=provider,
                 started_at=time.monotonic(),
                 started_wall_at=time.time(),
+                role_provider_id=role_provider_id,
                 session_provider_id=session_override_id,
                 source_provider_id=source_override_id,
                 failover_provider_ids=failover_provider_ids,
@@ -4128,6 +4183,7 @@ class ProviderRouter:
             self._active_request_details[snapshot.request_id] = ActiveRequest(
                 request_id=snapshot.request_id,
                 provider_id=provider.provider_id,
+                provider_role=role,
                 thread_id=thread_id,
                 started_wall_at=snapshot.started_wall_at,
                 last_activity_wall_at=snapshot.started_wall_at,
@@ -4335,7 +4391,8 @@ class ProviderRouter:
                 if session_override_id is not None
                 else self._source_provider_overrides.get(context.get("source_id", ""))
             )
-            override_id = session_override_id or source_override_id
+            # Keep the role chosen for this request across ordinary retries.
+            override_id = snapshot.role_provider_id or session_override_id or source_override_id
             if detail is None and override_id is None:
                 override_id = snapshot.session_provider_id or snapshot.source_provider_id
                 source_override_id = snapshot.source_provider_id
@@ -4760,6 +4817,32 @@ def _diagnostic_active_requests(
         for service_name, router in services
         for detail in router.status().active_request_details
     )
+
+
+def register_provider_role_route(
+    app: FastAPI, prefix: str, router: ProviderRouter,
+    selectable: Callable[[ProxyProvider], bool] | None,
+    status_for_request: Callable[[Request], dict[str, Any]],
+) -> None:
+    @app.post(f"{prefix}/api/providers/roles", include_in_schema=False)
+    async def control_provider_role(request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        try:
+            payload = await request.json()
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = None
+        if (not isinstance(payload, dict) or payload.get("role") not in PROVIDER_ROLES
+                or "provider_id" not in payload
+                or (payload["provider_id"] is not None and not isinstance(payload["provider_id"], str))):
+            return JSONResponse(status_code=422, content={"detail": "供应商角色设置格式无效"})
+        try:
+            router.set_provider_role(payload["role"], payload["provider_id"], selectable=selectable)
+        except ValueError as exc:
+            return JSONResponse(status_code=422, content={"detail": str(exc)})
+        except OSError:
+            return JSONResponse(status_code=503, content={"detail": "供应商角色设置保存失败"})
+        return status_for_request(request)
 
 
 def create_proxy_app(
@@ -5479,6 +5562,9 @@ def create_proxy_app(
             on_backup_provider_ids_changed(saved_backups)
         return public_status_for_request(request)
 
+    if service_name == "codex-local-proxy":
+        register_provider_role_route(app, "/control", router, provider_selectable, public_status_for_request)
+
     @app.post("/control/api/providers/backups", include_in_schema=False)
     async def control_provider_backups(request: Request):
         if not _valid_control_request(request):
@@ -5608,6 +5694,7 @@ def create_proxy_app(
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
             eligible_provider_ids=eligible_ids,
+            masking_service_id="codex" if service_name == "codex-local-proxy" else "claude",
             diagnostic_log=diagnostic_log,
         )
 
@@ -5658,10 +5745,11 @@ def _public_control_status(
     status = router.status()
     policy = retry_policy or RetryPolicy()
     current_id = status.current_provider_id
+    roles = router.provider_roles() if service_name == "codex-local-proxy" else {}
     draining_by_provider: dict[str, int] = {}
     for detail in status.active_request_details:
         context = router.request_session_context(detail.request_id)
-        expected_provider_id = router.effective_provider_override(
+        expected_provider_id = roles.get(detail.provider_role or "") or router.effective_provider_override(
             detail.thread_id,
             context.get("source_id"),
         ) or current_id
@@ -5740,6 +5828,7 @@ def _public_control_status(
     return {
         "service": service_name,
         "current_provider_id": current_id,
+        **({"provider_roles": roles} if service_name == "codex-local-proxy" else {}),
         "active_requests": sum(status.active_by_provider.values()),
         "active_by_provider": status.active_by_provider,
         "total_requests": status.total_requests,
@@ -6653,6 +6742,31 @@ async def _forward_request(
     return response
 
 
+async def _codex_provider_role(
+    path: str, context: dict[str, str], body: Any, usage_store: UsageStore | None,
+    roles: Mapping[str, str],
+) -> str | None:
+    payload = body if isinstance(body, dict) else {}
+    # A child compacting its own history must never fall through to the agent route.
+    if path == "responses/compact" or is_compaction_request(context, payload):
+        context["request_kind"] = "compaction"
+        return "compaction"
+    if "subagent" not in roles:
+        return None
+    thread_id = context.get("thread_id")
+    metadata = payload.get("client_metadata")
+    if isinstance(metadata, dict):
+        nested = request_context(metadata)
+        if not thread_id or nested.get("thread_id", thread_id) == thread_id:
+            for key in ("thread_source", "turn_trigger", "agent_name", "agent_path"):
+                if key in nested:
+                    context.setdefault(key, nested[key])
+    evidence = context
+    if thread_id and usage_store is not None and usage_store.session_attribution_resolver is not None:
+        evidence = await asyncio.to_thread(usage_store.attribute, thread_id, context)
+    return "subagent" if classify(evidence) == "subagent" else None
+
+
 async def _forward_request_with_lease(
     router: ProviderRouter,
     client: Any,
@@ -6685,10 +6799,43 @@ async def _forward_request_with_lease(
     origin = request.headers.get("originator", "").casefold()
     if origin in {"codex-tui", "codex_exec", "codex-exec"}:
         context["client_hint"] = origin
+    responses_path = upstream_path.strip("/").casefold()
+    responses_request = responses_path == "responses"
+    captured_request_body = bytearray()
+    debug_body_limit = max(0, int(getattr(request_debug_store, "max_body_bytes", 0)))
+
+    async def capture_request_chunk(chunk: bytes, received_bytes: int) -> None:
+        lifecycle.request_body_received_bytes = received_bytes
+        remaining = max(0, debug_body_limit - len(captured_request_body))
+        if remaining:
+            captured_request_body.extend(chunk[:remaining])
+
+    role = None
+    request_body = None
+    decoded_request = _UNSET
+    read_error = None
+    if (masking_service_id == "codex" and request.method == "POST"
+            and responses_path in {"responses", "responses/compact"}
+            and (roles := router.provider_roles())):
+        # Only these requests may require body metadata before selecting the first
+        # provider. Reuse the bounded read and decoded object throughout forwarding.
+        if responses_request and context.get("request_kind") != "compaction":
+            lifecycle.failure_stage = "读取客户端请求体"
+            try:
+                request_body = await _read_request_body(
+                    request, limit=MAX_REQUEST_BODY_BYTES, on_chunk=capture_request_chunk,
+                )
+            except Exception as exc:
+                # Keep the normal 413, partial capture and error accounting paths.
+                read_error = exc
+            else:
+                decoded_request = await asyncio.to_thread(_decode_json, request_body)
+        role = await _codex_provider_role(responses_path, context, decoded_request, usage_store, roles)
     try:
         snapshot = router.begin_request(
             thread_id=thread_id,
             source_id=context.get("source_id"),
+            role=role,
             lifecycle=lifecycle,
             failover_enabled=(
                 retry_policy.enabled and retry_policy.failover_enabled
@@ -6796,24 +6943,13 @@ async def _forward_request_with_lease(
         )
 
     lifecycle.failure_stage = "读取客户端请求体"
-    captured_request_body = bytearray()
-    debug_body_limit = 0
-    if lifecycle.request_debug is not None:
-        debug_store = getattr(lifecycle.request_debug, "store", None)
-        debug_body_limit = max(0, int(getattr(debug_store, "max_body_bytes", 0)))
-
-    async def capture_request_chunk(chunk: bytes, received_bytes: int) -> None:
-        lifecycle.request_body_received_bytes = received_bytes
-        remaining = max(0, debug_body_limit - len(captured_request_body))
-        if remaining:
-            captured_request_body.extend(chunk[:remaining])
-
     try:
-        request_body = await _read_request_body(
-            request,
-            limit=MAX_REQUEST_BODY_BYTES,
-            on_chunk=capture_request_chunk,
-        )
+        if read_error is not None:
+            raise read_error
+        if request_body is None:
+            request_body = await _read_request_body(
+                request, limit=MAX_REQUEST_BODY_BYTES, on_chunk=capture_request_chunk,
+            )
     except RequestBodyTooLargeError:
         await _debug_body_async(
             lifecycle.request_debug,
@@ -6872,9 +7008,8 @@ async def _forward_request_with_lease(
     lifecycle.request_body_bytes = len(request_body)
     lifecycle.failure_stage = "解析请求体及元数据"
     await _debug_body_async(lifecycle.request_debug, request_body)
-    responses_path = upstream_path.strip("/").casefold()
-    responses_request = responses_path == "responses"
-    decoded_request = await asyncio.to_thread(_decode_json, request_body)
+    if decoded_request is _UNSET:
+        decoded_request = await asyncio.to_thread(_decode_json, request_body)
     model, reasoning = await asyncio.to_thread(
         _request_metadata,
         request_body,
@@ -7061,7 +7196,8 @@ async def _forward_request_with_lease(
         request_body_for_attempt = upstream_request_body
         attempt_model = model
         mapping_applied = False
-        if responses_request and provider.model_mappings:
+        map_model = responses_request or (role == "compaction" and snapshot.role_provider_id is not None)
+        if map_model and provider.model_mappings:
             mapped_body = await asyncio.to_thread(
                 _rewrite_request_model,
                 upstream_request_body,
