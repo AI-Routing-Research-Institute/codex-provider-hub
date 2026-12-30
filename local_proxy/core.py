@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+import gzip
 import hashlib
+import io
 import json
 import math
 import re
@@ -11,6 +13,7 @@ import threading
 import time
 import traceback
 import uuid
+import zlib
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
@@ -38,7 +41,12 @@ from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
 from local_proxy.request_reasoning import RequestReasoning, normalize_effort, reasoning_tooltip, request_reasoning
 from local_proxy.codex_compaction import compaction_threshold, is_compaction_request
+from local_proxy.codex_role_settings import (
+    PROVIDER_ROLES, RoleModelSettings, apply_role_model_settings,
+    normalize_role_model_settings, role_model_options,
+)
 from local_proxy.codex_session_tokens import session_token_summary
+from local_proxy.codex_subagent_session import SubagentSession
 from local_proxy.codex_token_repair import (
     ensure_repair_schema, repair_status, repair_worker, request_repair_fields,
 )
@@ -53,7 +61,7 @@ from local_proxy.response_models import (
     upstream_model_mismatch,
 )
 from local_proxy.session_attribution import (
-    ATTRIBUTION_COLUMNS, clean_context, context_values, decode_context,
+    ATTRIBUTION_COLUMNS, classify, clean_context, context_values, decode_context,
     display_attribution, request_context,
 )
 
@@ -95,8 +103,20 @@ UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS = 120.0
 UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS = 120.0
 
 
-class RequestBodyTooLargeError(ValueError):
+class RequestBodyError(ValueError):
+    """A request rejection with a safe, client-facing error message."""
+
+    def __init__(self, status_code: int, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.kind = kind
+
+
+class RequestBodyTooLargeError(RequestBodyError):
     """Request body exceeded the proxy's configured read limit."""
+
+    def __init__(self) -> None:
+        super().__init__(413, "request_too_large", "请求体超过本地中转允许的大小")
 
 
 SSE_RETRY_EVENT_PARSE_BYTES = 256 * 1024
@@ -968,7 +988,7 @@ class UsageStore:
                     "ALTER TABLE inflight_requests ADD COLUMN attempt_request_bytes INTEGER"
                 )
             for table, existing in (("request_history", history_columns), ("inflight_requests", inflight_columns)):
-                for column in (*ATTRIBUTION_COLUMNS, "reasoning_effort", "reasoning_effort_update", "reasoning_mode"):
+                for column in (*ATTRIBUTION_COLUMNS, "reasoning_effort", "reasoning_effort_update", "reasoning_mode", "reasoning_effort_override"):
                     if column not in existing:
                         connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
             connection.execute(
@@ -1069,7 +1089,7 @@ class UsageStore:
             INSERT INTO request_history (
                 origin_request_id, started_at, finished_at, last_activity_at, provider_id, thread_id, session_key,
                 session_name, model, upstream_model, upstream_response_model,
-                upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode,
+                upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode, reasoning_effort_override,
                 status_code, succeeded,
                 outcome, duration_ms, retry_count, error_kind, error_summary,
                 usage_id, input_tokens, output_tokens, total_tokens,
@@ -1083,7 +1103,7 @@ class UsageStore:
                 request_id, started_at, ?, MIN(MAX(updated_at, started_at), ?), provider_id,
                 thread_id, session_key,
                 session_name, model, upstream_model, upstream_response_model,
-                upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode, NULL, 0,
+                upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode, reasoning_effort_override, NULL, 0,
                 'interrupted',
                 CAST(MAX(0, (MIN(MAX(updated_at, started_at), ?) - started_at) * 1000) AS INTEGER),
                 retry_count, 'process_restarted',
@@ -1177,6 +1197,7 @@ class UsageStore:
         reasoning_effort: str | None = None,
         reasoning_effort_update: str | None = None,
         reasoning_mode: str | None = None,
+        reasoning_effort_override: str | None = None,
         phase: str | None = None,
         request_body_bytes: int | None = None,
         request_parts_json: str | None = None,
@@ -1191,6 +1212,7 @@ class UsageStore:
             ("reasoning_effort", normalize_effort(reasoning_effort)),
             ("reasoning_effort_update", normalize_effort(reasoning_effort_update)),
             ("reasoning_mode", reasoning_mode),
+            ("reasoning_effort_override", normalize_effort(reasoning_effort_override)),
             ("phase", None if phase is None else str(phase or "requesting")[:40]),
             (
                 "request_body_bytes",
@@ -1299,6 +1321,7 @@ class UsageStore:
         reasoning_effort: str | None = None,
         reasoning_effort_update: str | None = None,
         reasoning_mode: str | None = None,
+        reasoning_effort_override: str | None = None,
         last_activity_at: float | None = None,
         session_context: Mapping[str, Any] | None = None,
         request_body_bytes: int | None = None,
@@ -1358,6 +1381,7 @@ class UsageStore:
             normalize_effort(reasoning_effort),
             normalize_effort(reasoning_effort_update),
             reasoning_mode,
+            normalize_effort(reasoning_effort_override),
             None if status_code is None else int(status_code),
             int(bool(successful)),
             str(outcome)[:64],
@@ -1391,7 +1415,7 @@ class UsageStore:
                     origin_request_id, attempt_started_at, started_at, finished_at, last_activity_at, provider_id,
                     thread_id, session_key,
                     session_name, model, upstream_model, upstream_response_model,
-                    upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode,
+                    upstream_model_mismatch, reasoning_effort, reasoning_effort_update, reasoning_mode, reasoning_effort_override,
                     status_code, succeeded, outcome,
                     duration_ms, retry_count, error_kind, error_summary, usage_id,
                     input_tokens, output_tokens, total_tokens, cached_tokens,
@@ -1622,7 +1646,7 @@ class UsageStore:
                        started_at, finished_at, last_activity_at, provider_id, thread_id,
                        session_key, session_name, model, upstream_model,
                        upstream_response_model, upstream_model_mismatch,
-                       reasoning_effort, reasoning_effort_update, reasoning_mode,
+                       reasoning_effort, reasoning_effort_update, reasoning_mode, reasoning_effort_override,
                        status_code, succeeded,
                        outcome, duration_ms, retry_count, error_kind, error_summary,
                        input_tokens, output_tokens, total_tokens, cached_tokens,
@@ -1650,7 +1674,7 @@ class UsageStore:
                        '未知会话' AS session_name, model,
                        NULL AS upstream_model, NULL AS upstream_response_model,
                        NULL AS upstream_model_mismatch, NULL AS reasoning_effort,
-                       NULL AS reasoning_effort_update, NULL AS reasoning_mode,
+                       NULL AS reasoning_effort_update, NULL AS reasoning_mode, NULL AS reasoning_effort_override,
                        status_code, succeeded,
                        CASE WHEN succeeded = 1 THEN 'succeeded' ELSE 'failed' END AS outcome,
                        NULL AS duration_ms, 0 AS retry_count, NULL AS error_kind,
@@ -1751,6 +1775,7 @@ class UsageStore:
                     "reasoning_effort": row["reasoning_effort"],
                     "reasoning_effort_update": row["reasoning_effort_update"],
                     "reasoning_mode": row["reasoning_mode"],
+                    "reasoning_effort_override": row["reasoning_effort_override"],
                     "status_code": None if row["status_code"] is None else int(row["status_code"]),
                     "succeeded": bool(row["succeeded"]),
                     "outcome": str(row["outcome"]),
@@ -3009,7 +3034,7 @@ def _rewrite_request_model(
             return payload
         root["model"] = upstream_model
     try:
-        return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="backslashreplace")
     except (TypeError, ValueError):
         return None if isinstance(target, str) else payload
 
@@ -3414,6 +3439,8 @@ class RouteSnapshot:
     credential_index: int = 0
     cooldown_wait_seconds: float = 0.0
     masking_route: tuple[str, ...] = ()
+    role_provider_id: str | None = None
+    role_model_settings: RoleModelSettings = RoleModelSettings()
 
 
 @dataclass(frozen=True)
@@ -3439,6 +3466,7 @@ class ActiveRequest:
     attempt_started_at: float | None = None
     retry_at: float | None = None
     stopping: bool = False
+    provider_role: str | None = None
 
 
 @dataclass
@@ -3814,6 +3842,16 @@ def _bounded_number(value: Any, *, minimum: float, maximum: float) -> float:
     return number
 
 
+def normalize_provider_roles(value: Any) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        role: provider_id.strip()
+        for role in PROVIDER_ROLES
+        if isinstance(provider_id := value.get(role), str) and provider_id.strip()
+    }
+
+
 class ProviderRouter:
     def __init__(
         self,
@@ -3822,6 +3860,10 @@ class ProviderRouter:
         session_provider_overrides: Mapping[str, str] | None = None,
         source_provider_overrides: Mapping[str, str] | None = None,
         backup_provider_ids: Iterable[str] = (),
+        provider_roles: Mapping[str, str] | None = None,
+        on_provider_roles_changed: Callable[[dict[str, str]], None] | None = None,
+        role_model_settings: Mapping[str, Any] | None = None,
+        on_role_settings_changed: Callable[[dict[str, str], dict[str, dict[str, str]]], None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._providers: dict[str, ProxyProvider] = {}
@@ -3868,6 +3910,10 @@ class ProviderRouter:
             and isinstance(provider_id, str)
             and provider_id
         }
+        self._provider_roles = normalize_provider_roles(provider_roles)
+        self._on_provider_roles_changed = on_provider_roles_changed
+        self._role_model_settings = normalize_role_model_settings(role_model_settings)
+        self._on_role_settings_changed = on_role_settings_changed
         self.replace_providers(providers, preferred_id=current_provider_id)
 
     @staticmethod
@@ -3902,6 +3948,70 @@ class ProviderRouter:
     def providers(self) -> tuple[ProxyProvider, ...]:
         with self._lock:
             return tuple(self._providers.values())
+
+    def provider_roles(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._provider_roles)
+
+    def _save_roles_locked(self, updated: dict[str, str]) -> None:
+        self._save_role_settings_locked(updated, self._role_model_settings)
+
+    def role_model_settings(self) -> dict[str, dict[str, str]]:
+        with self._lock:
+            return {role: dict(settings) for role, settings in self._role_model_settings.items()}
+
+    def configured_roles(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(role for role in PROVIDER_ROLES
+                         if role in self._provider_roles or role in self._role_model_settings)
+
+    def _save_role_settings_locked(
+        self, roles: dict[str, str], models: dict[str, dict[str, str]],
+    ) -> None:
+        if roles == self._provider_roles and models == self._role_model_settings:
+            return
+        if self._on_role_settings_changed is not None:
+            self._on_role_settings_changed(roles.copy(), {role: dict(entry) for role, entry in models.items()})
+        elif self._on_provider_roles_changed is not None and roles != self._provider_roles:
+            self._on_provider_roles_changed(roles.copy())
+        self._provider_roles = roles.copy()
+        self._role_model_settings = {role: dict(entry) for role, entry in models.items()}
+
+    def set_provider_role(
+        self, role: str, provider_id: str | None | object = _UNSET, *,
+        selectable: Callable[[ProxyProvider], bool] | None = None,
+        model: str | None | object = _UNSET,
+        reasoning_effort: str | None | object = _UNSET,
+    ) -> None:
+        with self._lock:
+            if role not in PROVIDER_ROLES:
+                raise ValueError("供应商角色无效")
+            updated = self._provider_roles.copy()
+            if provider_id is None:
+                updated.pop(role, None)
+            elif provider_id is not _UNSET:
+                provider = self._providers.get(provider_id)
+                if (provider is None or not provider.has_credentials
+                        or (selectable is not None and not selectable(provider))):
+                    raise ValueError("请选择已配置认证且支持当前协议的供应商")
+                updated[role] = provider_id
+            models = self.role_model_settings()
+            entry = models.get(role, {})
+            for key, value in (("model", model), ("reasoning_effort", reasoning_effort)):
+                if value is _UNSET:
+                    continue
+                if value is None:
+                    entry.pop(key, None)
+                elif not isinstance(value, str) or not value.strip():
+                    raise ValueError("模型与推理强度必须为有效选项或 null")
+                else:
+                    entry[key] = value.strip()
+            RoleModelSettings(**entry).validate()
+            if entry:
+                models[role] = entry
+            else:
+                models.pop(role, None)
+            self._save_role_settings_locked(updated, models)
 
     def backup_provider_ids(self) -> tuple[str, ...]:
         with self._lock:
@@ -3941,6 +4051,10 @@ class ProviderRouter:
             raise ProviderConfigurationError("CC Switch 包含重复的供应商 ID")
         with self._lock:
             previous_id = self._current_provider_id
+            self._save_roles_locked({
+                role: provider_id for role, provider_id in self._provider_roles.items()
+                if provider_id in by_id
+            })
             self._providers = by_id
             candidates = (
                 preferred_id,
@@ -3981,6 +4095,7 @@ class ProviderRouter:
         *,
         thread_id: str | None = None,
         source_id: str | None = None,
+        role: str | None = None,
         lifecycle: ForwardRequestLifecycle | None = None,
         failover_enabled: bool = False,
         eligible_provider_ids: Iterable[str] | None = None,
@@ -3997,7 +4112,8 @@ class ProviderRouter:
                 if session_override_id is not None
                 else self._source_provider_overrides.get(source_id or "")
             )
-            override_id = session_override_id or source_override_id
+            role_provider_id = self._provider_roles.get(role or "")
+            override_id = role_provider_id or session_override_id or source_override_id
             selected_provider = (
                 self._providers.get(override_id)
                 if override_id is not None
@@ -4033,7 +4149,7 @@ class ProviderRouter:
                     + configured_backups[:selected_index]
                 )
             elif configured_backups and selected_provider.provider_id == override_id:
-                # Only an explicit session binding rejoins the cycle after the backups.
+                # An explicit binding rejoins the cycle after the backups.
                 configured_backups = (override_id,) + configured_backups
             failover_provider_ids = configured_backups if failover_enabled else ()
             provider = selected_provider
@@ -4110,6 +4226,8 @@ class ProviderRouter:
                 provider=provider,
                 started_at=time.monotonic(),
                 started_wall_at=time.time(),
+                role_provider_id=role_provider_id,
+                role_model_settings=RoleModelSettings(**self._role_model_settings.get(role or "", {})),
                 session_provider_id=session_override_id,
                 source_provider_id=source_override_id,
                 failover_provider_ids=failover_provider_ids,
@@ -4128,6 +4246,7 @@ class ProviderRouter:
             self._active_request_details[snapshot.request_id] = ActiveRequest(
                 request_id=snapshot.request_id,
                 provider_id=provider.provider_id,
+                provider_role=role,
                 thread_id=thread_id,
                 started_wall_at=snapshot.started_wall_at,
                 last_activity_wall_at=snapshot.started_wall_at,
@@ -4335,7 +4454,8 @@ class ProviderRouter:
                 if session_override_id is not None
                 else self._source_provider_overrides.get(context.get("source_id", ""))
             )
-            override_id = session_override_id or source_override_id
+            # Keep the role chosen for this request across ordinary retries.
+            override_id = snapshot.role_provider_id or session_override_id or source_override_id
             if detail is None and override_id is None:
                 override_id = snapshot.session_provider_id or snapshot.source_provider_id
                 source_override_id = snapshot.source_provider_id
@@ -4760,6 +4880,35 @@ def _diagnostic_active_requests(
         for service_name, router in services
         for detail in router.status().active_request_details
     )
+
+
+def register_provider_role_route(
+    app: FastAPI, prefix: str, router: ProviderRouter,
+    selectable: Callable[[ProxyProvider], bool] | None,
+    status_for_request: Callable[[Request], dict[str, Any]],
+) -> None:
+    @app.post(f"{prefix}/api/providers/roles", include_in_schema=False)
+    async def control_provider_role(request: Request):
+        if not _valid_control_request(request):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        try:
+            payload = await request.json()
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = None
+        fields = ("provider_id", "model", "reasoning_effort")
+        if (not isinstance(payload, dict) or payload.get("role") not in PROVIDER_ROLES
+                or not any(key in payload for key in fields)
+                or any(payload[key] is not None and not isinstance(payload[key], str)
+                       for key in fields if key in payload)):
+            return JSONResponse(status_code=422, content={"detail": "供应商角色设置格式无效"})
+        try:
+            router.set_provider_role(payload["role"], selectable=selectable,
+                                     **{key: payload[key] for key in fields if key in payload})
+        except ValueError as exc:
+            return JSONResponse(status_code=422, content={"detail": str(exc)})
+        except OSError:
+            return JSONResponse(status_code=503, content={"detail": "供应商角色设置保存失败"})
+        return status_for_request(request)
 
 
 def create_proxy_app(
@@ -5479,6 +5628,9 @@ def create_proxy_app(
             on_backup_provider_ids_changed(saved_backups)
         return public_status_for_request(request)
 
+    if service_name == "codex-local-proxy":
+        register_provider_role_route(app, "/control", router, provider_selectable, public_status_for_request)
+
     @app.post("/control/api/providers/backups", include_in_schema=False)
     async def control_provider_backups(request: Request):
         if not _valid_control_request(request):
@@ -5608,6 +5760,7 @@ def create_proxy_app(
             stream_idle_timeout_seconds=active_stream_idle_timeout,
             upstream_response_headers_timeout_seconds=active_response_headers_timeout,
             eligible_provider_ids=eligible_ids,
+            masking_service_id="codex" if service_name == "codex-local-proxy" else "claude",
             diagnostic_log=diagnostic_log,
         )
 
@@ -5658,10 +5811,11 @@ def _public_control_status(
     status = router.status()
     policy = retry_policy or RetryPolicy()
     current_id = status.current_provider_id
+    roles = router.provider_roles() if service_name == "codex-local-proxy" else {}
     draining_by_provider: dict[str, int] = {}
     for detail in status.active_request_details:
         context = router.request_session_context(detail.request_id)
-        expected_provider_id = router.effective_provider_override(
+        expected_provider_id = roles.get(detail.provider_role or "") or router.effective_provider_override(
             detail.thread_id,
             context.get("source_id"),
         ) or current_id
@@ -5740,6 +5894,8 @@ def _public_control_status(
     return {
         "service": service_name,
         "current_provider_id": current_id,
+        **({"provider_roles": roles, "role_model_settings": router.role_model_settings(),
+            "role_model_options": role_model_options()} if service_name == "codex-local-proxy" else {}),
         "active_requests": sum(status.active_by_provider.values()),
         "active_by_provider": status.active_by_provider,
         "total_requests": status.total_requests,
@@ -5960,6 +6116,7 @@ def _public_requests(
                     "reasoning_effort": detail.reasoning.effort,
                     "reasoning_effort_update": detail.reasoning.update,
                     "reasoning_mode": detail.reasoning.mode,
+                    "reasoning_effort_override": detail.reasoning.override,
                     "status_code": None,
                     "succeeded": None,
                     "duration_ms": None,
@@ -6278,6 +6435,7 @@ def _record_request_event(
             reasoning_effort=reasoning.effort,
             reasoning_effort_update=reasoning.update,
             reasoning_mode=reasoning.mode,
+            reasoning_effort_override=reasoning.override,
             status_code=status_code,
             successful=successful,
             outcome=outcome,
@@ -6653,6 +6811,57 @@ async def _forward_request(
     return response
 
 
+def _decode_role_request_body(payload: bytes, encoding: str) -> tuple[bytes | None, Any]:
+    """Decode for role detection without replacing the original wire bytes."""
+    if encoding in {"", "identity"}:
+        expanded = None
+    elif encoding in {"gzip", "x-gzip"}:
+        try:
+            # Bound the combined size of all gzip members, including retries'
+            # shared input. Reading one extra byte also validates the trailer
+            # when the uncompressed size exactly matches the limit.
+            with gzip.GzipFile(fileobj=io.BytesIO(payload), mode="rb") as stream:
+                expanded = stream.read(MAX_REQUEST_BODY_BYTES + 1)
+        except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+            raise RequestBodyError(400, "invalid_gzip", "请求体不是有效的 gzip 数据") from exc
+        if len(expanded) > MAX_REQUEST_BODY_BYTES:
+            raise RequestBodyTooLargeError()
+    else:
+        raise RequestBodyError(415, "unsupported_request_encoding", "角色路由仅支持未压缩或 gzip 请求体")
+    try:
+        decoded = json.loads(payload if expanded is None else expanded)
+    except (ValueError, RecursionError):
+        decoded = None
+    if expanded is not None and not isinstance(decoded, dict):
+        raise RequestBodyError(400, "invalid_role_request", "角色路由需要 JSON 对象请求体")
+    return expanded, decoded
+
+
+async def _codex_provider_role(
+    path: str, context: dict[str, str], body: Any, usage_store: UsageStore | None,
+    roles: Iterable[str],
+) -> str | None:
+    payload = body if isinstance(body, dict) else {}
+    # A child compacting its own history must never fall through to the agent route.
+    if path == "responses/compact" or is_compaction_request(context, payload):
+        context["request_kind"] = "compaction"
+        return "compaction"
+    if "subagent" not in roles:
+        return None
+    thread_id = context.get("thread_id")
+    metadata = payload.get("client_metadata")
+    if isinstance(metadata, dict):
+        nested = request_context(metadata)
+        if not thread_id or nested.get("thread_id", thread_id) == thread_id:
+            for key in ("thread_source", "turn_trigger", "agent_name", "agent_path"):
+                if key in nested:
+                    context.setdefault(key, nested[key])
+    evidence = context
+    if thread_id and usage_store is not None and usage_store.session_attribution_resolver is not None:
+        evidence = await asyncio.to_thread(usage_store.attribute, thread_id, context)
+    return "subagent" if classify(evidence) == "subagent" else None
+
+
 async def _forward_request_with_lease(
     router: ProviderRouter,
     client: Any,
@@ -6685,10 +6894,47 @@ async def _forward_request_with_lease(
     origin = request.headers.get("originator", "").casefold()
     if origin in {"codex-tui", "codex_exec", "codex-exec"}:
         context["client_hint"] = origin
+    responses_path = upstream_path.strip("/").casefold()
+    responses_request = responses_path == "responses"
+    captured_request_body = bytearray()
+    debug_body_limit = max(0, int(getattr(request_debug_store, "max_body_bytes", 0)))
+
+    async def capture_request_chunk(chunk: bytes, received_bytes: int) -> None:
+        lifecycle.request_body_received_bytes = received_bytes
+        remaining = max(0, debug_body_limit - len(captured_request_body))
+        if remaining:
+            captured_request_body.extend(chunk[:remaining])
+
+    role = None
+    request_body = None
+    expanded_body = None
+    decoded_request = _UNSET
+    read_error = None
+    if (masking_service_id == "codex" and request.method == "POST"
+            and responses_path in {"responses", "responses/compact"}
+            and (roles := router.configured_roles())):
+        # Only these requests may require body metadata before selecting the first
+        # provider. Reuse the bounded read and decoded object throughout forwarding.
+        known_compaction = responses_path == "responses/compact" or context.get("request_kind") == "compaction"
+        if not known_compaction or "compaction" in roles:
+            lifecycle.failure_stage = "读取客户端请求体"
+            try:
+                request_body = await _read_request_body(
+                    request, limit=MAX_REQUEST_BODY_BYTES, on_chunk=capture_request_chunk,
+                )
+                encoding = ",".join(request.headers.getlist("content-encoding")).strip().casefold()
+                expanded_body, decoded_request = await asyncio.to_thread(
+                    _decode_role_request_body, request_body, encoding,
+                )
+            except Exception as exc:
+                # Keep the normal 413, partial capture and error accounting paths.
+                read_error = exc
+        role = await _codex_provider_role(responses_path, context, decoded_request, usage_store, roles)
     try:
         snapshot = router.begin_request(
             thread_id=thread_id,
             source_id=context.get("source_id"),
+            role=role,
             lifecycle=lifecycle,
             failover_enabled=(
                 retry_policy.enabled and retry_policy.failover_enabled
@@ -6706,6 +6952,14 @@ async def _forward_request_with_lease(
             status_code=503,
             content={"error": {"message": "本地中转尚未配置可用供应商"}},
         )
+    if expanded_body is not None and not (
+        snapshot.role_provider_id or snapshot.role_model_settings.model
+        or snapshot.role_model_settings.reasoning_effort
+    ):
+        # Configuration can change during the read. Only the immutable routing
+        # snapshot decides whether to replace the original wire body/encoding.
+        expanded_body = None
+        decoded_request = None
     router.set_request_session_context(snapshot, context)
     provider = snapshot.provider
     if request_debug_store is not None:
@@ -6796,25 +7050,17 @@ async def _forward_request_with_lease(
         )
 
     lifecycle.failure_stage = "读取客户端请求体"
-    captured_request_body = bytearray()
-    debug_body_limit = 0
-    if lifecycle.request_debug is not None:
-        debug_store = getattr(lifecycle.request_debug, "store", None)
-        debug_body_limit = max(0, int(getattr(debug_store, "max_body_bytes", 0)))
-
-    async def capture_request_chunk(chunk: bytes, received_bytes: int) -> None:
-        lifecycle.request_body_received_bytes = received_bytes
-        remaining = max(0, debug_body_limit - len(captured_request_body))
-        if remaining:
-            captured_request_body.extend(chunk[:remaining])
-
     try:
-        request_body = await _read_request_body(
-            request,
-            limit=MAX_REQUEST_BODY_BYTES,
-            on_chunk=capture_request_chunk,
-        )
-    except RequestBodyTooLargeError:
+        if read_error is not None:
+            raise read_error
+        if request_body is None:
+            request_body = await _read_request_body(
+                request, limit=MAX_REQUEST_BODY_BYTES, on_chunk=capture_request_chunk,
+            )
+        if ((snapshot.role_model_settings.model or snapshot.role_model_settings.reasoning_effort)
+                and not isinstance(decoded_request, dict)):
+            raise RequestBodyError(400, "invalid_role_request", "角色覆盖需要 JSON 对象请求体")
+    except RequestBodyError as exc:
         await _debug_body_async(
             lifecycle.request_debug,
             bytes(captured_request_body),
@@ -6822,16 +7068,17 @@ async def _forward_request_with_lease(
                 lifecycle.request_body_received_bytes > len(captured_request_body)
             ),
         )
-        await _debug_body_capture_state_async(lifecycle.request_debug, "too_large")
-        router.finish_request(snapshot, status_code=413, error="request_too_large")
+        if isinstance(exc, RequestBodyTooLargeError):
+            await _debug_body_capture_state_async(lifecycle.request_debug, "too_large")
+        router.finish_request(snapshot, status_code=exc.status_code, error=exc.kind)
         await _debug_finish_async(
             lifecycle.request_debug,
             finished_at=time.time(),
             state="failed",
             outcome="rejected",
-            status_code=413,
-            error_kind="request_too_large",
-            error_summary="请求体超过本地中转允许的大小",
+            status_code=exc.status_code,
+            error_kind=exc.kind,
+            error_summary=str(exc),
         )
         await _record_request_event_async(
             usage_store,
@@ -6839,16 +7086,16 @@ async def _forward_request_with_lease(
             thread_id=thread_id,
             session_name_resolver=session_name_resolver,
             model="unknown",
-            status_code=413,
+            status_code=exc.status_code,
             successful=False,
             outcome="rejected",
             retry_count=0,
-            error_kind="request_too_large",
-            error_summary="请求体超过本地中转允许的大小",
+            error_kind=exc.kind,
+            error_summary=str(exc),
         )
         return JSONResponse(
-            status_code=413,
-            content={"error": {"message": "请求体超过本地中转允许的大小"}},
+            status_code=exc.status_code,
+            content={"error": {"message": str(exc)}},
         )
     except Exception as exc:
         capture_state = (
@@ -6872,16 +7119,18 @@ async def _forward_request_with_lease(
     lifecycle.request_body_bytes = len(request_body)
     lifecycle.failure_stage = "解析请求体及元数据"
     await _debug_body_async(lifecycle.request_debug, request_body)
-    responses_path = upstream_path.strip("/").casefold()
-    responses_request = responses_path == "responses"
-    decoded_request = await asyncio.to_thread(_decode_json, request_body)
+    if decoded_request is _UNSET:
+        decoded_request = await asyncio.to_thread(_decode_json, request_body)
+    request_parts = _request_traffic_parts(request_body, decoded_request)
+    if expanded_body is not None:
+        request_body = expanded_body
     model, reasoning = await asyncio.to_thread(
         _request_metadata,
         request_body,
         request.headers if responses_request else None,
         decoded=decoded_request,
     )
-    request_parts = _request_traffic_parts(request_body, decoded_request)
+    reasoning = replace(reasoning, override=snapshot.role_model_settings.reasoning_effort)
     lifecycle.request_parts = request_parts
     reasoning_effort = reasoning.effort
     if lifecycle.request_debug is not None:
@@ -6898,7 +7147,7 @@ async def _forward_request_with_lease(
         snapshot,
         model,
         reasoning,
-        request_body_bytes=len(request_body),
+        request_body_bytes=lifecycle.request_body_bytes,
     )
     await _update_inflight_request_async(
         usage_store,
@@ -6907,13 +7156,14 @@ async def _forward_request_with_lease(
         reasoning_effort=reasoning_effort,
         reasoning_effort_update=reasoning.update,
         reasoning_mode=reasoning.mode,
+        reasoning_effort_override=reasoning.override,
         phase="connecting",
-        request_body_bytes=len(request_body),
+        request_body_bytes=lifecycle.request_body_bytes,
         request_parts_json=_safe_json_mapping(request_parts),
     )
     router.update_request_traffic(
         snapshot,
-        request_body_bytes=len(request_body),
+        request_body_bytes=lifecycle.request_body_bytes,
         request_parts_json=_safe_json_mapping(request_parts),
     )
     upstream_response: httpx.Response | None = None
@@ -6947,6 +7197,11 @@ async def _forward_request_with_lease(
             # History excludes this reply. Leave one slot for it before Codex sends /compact.
             threshold = await asyncio.to_thread(compaction_threshold, model)
     mask_request = masking_service is not None and masking_service.enabled and request.method == "POST"
+    subagent_session = None
+    if role == "subagent" and snapshot.role_provider_id is not None:
+        # Freeze the original wire identity with this request's role settings.
+        # Local attribution and all response handling keep the real identities.
+        subagent_session = await asyncio.to_thread(SubagentSession.from_request, request.headers, decoded_request)
     before_masking = upstream_request_body
     prepared_route = None
     reroute_before_attempt = True
@@ -7020,6 +7275,10 @@ async def _forward_request_with_lease(
             if attempt_protocol_adapter is not None
             else _upstream_request_headers(request.headers, provider)
         )
+        if expanded_body is not None:
+            # Let either transport compute length from this attempt's final bytes.
+            headers = {key: value for key, value in headers.items()
+                       if key.casefold() not in {"content-encoding", "content-length"}}
         query_items = list(request.query_params.multi_items())
         existing_keys = {key for key, _ in query_items}
         query_items.extend(
@@ -7059,15 +7318,23 @@ async def _forward_request_with_lease(
             else:
                 request_parts.pop("masking", None)
         request_body_for_attempt = upstream_request_body
+        if snapshot.role_model_settings.model or snapshot.role_model_settings.reasoning_effort:
+            request_body_for_attempt = await asyncio.to_thread(
+                apply_role_model_settings, request_body_for_attempt, snapshot.role_model_settings,
+            )
         attempt_model = model
         mapping_applied = False
-        if responses_request and provider.model_mappings:
+        map_model = responses_request or (role == "compaction" and snapshot.role_provider_id is not None)
+        if snapshot.role_model_settings.model:
+            attempt_model = await asyncio.to_thread(_request_model, request_body_for_attempt)
+            mapping_applied = attempt_model != model
+        elif map_model and provider.model_mappings:
             mapped_body = await asyncio.to_thread(
                 _rewrite_request_model,
-                upstream_request_body,
+                request_body_for_attempt,
                 provider.model_mappings,
             )
-            if mapped_body is not None and mapped_body != upstream_request_body:
+            if mapped_body is not None and mapped_body != request_body_for_attempt:
                 request_body_for_attempt = mapped_body
                 attempt_model = await asyncio.to_thread(_request_model, mapped_body)
                 mapping_applied = True
@@ -7106,6 +7373,10 @@ async def _forward_request_with_lease(
                     model=attempt_model,
                     reasoning_effort=reasoning_effort,
                 )
+        if subagent_session is not None:
+            headers, request_body_for_attempt = await asyncio.to_thread(
+                subagent_session.apply, headers, request_body_for_attempt,
+            )
         prepare_request_body = getattr(attempt_protocol_adapter, "prepare_request_body", None)
         if responses_request and prepare_request_body is not None:
             transformed_body = await asyncio.to_thread(
@@ -9317,7 +9588,7 @@ async def _read_request_body(
         if on_chunk is not None:
             await on_chunk(chunk, total)
         if total > limit:
-            raise RequestBodyTooLargeError("request body too large")
+            raise RequestBodyTooLargeError()
         chunks.append(chunk)
     return b"".join(chunks)
 

@@ -198,6 +198,12 @@ def build_codex_profile(
             provider_order = tuple(settings.get("provider_order", ()))
         return order_proxy_providers(loaded, provider_order)
 
+    def persist(**changes: Any) -> None:
+        with settings_lock:
+            updated = dict(settings, **changes, schema_version=SETTINGS_VERSION)
+            save_settings(updated, active_settings_path)
+            settings.update(updated)
+
     providers = prepared_providers()
     router = ProviderRouter(
         providers,
@@ -205,6 +211,9 @@ def build_codex_profile(
         session_provider_overrides=settings.get("session_provider_overrides", {}),
         source_provider_overrides=settings.get("source_provider_overrides", {}),
         backup_provider_ids=settings.get("backup_provider_ids", ()),
+        provider_roles=settings.get("provider_roles"),
+        role_model_settings=settings.get("role_model_settings"),
+        on_role_settings_changed=lambda roles, models: persist(provider_roles=roles, role_model_settings=models),
     )
     session_name_index = CodexSessionNameIndex()
     usage_store = UsageStore(
@@ -224,11 +233,6 @@ def build_codex_profile(
             usage_store.recent_sessions(since),
             session_name_index.recent(since),
         )
-
-    def persist(**changes: Any) -> None:
-        with settings_lock:
-            settings.update(changes, schema_version=SETTINGS_VERSION)
-            save_settings(settings, active_settings_path)
 
     def persist_session_provider_override(
         thread_id: str,

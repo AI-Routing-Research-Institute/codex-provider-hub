@@ -18,9 +18,11 @@ from local_proxy.core import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS,
     normalize_health_status_url,
+    normalize_provider_roles,
     retry_policy_from_mapping,
 )
 from local_proxy.paths import display_path, resolve_user_path
+from local_proxy.codex_role_settings import normalize_role_model_settings
 from local_proxy.network_access import local_lan_addresses
 from local_proxy.protocols.responses_history import TURN_LIMIT_DEFAULTS, turn_limit_preferences
 
@@ -121,6 +123,8 @@ def default_protocol_settings() -> dict[str, Any]:
         "selected_provider_id": None,
         "provider_order": [],
         "backup_provider_ids": [],
+        "provider_roles": {},
+        "role_model_settings": {},
         "hidden_provider_ids": [],
         "session_provider_overrides": {},
         "source_provider_overrides": {},
@@ -245,6 +249,8 @@ def save_shared_settings(settings: dict[str, Any], path: Path | None = None) -> 
 def load_protocol_settings(path: Path) -> dict[str, Any]:
     payload = _read_json_object(path)
     settings = default_protocol_settings()
+    settings["provider_roles"] = normalize_provider_roles(payload.get("provider_roles"))
+    settings["role_model_settings"] = normalize_role_model_settings(payload.get("role_model_settings"))
     selected = payload.get("selected_provider_id")
     if isinstance(selected, str) and selected.strip():
         settings["selected_provider_id"] = selected.strip()
@@ -299,6 +305,8 @@ def load_protocol_settings(path: Path) -> dict[str, Any]:
 
 def save_protocol_settings(settings: dict[str, Any], path: Path) -> None:
     normalized = default_protocol_settings()
+    normalized["provider_roles"] = normalize_provider_roles(settings.get("provider_roles"))
+    normalized["role_model_settings"] = normalize_role_model_settings(settings.get("role_model_settings"))
     selected = settings.get("selected_provider_id")
     if isinstance(selected, str) and selected.strip():
         normalized["selected_provider_id"] = selected.strip()

@@ -11,6 +11,7 @@ class RequestReasoning:
     effort: str | None = None
     update: str | None = None
     mode: str | None = None
+    override: str | None = None
 
 
 def normalize_effort(value: Any) -> str | None:
@@ -77,6 +78,10 @@ def request_reasoning(root: dict, responses_headers: Mapping[str, str] | None) -
 def reasoning_tooltip(item: dict) -> str:
     original = item.get("reasoning_effort")
     update = item.get("reasoning_effort_update")
+    override = item.get("reasoning_effort_override")
+    if override:
+        original_item = dict(item, reasoning_effort_override=None)
+        return reasoning_tooltip(original_item) + f"\n角色指定：{override}"
     if update:
         return f"初始值：{original or '未指定'}\nconfiguration_update：{update}"
     if original:

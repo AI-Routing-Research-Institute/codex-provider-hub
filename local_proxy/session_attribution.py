@@ -55,25 +55,40 @@ def clean_context(value: Any) -> dict[str, str]:
     }
 
 
-def request_context(headers: Mapping[str, str]) -> dict[str, str]:
-    raw = headers.get(METADATA_HEADER)
-    if raw is None:
-        raw = next((v for k, v in headers.items() if k.lower() == METADATA_HEADER), None)
+def _turn_metadata(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, str) or len(raw) > MAX_METADATA_CHARS:
         return {}
     try:
         metadata = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
-    if not isinstance(metadata, dict):
-        return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def request_context(headers: Mapping[str, Any]) -> dict[str, str]:
+    def header(name: str) -> Any:
+        value = headers.get(name)
+        if value is not None:
+            return value
+        return next((v for k, v in headers.items() if isinstance(k, str) and k.lower() == name), None)
+
+    metadata = _turn_metadata(header(METADATA_HEADER))
     # Display/snapshot fields are derived locally, never accepted from the client.
     fields = (
         "thread_id", "thread_source", "turn_trigger", "request_kind",
         "parent_thread_id", "forked_from_thread_id", "root_thread_id",
         "agent_name", "agent_path", "agent_nickname", "agent_role",
     )
-    return {k: text for k in fields if (text := safe_text(metadata.get(k))) is not None}
+    context = {k: text for k in fields if (text := safe_text(metadata.get(k))) is not None}
+    # Codex projects the thread_spawn subtype as collab_spawn on the wire.
+    markers = (metadata.get("subagent_kind"), header("x-openai-subagent"))
+    if "compact" in markers:
+        context["request_kind"] = "compaction"
+    if "guardian" in markers:
+        context["thread_source"] = "guardian"
+    elif "collab_spawn" in markers or "thread_spawn" in markers:
+        context.setdefault("thread_source", "subagent")
+    return context
 
 
 def decode_context(value: Any) -> dict[str, str]:

@@ -119,6 +119,8 @@ function enhanceSelect(select) {
   trigger.id = select.id + '-trigger'
   trigger.setAttribute('aria-haspopup', 'listbox')
   trigger.setAttribute('aria-expanded', 'false')
+  const description = select.getAttribute('aria-describedby')
+  if (description) trigger.setAttribute('aria-describedby', description)
   trigger.innerHTML = (period ? window.providerIcon('calendar') : '') + '<span></span>' + window.providerIcon('down')
   function sync() {
     const caption = select.dataset.rangeLabel || select.selectedOptions[0]?.textContent?.replace(/…$/, '') || label
@@ -126,6 +128,7 @@ function enhanceSelect(select) {
     trigger.title = select.title || caption
     trigger.setAttribute('aria-label', label + '，' + caption)
     trigger.disabled = select.disabled
+    trigger.setAttribute('aria-invalid', String(!select.validity.valid))
     if (open?.anchor === trigger && trigger.disabled) closeChoices()
   }
   select.after(trigger)
@@ -144,6 +147,14 @@ function enhanceSelect(select) {
   })
   select.addEventListener('change', sync)
   select.addEventListener('studio:sync', sync)
+  select.addEventListener('invalid', event => {
+    event.preventDefault()
+    sync()
+    trigger.focus({ preventScroll: true })
+  })
+  select.closest('dialog')?.addEventListener('close', () => {
+    if (open?.anchor === trigger) closeChoices()
+  })
   new MutationObserver(sync).observe(select, { attributes: true, childList: true, subtree: true, characterData: true })
   document.querySelectorAll('label[for="' + select.id + '"]').forEach(el => { el.htmlFor = trigger.id })
 }

@@ -19,7 +19,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=42">
+  <link rel="stylesheet" href="./static/styles.css?v=43">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -155,6 +155,16 @@
               <div class="pair"><h3>可切换的备用节点</h3><span id="reserve-count"></span></div>
               <div id="reserve-list"></div>
               <button type="button" class="mini" id="manage-reserves">管理备用节点<span data-provider-icon="arrow"></span></button>
+            </div>
+            <div id="provider-roles" role="group" aria-label="全局供应商" hidden>
+              <div class="role-config-row">
+                <div class="pair"><span><i data-provider-icon="subagent"></i>子代理</span><button type="button" class="mini" data-configure-role="subagent" aria-label="配置子代理模型和推理强度" aria-haspopup="dialog"><i data-provider-icon="gear"></i>配置</button></div>
+                <b class="ell" id="role-subagent"></b><small id="role-subagent-model"></small>
+              </div>
+              <div class="role-config-row">
+                <div class="pair"><span><i data-provider-icon="compaction"></i>上下文压缩</span><button type="button" class="mini" data-configure-role="compaction" aria-label="配置上下文压缩模型和推理强度" aria-haspopup="dialog"><i data-provider-icon="gear"></i>配置</button></div>
+                <b class="ell" id="role-compaction"></b><small id="role-compaction-model"></small>
+              </div>
             </div>
             <div id="route-notices">
               <div id="retry-state" hidden></div>
@@ -650,6 +660,42 @@
       </div>
     </form>
   </dialog>
+  <dialog id="provider-role-editor" class="provider-studio role-studio" aria-labelledby="provider-role-title" aria-describedby="provider-role-help">
+    <form id="provider-role-form">
+      <header class="dialogtop">
+        <div class="role-mark" aria-hidden="true"><span data-provider-icon="gear"></span></div>
+        <div class="role-heading"><h2 id="provider-role-title">子代理设置</h2><p>保存后对新请求生效</p></div>
+        <button id="provider-role-close" class="iconbtn" type="button" aria-label="关闭角色设置"><span data-provider-icon="close"></span></button>
+      </header>
+      <div class="formbody">
+        <div class="field">
+          <label for="provider-role-provider">供应商 <small>可选</small></label>
+          <select id="provider-role-provider" data-picker="role-provider" aria-label="角色供应商" aria-describedby="provider-role-provider-help"></select>
+          <p id="provider-role-provider-help" class="helper"></p>
+        </div>
+        <div class="field">
+          <label for="provider-role-model">模型 <small>可选</small></label>
+          <select id="provider-role-model" data-picker="role-model" aria-label="角色模型" aria-describedby="provider-role-model-help"></select>
+          <p id="provider-role-model-help" class="helper">不指定时，跟随客户端请求的模型。</p>
+        </div>
+        <div class="field">
+          <label for="provider-role-effort">推理强度 <small>可选</small></label>
+          <select id="provider-role-effort" data-picker="role-effort" aria-label="角色推理强度" aria-describedby="provider-role-effort-help provider-role-error"></select>
+          <p id="provider-role-effort-help" class="helper">可单独指定，选项随模型调整。</p>
+        </div>
+        <div class="role-note">
+          <span data-provider-icon="info" aria-hidden="true"></span>
+          <ol id="provider-role-help"></ol>
+        </div>
+        <p id="provider-role-error" class="error" role="alert" hidden></p>
+      </div>
+      <footer class="actions">
+        <button id="provider-role-reset" class="plain" type="button">恢复默认</button>
+        <button id="provider-role-cancel" class="plain" type="button">取消</button>
+        <button id="provider-role-save" class="action primary save" type="submit">保存设置</button>
+      </footer>
+    </form>
+  </dialog>
   <dialog id="model-mapping-editor" class="provider-editor model-mapping-editor" aria-labelledby="model-mapping-title">
     <form id="model-mapping-form" method="dialog">
       <div class="provider-editor-heading">
@@ -698,7 +744,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=54" defer></script>
+  <script src="./static/app.js?v=55" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

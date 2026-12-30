@@ -1283,6 +1283,17 @@ a.secondary-button.setting-action-button { display: inline-flex; align-items: ce
   .reserve .identity strong { font-size:14px; font-weight:500; color:var(--text) }
   .reserve .avatar { width:28px; height:28px; border-radius:8px }
   .reserve .note { padding-top:12px }
+  #provider-roles { grid-column:1/-1; margin-top:16px; padding-top:12px; border-top:1px solid var(--rule); min-width:0 }
+  #provider-roles .pair { gap:12px; min-height:30px; font-size:13px }
+  #provider-roles span { display:flex; flex:none; align-items:center; gap:7px; color:var(--sub) }
+  #provider-roles .ico { width:16px; height:16px; color:var(--accent) }
+  #provider-roles b { min-width:0; font-weight:550; color:var(--text) }
+  #provider-roles b.inherited { color:var(--sub); font-weight:400 }
+  #provider-roles b.unavailable { color:var(--danger) }
+  #provider-roles .role-config-row + .role-config-row { margin-top:10px }
+  #provider-roles .role-config-row > b { display:block; max-width:100%; font-size:13px }
+  #provider-roles .role-config-row > small { display:block; margin-top:4px; color:var(--sub); font-size:12px; line-height:1.5; overflow-wrap:anywhere }
+  #provider-roles .mini { width:auto; height:30px; margin-top:0; padding:0 10px; flex:none; font-size:12px }
   .route .mini { font-size:13px; margin-top:18px; width:100%; height:35px; color:var(--accent); background:#212a40 }
   .route .mini:hover { background:var(--wash) }
   /* 表单 */

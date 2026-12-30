@@ -1035,3 +1035,50 @@ body:has([data-debug-alert=error]) :is(.debug-nav-label, [data-view-choice=runti
     .plot-hover { box-shadow:0 10px 24px #19264920 }
   }
 }
+
+/* Role preferences use the same form language as the supplier editor. */
+.provider-studio#provider-role-editor {
+  width:min(520px,calc(100vw - 32px)); max-width:none; max-height:calc(100dvh - 40px);
+  margin:auto; padding:0; border:1px solid #383f55; border-radius:20px;
+  color:var(--ink); background:var(--panel); box-shadow:0 28px 96px #03050c88,0 4px 18px #02030a55;
+  overflow:visible;
+  &[open] { display:flex; flex-direction:column }
+  &:focus { outline:none }
+  &::backdrop { background:#0507119e; backdrop-filter:blur(4px) }
+  form { display:flex; flex-direction:column; min-height:0; max-height:inherit; border-radius:inherit; overflow:hidden }
+  .dialogtop { gap:13px }
+  .role-mark { width:44px; height:44px; display:grid; place-items:center; flex:none; border-radius:13px; color:var(--accent); background:var(--wash) }
+  .role-mark .ico { width:24px; height:24px; stroke-width:1.6 }
+  .role-heading { min-width:0 }
+  .role-heading p { margin-top:4px; color:var(--sub); font-size:12.5px }
+  .field label small { margin-left:auto; font-size:12px }
+  .picker { width:100%; max-width:none; height:45px; padding:0 14px; justify-content:space-between; gap:12px; border:1px solid #374058; border-radius:10px; background:var(--field); color:var(--text); font-size:14px; font-weight:400 }
+  .picker span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .picker>.ico { width:15px; height:15px; color:var(--sub); flex:none; transition:transform .16s }
+  .picker:hover { border-color:var(--soft) }
+  .picker[aria-expanded=true] { color:var(--accent); border-color:var(--accent); box-shadow:0 0 0 3px #8597ef14 }
+  .picker[aria-invalid=true] { border-color:var(--danger) }
+  .role-note { display:flex; gap:9px; align-items:flex-start; margin-top:21px; padding:12px 14px; border:1px solid var(--rule); border-radius:10px; background:var(--field); color:var(--sub); font-size:12.5px; line-height:1.65 }
+  .role-note>.ico { width:16px; height:16px; margin-top:2px; color:var(--accent) }
+  .role-note ol { margin:0; padding-inline-start:1.5em; list-style:decimal; overflow-wrap:anywhere }
+  .role-note li+li { margin-top:4px }
+  .error { margin-top:12px }
+  .actions { margin-top:16px; border-top:1px solid var(--rule); padding-top:18px }
+  #provider-role-reset { margin-right:auto; padding-inline:0; min-width:0; background:none; color:var(--sub); font-size:13px }
+  #provider-role-reset:hover { color:var(--accent) }
+  @media(max-width:570px) { width:calc(100vw - 20px); max-height:calc(100dvh - 24px); border-radius:17px }
+  @media(max-height:650px) {
+    .dialogtop { padding-block:16px 12px; min-height:76px }
+    .field+.field { margin-top:15px }
+    .role-note { margin-top:16px; padding-block:10px }
+    .actions { margin-top:12px; padding-block:12px 16px }
+  }
+}
+body:has(#provider-role-editor[open]) { overflow:hidden }
+:root[data-theme=light] .provider-studio#provider-role-editor {
+  border-color:var(--rule); box-shadow:0 16px 54px #19264922;
+  .picker { border-color:var(--rule) }
+  .picker:hover { border-color:var(--soft) }
+  .picker[aria-expanded=true] { border-color:var(--accent) }
+  .picker[aria-invalid=true] { border-color:var(--danger) }
+}

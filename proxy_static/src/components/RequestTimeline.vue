@@ -13,7 +13,7 @@
       </div>
       <div class="facts">
         <div class="pair"><span>调用来源</span><b>{{ item.source_name || '未标记来源' }}</b></div>
-        <div class="pair"><span>请求模型</span><b :title="item.reasoning_tooltip">{{ item.model }} · {{ effort }}</b></div>
+        <div class="pair"><span>请求模型</span><b :title="item.reasoning_tooltip">{{ item.model }} · <span class="request-reasoning" :class="{ 'is-persistent': effort.isPersistent }">{{ effort.label }}</span></b></div>
         <div class="pair"><span>映射模型 / 响应模型</span><b :class="{ gold: item.upstream_model_mismatch }">{{ modelLabel }}</b></div>
         <div class="pair" :title="timeInfo">
           <span>{{ view.waiting ? '下次尝试' : live ? '本次' : '末次' }} / 累计耗时</span>
@@ -181,7 +181,7 @@ const startLabel = computed(() => {
   const two = n => String(n).padStart(2, '0')
   return two(date.getMonth() + 1) + '-' + two(date.getDate()) + ' ' + clock(props.item.started_at)
 })
-const effort = computed(() => window.requestReasoningEffortLabel(props.item.reasoning_effort_update || props.item.reasoning_effort, props.item.reasoning_mode))
+const effort = computed(() => window.requestReasoningEffortView(props.item))
 const modelLabel = computed(() => {
   const { model, upstream_model: mapped, upstream_response_model: response } = props.item
   if ((!mapped || mapped === model) && response === model) return '与请求模型一致'
