@@ -58,4 +58,4 @@ patch：恢复已有的安全重试语义，无新设置、数据库迁移或 AP
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/159
