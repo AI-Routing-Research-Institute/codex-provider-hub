@@ -4512,6 +4512,16 @@ function updateProviderRoleEfforts(value = providerRoleEffort.value) {
   setProviderRoleError(invalid ? "当前模型不支持 " + value + "，请重新选择推理强度或不指定。" : "");
 }
 
+let providerRoleInitialValues;
+
+function providerRoleValues() {
+  return {
+    provider_id: providerRoleProvider.value || null,
+    model: providerRoleModel.value || null,
+    reasoning_effort: providerRoleEffort.value || null,
+  };
+}
+
 function openProviderRoleEditor(role) {
   if (!providerRoleNames[role] || !latestStatus?.role_model_options || uiConfig.service_id === "claude") return;
   const settings = latestStatus.role_model_settings?.[role] || {};
@@ -4533,6 +4543,7 @@ function openProviderRoleEditor(role) {
     ...latestStatus.role_model_options.models.map(item => new Option(item.model, item.model)));
   providerRoleModel.value = settings.model || "";
   updateProviderRoleEfforts(settings.reasoning_effort || "");
+  providerRoleInitialValues = providerRoleValues();
   providerRoleSave.disabled = false;
   providerRoleEditor.showModal();
 }
@@ -4545,11 +4556,12 @@ async function saveProviderRoleEditor(event) {
   event.preventDefault();
   if (controlRequestActive || !providerRoleForm.reportValidity()) return;
   const role = providerRoleEditor.dataset.role;
-  const providerId = providerRoleProvider.value || null;
-  const payload = {role, model: providerRoleModel.value || null, reasoning_effort: providerRoleEffort.value || null};
-  // Keeping an already selected, temporarily unavailable provider does not need
-  // to revalidate the binding when only its model settings are being edited.
-  if (providerId !== (latestStatus.provider_roles[role] || null)) payload.provider_id = providerId;
+  // Polling can change latestStatus while this dialog is open.
+  const changes = {};
+  for (const [key, value] of Object.entries(providerRoleValues())) {
+    if (value !== providerRoleInitialValues[key]) changes[key] = value;
+  }
+  if (!Object.keys(changes).length) return closeProviderRoleEditor();
   statusRequestSequence++;
   controlRequestActive = true;
   providerRoleSave.disabled = true;
@@ -4558,7 +4570,7 @@ async function saveProviderRoleEditor(event) {
   try {
     const response = await fetchControl(controlUrl("/api/providers/roles") + "?" + timeRangeParams("usage"), {
       method: "POST", headers: {...CONTROL_HEADER, "Content-Type": "application/json"},
-      body: JSON.stringify(payload), cache: "no-store",
+      body: JSON.stringify({role, ...changes}), cache: "no-store",
     });
     if (!response.ok) throw new Error(await responseDetail(response, "角色设置保存失败"));
     renderStatus(await response.json());
@@ -4584,6 +4596,8 @@ document.querySelector("#provider-role-cancel")?.addEventListener("click", close
 providerRoleEditor?.addEventListener("cancel", event => { if (providerRoleSave.disabled) event.preventDefault(); });
 document.querySelector("#provider-role-reset")?.addEventListener("click", () => {
   if (providerRoleSave.disabled) return;
+  // Explicit reset writes all three fields, including previously unset ones.
+  providerRoleInitialValues = {};
   providerRoleProvider.value = providerRoleModel.value = "";
   updateProviderRoleEfforts("");
 });

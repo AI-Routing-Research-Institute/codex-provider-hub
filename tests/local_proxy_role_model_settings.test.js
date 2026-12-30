@@ -135,6 +135,7 @@ test("saving and resetting preserve the other role and failures retain an editab
   assert.equal(context.latestStatus.role_model_settings.subagent, undefined);
   context.openProviderRoleEditor("compaction");
   elements["#provider-role-model"].value = "gpt-6.3-astra";
+  const save = context.fetchControl;
   context.fetchControl = async () => ({ ok: false });
   await context.saveProviderRoleEditor({ preventDefault() {} });
   assert.equal(elements["#provider-role-editor"].open, true);
@@ -142,6 +143,71 @@ test("saving and resetting preserve the other role and failures retain an editab
   assert.equal(elements["#provider-role-error"].textContent, "保存失败");
   assert.equal(context.controlRequestActive, false);
   assert.equal(elements["#provider-role-save"].disabled, false);
+  context.latestStatus.provider_roles.compaction = "main";
+  context.latestStatus.role_model_settings.compaction.reasoning_effort = "medium";
+  context.fetchControl = save;
+  await context.saveProviderRoleEditor({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(calls.at(-1).body), { role: "compaction", model: "gpt-6.3-astra" });
+  assert.equal(context.latestStatus.provider_roles.compaction, "main");
+  assert.equal(context.latestStatus.role_model_settings.compaction.reasoning_effort, "medium");
+});
+
+test("saving one field preserves other windows' provider, model and effort updates after polling", async () => {
+  const { context, elements, calls } = fixture();
+  context.openProviderRoleEditor("subagent");
+  const refreshed = structuredClone(context.latestStatus);
+  refreshed.provider_roles.subagent = "main";
+  refreshed.role_model_settings.subagent = { model: "gpt-6.3-astra", reasoning_effort: "high" };
+  context.renderStatus(refreshed);
+  elements["#provider-role-effort"].value = "low";
+  await context.saveProviderRoleEditor({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(calls[0].body), { role: "subagent", reasoning_effort: "low" });
+  assert.equal(context.latestStatus.provider_roles.subagent, "main");
+  assert.deepEqual(context.latestStatus.role_model_settings.subagent, { model: "gpt-6.3-astra", reasoning_effort: "low" });
+
+  context.openProviderRoleEditor("subagent");
+  context.latestStatus.role_model_settings.subagent.reasoning_effort = "medium";
+  elements["#provider-role-provider"].value = "";
+  await context.saveProviderRoleEditor({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(calls[1].body), { role: "subagent", provider_id: null });
+  assert.equal(context.latestStatus.role_model_settings.subagent.reasoning_effort, "medium");
+});
+
+test("cancel and reopen discard pending reset; unchanged selections close without posting stale values", async () => {
+  const { context, elements, calls, notices } = fixture();
+  context.openProviderRoleEditor("subagent");
+  elements["#provider-role-reset"].events.click();
+  elements["#provider-role-cancel"].events.click();
+  context.openProviderRoleEditor("compaction");
+  elements["#provider-role-effort"].value = "high";
+  context.latestStatus.provider_roles.compaction = "agent";
+  context.latestStatus.role_model_settings.compaction.reasoning_effort = "max";
+  elements["#provider-role-effort"].value = "low";
+  await context.saveProviderRoleEditor({ preventDefault() {} });
+  assert.equal(elements["#provider-role-editor"].open, false);
+  assert.equal(calls.length, 0);
+  assert.equal(notices.length, 0);
+  assert.equal(context.latestStatus.role_model_settings.compaction.reasoning_effort, "max");
+});
+
+test("explicit reset clears all fields even before polling sees another window's changes", async () => {
+  const { context, elements, calls } = fixture();
+  delete context.latestStatus.role_model_settings.compaction;
+  context.openProviderRoleEditor("compaction");
+  elements["#provider-role-reset"].events.click();
+  await context.saveProviderRoleEditor({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(calls[0].body), { role: "compaction", provider_id: null, model: null, reasoning_effort: null });
+});
+
+test("clearing only effort does not revalidate an unavailable provider", async () => {
+  const { context, elements, calls } = fixture();
+  context.latestStatus.provider_roles.subagent = "missing";
+  context.openProviderRoleEditor("subagent");
+  elements["#provider-role-effort"].value = "";
+  await context.saveProviderRoleEditor({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(calls[0].body), { role: "subagent", reasoning_effort: null });
+  assert.equal(context.latestStatus.provider_roles.subagent, "missing");
+  assert.deepEqual(context.latestStatus.role_model_settings.subagent, { model: "gpt-6-luna" });
 });
 
 test("model and effort may be inherited independently and Claude has no role editor", async () => {
