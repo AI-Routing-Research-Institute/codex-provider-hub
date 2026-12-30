@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+import gzip
 import hashlib
+import io
 import json
 import math
 import re
@@ -11,6 +13,7 @@ import threading
 import time
 import traceback
 import uuid
+import zlib
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
@@ -99,8 +102,20 @@ UPSTREAM_STREAM_IDLE_TIMEOUT_SECONDS = 120.0
 UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS = 120.0
 
 
-class RequestBodyTooLargeError(ValueError):
+class RequestBodyError(ValueError):
+    """A request rejection with a safe, client-facing error message."""
+
+    def __init__(self, status_code: int, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.kind = kind
+
+
+class RequestBodyTooLargeError(RequestBodyError):
     """Request body exceeded the proxy's configured read limit."""
+
+    def __init__(self) -> None:
+        super().__init__(413, "request_too_large", "请求体超过本地中转允许的大小")
 
 
 SSE_RETRY_EVENT_PARSE_BYTES = 256 * 1024
@@ -6795,6 +6810,32 @@ async def _forward_request(
     return response
 
 
+def _decode_role_request_body(payload: bytes, encoding: str) -> tuple[bytes | None, Any]:
+    """Decode for role detection without replacing the original wire bytes."""
+    if encoding in {"", "identity"}:
+        expanded = None
+    elif encoding in {"gzip", "x-gzip"}:
+        try:
+            # Bound the combined size of all gzip members, including retries'
+            # shared input. Reading one extra byte also validates the trailer
+            # when the uncompressed size exactly matches the limit.
+            with gzip.GzipFile(fileobj=io.BytesIO(payload), mode="rb") as stream:
+                expanded = stream.read(MAX_REQUEST_BODY_BYTES + 1)
+        except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+            raise RequestBodyError(400, "invalid_gzip", "请求体不是有效的 gzip 数据") from exc
+        if len(expanded) > MAX_REQUEST_BODY_BYTES:
+            raise RequestBodyTooLargeError()
+    else:
+        raise RequestBodyError(415, "unsupported_request_encoding", "角色路由仅支持未压缩或 gzip 请求体")
+    try:
+        decoded = json.loads(payload if expanded is None else expanded)
+    except (ValueError, RecursionError):
+        decoded = None
+    if expanded is not None and not isinstance(decoded, dict):
+        raise RequestBodyError(400, "invalid_role_request", "角色路由需要 JSON 对象请求体")
+    return expanded, decoded
+
+
 async def _codex_provider_role(
     path: str, context: dict[str, str], body: Any, usage_store: UsageStore | None,
     roles: Iterable[str],
@@ -6865,6 +6906,7 @@ async def _forward_request_with_lease(
 
     role = None
     request_body = None
+    expanded_body = None
     decoded_request = _UNSET
     read_error = None
     if (masking_service_id == "codex" and request.method == "POST"
@@ -6872,17 +6914,20 @@ async def _forward_request_with_lease(
             and (roles := router.configured_roles())):
         # Only these requests may require body metadata before selecting the first
         # provider. Reuse the bounded read and decoded object throughout forwarding.
-        if responses_request and context.get("request_kind") != "compaction":
+        known_compaction = responses_path == "responses/compact" or context.get("request_kind") == "compaction"
+        if not known_compaction or "compaction" in roles:
             lifecycle.failure_stage = "读取客户端请求体"
             try:
                 request_body = await _read_request_body(
                     request, limit=MAX_REQUEST_BODY_BYTES, on_chunk=capture_request_chunk,
                 )
+                encoding = ",".join(request.headers.getlist("content-encoding")).strip().casefold()
+                expanded_body, decoded_request = await asyncio.to_thread(
+                    _decode_role_request_body, request_body, encoding,
+                )
             except Exception as exc:
                 # Keep the normal 413, partial capture and error accounting paths.
                 read_error = exc
-            else:
-                decoded_request = await asyncio.to_thread(_decode_json, request_body)
         role = await _codex_provider_role(responses_path, context, decoded_request, usage_store, roles)
     try:
         snapshot = router.begin_request(
@@ -6906,6 +6951,14 @@ async def _forward_request_with_lease(
             status_code=503,
             content={"error": {"message": "本地中转尚未配置可用供应商"}},
         )
+    if expanded_body is not None and not (
+        snapshot.role_provider_id or snapshot.role_model_settings.model
+        or snapshot.role_model_settings.reasoning_effort
+    ):
+        # Configuration can change during the read. Only the immutable routing
+        # snapshot decides whether to replace the original wire body/encoding.
+        expanded_body = None
+        decoded_request = None
     router.set_request_session_context(snapshot, context)
     provider = snapshot.provider
     if request_debug_store is not None:
@@ -7003,7 +7056,10 @@ async def _forward_request_with_lease(
             request_body = await _read_request_body(
                 request, limit=MAX_REQUEST_BODY_BYTES, on_chunk=capture_request_chunk,
             )
-    except RequestBodyTooLargeError:
+        if ((snapshot.role_model_settings.model or snapshot.role_model_settings.reasoning_effort)
+                and not isinstance(decoded_request, dict)):
+            raise RequestBodyError(400, "invalid_role_request", "角色覆盖需要 JSON 对象请求体")
+    except RequestBodyError as exc:
         await _debug_body_async(
             lifecycle.request_debug,
             bytes(captured_request_body),
@@ -7011,16 +7067,17 @@ async def _forward_request_with_lease(
                 lifecycle.request_body_received_bytes > len(captured_request_body)
             ),
         )
-        await _debug_body_capture_state_async(lifecycle.request_debug, "too_large")
-        router.finish_request(snapshot, status_code=413, error="request_too_large")
+        if isinstance(exc, RequestBodyTooLargeError):
+            await _debug_body_capture_state_async(lifecycle.request_debug, "too_large")
+        router.finish_request(snapshot, status_code=exc.status_code, error=exc.kind)
         await _debug_finish_async(
             lifecycle.request_debug,
             finished_at=time.time(),
             state="failed",
             outcome="rejected",
-            status_code=413,
-            error_kind="request_too_large",
-            error_summary="请求体超过本地中转允许的大小",
+            status_code=exc.status_code,
+            error_kind=exc.kind,
+            error_summary=str(exc),
         )
         await _record_request_event_async(
             usage_store,
@@ -7028,16 +7085,16 @@ async def _forward_request_with_lease(
             thread_id=thread_id,
             session_name_resolver=session_name_resolver,
             model="unknown",
-            status_code=413,
+            status_code=exc.status_code,
             successful=False,
             outcome="rejected",
             retry_count=0,
-            error_kind="request_too_large",
-            error_summary="请求体超过本地中转允许的大小",
+            error_kind=exc.kind,
+            error_summary=str(exc),
         )
         return JSONResponse(
-            status_code=413,
-            content={"error": {"message": "请求体超过本地中转允许的大小"}},
+            status_code=exc.status_code,
+            content={"error": {"message": str(exc)}},
         )
     except Exception as exc:
         capture_state = (
@@ -7063,6 +7120,9 @@ async def _forward_request_with_lease(
     await _debug_body_async(lifecycle.request_debug, request_body)
     if decoded_request is _UNSET:
         decoded_request = await asyncio.to_thread(_decode_json, request_body)
+    request_parts = _request_traffic_parts(request_body, decoded_request)
+    if expanded_body is not None:
+        request_body = expanded_body
     model, reasoning = await asyncio.to_thread(
         _request_metadata,
         request_body,
@@ -7070,7 +7130,6 @@ async def _forward_request_with_lease(
         decoded=decoded_request,
     )
     reasoning = replace(reasoning, override=snapshot.role_model_settings.reasoning_effort)
-    request_parts = _request_traffic_parts(request_body, decoded_request)
     lifecycle.request_parts = request_parts
     reasoning_effort = reasoning.effort
     if lifecycle.request_debug is not None:
@@ -7087,7 +7146,7 @@ async def _forward_request_with_lease(
         snapshot,
         model,
         reasoning,
-        request_body_bytes=len(request_body),
+        request_body_bytes=lifecycle.request_body_bytes,
     )
     await _update_inflight_request_async(
         usage_store,
@@ -7098,12 +7157,12 @@ async def _forward_request_with_lease(
         reasoning_mode=reasoning.mode,
         reasoning_effort_override=reasoning.override,
         phase="connecting",
-        request_body_bytes=len(request_body),
+        request_body_bytes=lifecycle.request_body_bytes,
         request_parts_json=_safe_json_mapping(request_parts),
     )
     router.update_request_traffic(
         snapshot,
-        request_body_bytes=len(request_body),
+        request_body_bytes=lifecycle.request_body_bytes,
         request_parts_json=_safe_json_mapping(request_parts),
     )
     upstream_response: httpx.Response | None = None
@@ -7210,6 +7269,10 @@ async def _forward_request_with_lease(
             if attempt_protocol_adapter is not None
             else _upstream_request_headers(request.headers, provider)
         )
+        if expanded_body is not None:
+            # Let either transport compute length from this attempt's final bytes.
+            headers = {key: value for key, value in headers.items()
+                       if key.casefold() not in {"content-encoding", "content-length"}}
         query_items = list(request.query_params.multi_items())
         existing_keys = {key for key, _ in query_items}
         query_items.extend(
@@ -9515,7 +9578,7 @@ async def _read_request_body(
         if on_chunk is not None:
             await on_chunk(chunk, total)
         if total > limit:
-            raise RequestBodyTooLargeError("request body too large")
+            raise RequestBodyTooLargeError()
         chunks.append(chunk)
     return b"".join(chunks)
 
