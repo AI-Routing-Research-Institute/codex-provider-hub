@@ -1293,7 +1293,7 @@ a.secondary-button.setting-action-button { display: inline-flex; align-items: ce
   #provider-roles .role-config-row + .role-config-row { margin-top:10px }
   #provider-roles .role-config-row > b { display:block; max-width:100%; font-size:13px }
   #provider-roles .role-config-row > small { display:block; margin-top:4px; color:var(--sub); font-size:12px; line-height:1.5; overflow-wrap:anywhere }
-  #provider-roles .text-button { padding:3px 0 3px 8px; color:var(--accent); font-size:12px }
+  #provider-roles .mini { width:auto; height:30px; margin-top:0; padding:0 10px; flex:none; font-size:12px }
   .route .mini { font-size:13px; margin-top:18px; width:100%; height:35px; color:var(--accent); background:#212a40 }
   .route .mini:hover { background:var(--wash) }
   /* 表单 */
