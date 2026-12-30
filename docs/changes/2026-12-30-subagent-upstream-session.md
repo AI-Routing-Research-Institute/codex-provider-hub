@@ -75,4 +75,4 @@ Codex 的主代理和后代默认共享 session-id，子代理拥有独立的 th
 
 ## PR
 
-未创建；本次按用户要求仅本地提交，不推送、不合并。
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/138

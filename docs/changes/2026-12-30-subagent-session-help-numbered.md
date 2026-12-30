@@ -77,4 +77,4 @@ status = "verified"
 
 ## PR
 
-未创建；本次按用户要求仅本地提交，不推送、不合并。
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/138

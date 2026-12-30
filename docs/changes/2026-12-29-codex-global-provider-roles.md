@@ -69,4 +69,4 @@ status = "verified"
 
 ## PR
 
-pending（本次仅本地提交，按用户要求不推送远端、不创建 PR）
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/138
