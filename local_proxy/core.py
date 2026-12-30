@@ -3033,7 +3033,7 @@ def _rewrite_request_model(
             return payload
         root["model"] = upstream_model
     try:
-        return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="backslashreplace")
     except (TypeError, ValueError):
         return None if isinstance(target, str) else payload
 

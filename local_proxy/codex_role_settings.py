@@ -116,4 +116,6 @@ def apply_role_model_settings(payload: bytes, settings: RoleModelSettings) -> by
                 if (isinstance(item, dict) and item.get("type") == "configuration_update"
                         and isinstance(item.get("reasoning"), dict)):
                     override_reasoning(item)
-    return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # Only lone surrogates cannot encode as UTF-8. Escape them as JSON \uXXXX
+    # sequences, leaving ordinary Unicode and already escaped backslashes intact.
+    return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="backslashreplace")
