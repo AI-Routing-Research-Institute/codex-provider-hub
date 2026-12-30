@@ -4510,6 +4510,9 @@ function updateProviderRoleEfforts(value = providerRoleEffort.value) {
   providerRoleEffort.value = value;
   providerRoleEffort.setCustomValidity(invalid ? "当前模型不支持这一推理强度，请重新选择或不指定" : "");
   setProviderRoleError(invalid ? "当前模型不支持 " + value + "，请重新选择推理强度或不指定。" : "");
+  for (const select of [providerRoleProvider, providerRoleModel, providerRoleEffort]) {
+    select.dispatchEvent(new Event("studio:sync"));
+  }
 }
 
 let providerRoleInitialValues;

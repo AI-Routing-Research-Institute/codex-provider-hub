@@ -660,21 +660,37 @@
       </div>
     </form>
   </dialog>
-  <dialog id="provider-role-editor" class="provider-editor" aria-labelledby="provider-role-title" aria-describedby="provider-role-help">
+  <dialog id="provider-role-editor" class="provider-studio role-studio" aria-labelledby="provider-role-title" aria-describedby="provider-role-help">
     <form id="provider-role-form">
-      <div class="provider-editor-heading">
-        <div><strong id="provider-role-title">子代理设置</strong><span>保存后对新请求生效</span></div>
-        <button id="provider-role-close" class="usage-history-close" type="button" aria-label="关闭角色设置">×</button>
+      <header class="dialogtop">
+        <div class="role-mark" aria-hidden="true"><span data-provider-icon="gear"></span></div>
+        <div class="role-heading"><h2 id="provider-role-title">子代理设置</h2><p>保存后对新请求生效</p></div>
+        <button id="provider-role-close" class="iconbtn" type="button" aria-label="关闭角色设置"><span data-provider-icon="close"></span></button>
+      </header>
+      <div class="formbody">
+        <div class="field">
+          <label for="provider-role-provider">供应商 <small>可选</small></label>
+          <select id="provider-role-provider" data-picker="role-provider" aria-label="角色供应商" aria-describedby="provider-role-provider-help"></select>
+          <p id="provider-role-provider-help" class="helper">不指定时，沿用普通请求的供应商路由。</p>
+        </div>
+        <div class="field">
+          <label for="provider-role-model">模型 <small>可选</small></label>
+          <select id="provider-role-model" data-picker="role-model" aria-label="角色模型" aria-describedby="provider-role-model-help"></select>
+          <p id="provider-role-model-help" class="helper">不指定时，跟随客户端请求的模型。</p>
+        </div>
+        <div class="field">
+          <label for="provider-role-effort">推理强度 <small>可选</small></label>
+          <select id="provider-role-effort" data-picker="role-effort" aria-label="角色推理强度" aria-describedby="provider-role-effort-help provider-role-error"></select>
+          <p id="provider-role-effort-help" class="helper">可单独指定，选项随模型调整。</p>
+        </div>
+        <div class="role-note"><span data-provider-icon="info"></span><p id="provider-role-help">模型和推理强度可分别跟随客户端。指定模型时，优先使用这里的设置。</p></div>
+        <p id="provider-role-error" class="error" role="alert" hidden></p>
       </div>
-      <label class="provider-editor-field"><span>供应商</span><select id="provider-role-provider" aria-label="角色供应商"></select></label>
-      <label class="provider-editor-field"><span>模型</span><select id="provider-role-model" aria-label="角色模型"></select></label>
-      <label class="provider-editor-field"><span>推理强度</span><select id="provider-role-effort" aria-label="角色推理强度"></select></label>
-      <p id="provider-role-help" class="role-editor-help">模型和推理强度可分别不指定，跟随客户端请求。指定模型优先于供应商模型映射。上下文压缩独立使用压缩设置。</p>
-      <p id="provider-role-error" class="provider-editor-error" role="alert" hidden></p>
-      <div class="provider-editor-actions">
-        <button id="provider-role-reset" class="text-button" type="button">恢复默认</button>
-        <div class="provider-editor-primary-actions"><button id="provider-role-cancel" class="secondary-button" type="button">取消</button><button id="provider-role-save" class="primary-button" type="submit">保存</button></div>
-      </div>
+      <footer class="actions">
+        <button id="provider-role-reset" class="plain" type="button">恢复默认</button>
+        <button id="provider-role-cancel" class="plain" type="button">取消</button>
+        <button id="provider-role-save" class="action primary save" type="submit">保存设置</button>
+      </footer>
     </form>
   </dialog>
   <dialog id="model-mapping-editor" class="provider-editor model-mapping-editor" aria-labelledby="model-mapping-title">

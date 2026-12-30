@@ -827,8 +827,6 @@ a.secondary-button.setting-action-button { display: inline-flex; align-items: ce
 .provider-editor-error { padding: 8px 10px; border: 1px solid var(--danger-border); border-radius: 5px; background: var(--danger-soft); color: var(--danger-text); font-size: 11px; line-height: 1.45; }
 .provider-editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 4px; }
 .provider-editor-primary-actions { display: flex; gap: 8px; }
-.role-editor-help { margin:0; color:var(--muted); font-size:12px; line-height:1.7; }
-#provider-role-editor select { font-size:13px; }
 .model-check { display: grid; gap: 9px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .model-check output { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-line; }
 .model-check output:empty, .model-check [hidden] { display: none; }

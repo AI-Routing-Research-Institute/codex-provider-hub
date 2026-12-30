@@ -24,6 +24,7 @@ function fixture() {
     add(option) { this.options.push(option); }
     replaceChildren(...options) { this.options = options; this.value = options[0]?.value || ""; }
     addEventListener(type, callback) { this.events[type] = callback; }
+    dispatchEvent(event) { this.events[event.type]?.(event); return true; }
     setCustomValidity(message) { this.validationMessage = message; }
     showModal() { this.open = true; }
     close() { this.open = false; }
@@ -62,6 +63,7 @@ function fixture() {
     controlRequestActive: false,
     statusRequestSequence: 0,
     CONTROL_HEADER: { "X-Local-Proxy-Control": "1" },
+    Event,
     Option: function Option(text, value) { this.textContent = text; this.value = value; },
     document: { querySelector: selector => elements[selector], querySelectorAll: () => [] },
     controlUrl: suffix => "/control/codex" + suffix,
