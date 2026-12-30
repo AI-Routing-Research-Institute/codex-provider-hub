@@ -54,6 +54,9 @@ from local_proxy.protocols.responses_compaction import CompactionAdjustment, Com
 from local_proxy.protocols.responses_history import (
     ConversationTurnLimit, count_conversation_turns, limit_conversation_history,
 )
+from local_proxy.protocols.responses_reasoning import (
+    _sse_event_commits_response, _sse_event_payload, defer_reasoning,
+)
 from local_proxy.masking import MaskingService, restore_response
 from local_proxy.response_models import (
     MAX_UPSTREAM_RESPONSE_MODEL_CHARS,
@@ -7706,6 +7709,28 @@ async def _forward_request_with_lease(
                     if retry_kind is not None:
                         final_error = retry_kind
                 if (
+                    responses_request and retry_kind is None and first_chunk is not None
+                    and 200 <= upstream_response.status_code < 300 and _is_event_stream(upstream_response)
+                ):
+                    assert stream is not None
+                    preflighting = retry_policy.enabled
+
+                    def note_reasoning() -> None:
+                        router.update_request_phase(
+                            snapshot, "preflighting_sse" if preflighting else "receiving",
+                            stream_activity="reasoning",
+                        )
+
+                    # Count/debug the wire bytes before filtering, and protect both the
+                    # preflight prefix and later runs following a visible commentary.
+                    stream = defer_reasoning(
+                        first_chunk, stream, memory_limit=SSE_RETRY_PREFLIGHT_BYTES,
+                        on_reasoning=note_reasoning if attempt_protocol_adapter is None else None,
+                        wait_for_io=_await_cancellation_safe,
+                    )
+                    lifecycle.stream = stream
+                    first_chunk = b""
+                if (
                     retry_kind is None
                     and first_chunk is not None
                     and _is_event_stream(upstream_response)
@@ -7742,6 +7767,7 @@ async def _forward_request_with_lease(
                             _inspect_sse_before_output(first_chunk, stream, decision=decision)
                         )
                     )
+                    preflighting = False
                     lifecycle.stream = stream
                     if retry_kind is not None:
                         final_error = retry_kind
@@ -7827,7 +7853,11 @@ async def _forward_request_with_lease(
         if retry_summary is not None:
             final_summary = retry_summary
         if upstream_response is not None:
-            await upstream_response.aclose()
+            try:
+                if hasattr(lifecycle.stream, "aclose"):
+                    await lifecycle.stream.aclose()
+            finally:
+                await upstream_response.aclose()
             upstream_response = None
             lifecycle.upstream_response = None
             lifecycle.stream = None
@@ -9110,17 +9140,6 @@ class SSEFailureCapture:
         self._discard_event = False
 
 
-def _sse_event_payload(event: bytes) -> tuple[str, bytes | None]:
-    event_name = ""
-    data_lines: list[bytes] = []
-    for line in event.split(b"\n"):
-        if line.startswith(b"event:"):
-            event_name = line[6:].strip().decode("utf-8", errors="replace")
-        elif line.startswith(b"data:"):
-            data_lines.append(line[5:].lstrip())
-    return event_name, b"\n".join(data_lines) if data_lines else None
-
-
 def _is_explicit_provider_quota_failure(
     error_codes: Iterable[str],
     combined: str,
@@ -9295,20 +9314,6 @@ def _embedded_retry_failure(
             f"上游请求失败：{message}"
         )
     return None, None
-
-
-def _sse_event_commits_response(root: dict[str, Any], event_name: str) -> bool:
-    event_type = root.get("type") if isinstance(root.get("type"), str) else event_name
-    if event_type in {"response.output_text.delta", "response.refusal.delta"}:
-        # Inspect the delta only. Forward the original bytes, including indentation.
-        delta = root.get("delta")
-        return not isinstance(delta, str) or bool(re.search(r"[^\s\u200b-\u200d\u2060\ufeff]", delta))
-    return event_type in {
-        "error",
-        "response.completed",
-        "response.failed",
-        "response.incomplete",
-    }
 
 
 def _retry_kind_summary(kind: str) -> str:
