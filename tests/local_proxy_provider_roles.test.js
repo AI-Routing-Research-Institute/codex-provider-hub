@@ -32,7 +32,14 @@ function fixture() {
     CONTROL_HEADER: { "X-Local-Proxy-Control": "1" },
     controlUrl: suffix => "/control/codex" + suffix,
     timeRangeParams: () => "usage_window=today",
-    document: { querySelector: selector => elements[selector] ??= { classList: { toggle() {} } } },
+    document: {
+      querySelector: selector => elements[selector] ??= { classList: { toggle() {} }, addEventListener() {} },
+      querySelectorAll: () => [],
+    },
+    providerRoleModel: { addEventListener() {} },
+    providerRoleEffort: { addEventListener() {} },
+    providerRoleForm: { addEventListener() {} },
+    providerRoleEditor: { addEventListener() {} },
     providerButton: (label, icon, click) => ({ label, icon, click, setAttribute() {} }),
     closeProviderActions() {},
     renderStatus(next) { context.latestStatus = next; },
@@ -64,6 +71,10 @@ test("both menus use the same actions and the route summary follows reserves", (
   assert.equal(elements["#role-subagent"].textContent, agent.name);
   assert.equal(elements["#role-subagent"].title, agent.name);
   assert.equal(elements["#role-subagent"].innerHTML, undefined);
+  assert.equal(elements["#role-subagent-model"].textContent, "模型跟随客户端 · 强度跟随客户端");
+  status.role_model_settings = { subagent: { model: "gpt-6.3-astra", reasoning_effort: "max" } };
+  context.renderProviderRoles(status, main);
+  assert.equal(elements["#role-subagent-model"].textContent, "gpt-6.3-astra · max");
   const [remove, assign] = context.providerRoleButtons({ ...agent, has_credentials: false });
   assert.equal(remove.label, "取消子代理供应商");
   assert.equal(remove.disabled, false);

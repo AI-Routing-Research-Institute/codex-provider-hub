@@ -212,7 +212,8 @@ def build_codex_profile(
         source_provider_overrides=settings.get("source_provider_overrides", {}),
         backup_provider_ids=settings.get("backup_provider_ids", ()),
         provider_roles=settings.get("provider_roles"),
-        on_provider_roles_changed=lambda roles: persist(provider_roles=roles),
+        role_model_settings=settings.get("role_model_settings"),
+        on_role_settings_changed=lambda roles, models: persist(provider_roles=roles, role_model_settings=models),
     )
     session_name_index = CodexSessionNameIndex()
     usage_store = UsageStore(

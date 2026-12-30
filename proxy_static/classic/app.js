@@ -240,6 +240,13 @@ const providerEditorSave = document.querySelector("#provider-editor-save");
 const providerEditorClose = document.querySelector("#provider-editor-close");
 const providerEditorCancel = document.querySelector("#provider-editor-cancel");
 const modelMappingEditor = document.querySelector("#model-mapping-editor");
+const providerRoleEditor = document.querySelector("#provider-role-editor");
+const providerRoleForm = document.querySelector("#provider-role-form");
+const providerRoleProvider = document.querySelector("#provider-role-provider");
+const providerRoleModel = document.querySelector("#provider-role-model");
+const providerRoleEffort = document.querySelector("#provider-role-effort");
+const providerRoleError = document.querySelector("#provider-role-error");
+const providerRoleSave = document.querySelector("#provider-role-save");
 const modelMappingForm = document.querySelector("#model-mapping-form");
 const modelMappingProvider = document.querySelector("#model-mapping-provider");
 const modelMappingList = document.querySelector("#model-mapping-list");
@@ -2436,9 +2443,9 @@ function renderRequests() {
 
     const reasoning = document.createElement("small");
     reasoning.className = "request-reasoning";
-    reasoning.classList.toggle("is-persistent", item.reasoning_mode === "persistent");
-    const effort = item.reasoning_effort_update || item.reasoning_effort;
-    reasoning.textContent = requestReasoningEffortLabel(effort, item.reasoning_mode);
+    reasoning.classList.toggle("is-persistent", !item.reasoning_effort_override && item.reasoning_mode === "persistent");
+    const effort = item.reasoning_effort_override || item.reasoning_effort_update || item.reasoning_effort;
+    reasoning.textContent = item.reasoning_effort_override || requestReasoningEffortLabel(effort, item.reasoning_mode);
     reasoning.title = item.reasoning_tooltip || effort || "未指定推理强度";
 
     if (item.upstream_model_mismatch) {
@@ -3718,6 +3725,10 @@ function renderProviderRoles(status, current) {
     name.classList.toggle("unavailable", unavailable);
     name.textContent = id ? (unavailable ? "不可用 · " : "") + (provider?.name || "未知供应商") : "跟随主供应商";
     name.title = id ? name.textContent : "跟随主供应商" + (current ? " · " + current.name : "");
+    const settings = status.role_model_settings?.[role] || {};
+    const summary = document.querySelector("#role-" + role + "-model");
+    summary.textContent = (settings.model || "模型跟随客户端") + " · " + (settings.reasoning_effort || "强度跟随客户端");
+    summary.title = summary.textContent;
   }
 }
 
@@ -4478,6 +4489,104 @@ async function setProviderRole(role, provider) {
     controlRequestActive = false;
   }
 }
+
+function setProviderRoleError(message = "") {
+  providerRoleError.textContent = message;
+  providerRoleError.hidden = !message;
+}
+
+function updateProviderRoleEfforts(value = providerRoleEffort.value) {
+  const options = latestStatus?.role_model_options;
+  const model = options?.models.find(item => item.model === providerRoleModel.value);
+  const efforts = model?.reasoning_efforts || options?.reasoning_efforts || [];
+  providerRoleEffort.replaceChildren(new Option("不指定（跟随客户端）", ""),
+    ...efforts.map(effort => new Option(effort, effort)));
+  const invalid = Boolean(value && !efforts.includes(value));
+  if (invalid) {
+    const option = new Option(value, value);
+    option.disabled = true;
+    providerRoleEffort.add(option);
+  }
+  providerRoleEffort.value = value;
+  providerRoleEffort.setCustomValidity(invalid ? "当前模型不支持这一推理强度，请重新选择或不指定" : "");
+  setProviderRoleError(invalid ? "当前模型不支持 " + value + "，请重新选择推理强度或不指定。" : "");
+}
+
+function openProviderRoleEditor(role) {
+  if (!providerRoleNames[role] || !latestStatus?.role_model_options || uiConfig.service_id === "claude") return;
+  const settings = latestStatus.role_model_settings?.[role] || {};
+  const providerId = latestStatus.provider_roles[role] || "";
+  providerRoleEditor.dataset.role = role;
+  document.querySelector("#provider-role-title").textContent = (role === "subagent" ? "子代理" : "上下文压缩") + "设置";
+  providerRoleProvider.replaceChildren(new Option("不指定（沿用普通路由）", ""));
+  for (const provider of latestStatus.providers) {
+    const unavailable = !provider.has_credentials || provider.compatible === false;
+    const option = new Option(provider.name + (unavailable ? "（不可用）" : ""), provider.provider_id);
+    option.disabled = unavailable && provider.provider_id !== providerId;
+    providerRoleProvider.add(option);
+  }
+  if (providerId && !latestStatus.providers.some(provider => provider.provider_id === providerId)) {
+    providerRoleProvider.add(new Option("原供应商不可用", providerId));
+  }
+  providerRoleProvider.value = providerId;
+  providerRoleModel.replaceChildren(new Option("不指定（跟随客户端）", ""),
+    ...latestStatus.role_model_options.models.map(item => new Option(item.model, item.model)));
+  providerRoleModel.value = settings.model || "";
+  updateProviderRoleEfforts(settings.reasoning_effort || "");
+  providerRoleSave.disabled = false;
+  providerRoleEditor.showModal();
+}
+
+function closeProviderRoleEditor() {
+  if (!providerRoleSave.disabled) providerRoleEditor.close();
+}
+
+async function saveProviderRoleEditor(event) {
+  event.preventDefault();
+  if (controlRequestActive || !providerRoleForm.reportValidity()) return;
+  const role = providerRoleEditor.dataset.role;
+  const providerId = providerRoleProvider.value || null;
+  const payload = {role, model: providerRoleModel.value || null, reasoning_effort: providerRoleEffort.value || null};
+  // Keeping an already selected, temporarily unavailable provider does not need
+  // to revalidate the binding when only its model settings are being edited.
+  if (providerId !== (latestStatus.provider_roles[role] || null)) payload.provider_id = providerId;
+  statusRequestSequence++;
+  controlRequestActive = true;
+  providerRoleSave.disabled = true;
+  providerRoleForm.inert = true;
+  setProviderRoleError();
+  try {
+    const response = await fetchControl(controlUrl("/api/providers/roles") + "?" + timeRangeParams("usage"), {
+      method: "POST", headers: {...CONTROL_HEADER, "Content-Type": "application/json"},
+      body: JSON.stringify(payload), cache: "no-store",
+    });
+    if (!response.ok) throw new Error(await responseDetail(response, "角色设置保存失败"));
+    renderStatus(await response.json());
+    providerRoleEditor.close();
+    showToast("角色设置已保存", "新请求将使用所选模型和推理强度。");
+  } catch (error) {
+    setProviderRoleError(error.message || "角色设置保存失败");
+  } finally {
+    providerRoleSave.disabled = false;
+    providerRoleForm.inert = false;
+    controlRequestActive = false;
+  }
+}
+
+document.querySelectorAll("[data-configure-role]").forEach(button => {
+  button.addEventListener("click", () => openProviderRoleEditor(button.dataset.configureRole));
+});
+providerRoleModel?.addEventListener("change", () => updateProviderRoleEfforts());
+providerRoleEffort?.addEventListener("change", () => updateProviderRoleEfforts());
+providerRoleForm?.addEventListener("submit", saveProviderRoleEditor);
+document.querySelector("#provider-role-close")?.addEventListener("click", closeProviderRoleEditor);
+document.querySelector("#provider-role-cancel")?.addEventListener("click", closeProviderRoleEditor);
+providerRoleEditor?.addEventListener("cancel", event => { if (providerRoleSave.disabled) event.preventDefault(); });
+document.querySelector("#provider-role-reset")?.addEventListener("click", () => {
+  if (providerRoleSave.disabled) return;
+  providerRoleProvider.value = providerRoleModel.value = "";
+  updateProviderRoleEfforts("");
+});
 
 async function persistProviderBackup(provider, enabled) {
   const providerIds = latestStatus.providers

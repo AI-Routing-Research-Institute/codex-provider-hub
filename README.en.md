@@ -290,6 +290,13 @@ Use a provider card’s quick actions or the management menu to assign a global 
 - Compaction takes priority even for a subagent. An unassigned role uses normal routing, including any session or source overrides, and otherwise follows the main provider.
 - For example, you can map `6.1sol` to `6.3a` on the subagent provider. Choose a compaction provider that supports the Codex compaction endpoint. Each selected provider receives the context of requests routed to it.
 
+Click **Configure** beside either role in the current route panel to select an official model and reasoning effort independently. Both default to following the client. Effort choices use official values such as `low`, `medium`, `high`, `xhigh`, and `max`, filtered by the selected model. An effort can also be selected without a model; its availability then depends on the client's actual model.
+
+- An explicit role model is the final upstream model and takes precedence over provider model mappings. Leaving it unset preserves existing requests and mappings. Clearing a dedicated provider preserves the role's model and effort settings, which can use normal provider routing.
+- An explicit effort overrides the initial client effort and reasoning configuration updates. Leaving it unset preserves client behavior, including persistent reasoning. Request records retain the original values and show the role override.
+- Changes apply to new requests. Retries and failover retain the settings captured for that request. **Restore defaults**, followed by **Save**, clears the role's provider, model, and effort settings together.
+- Compaction settings apply to separate compaction requests; they cannot select a different model for automatic compaction inside a normal Responses request. Third-party providers determine actual model and effort availability. Unsupported settings retain the upstream error without silently lowering the effort.
+
 ### Model mapping
 
 - Each provider can maintain a model mapping table: local model names on the left, upstream names this provider understands on the right. Requests are translated per the current provider's table automatically, with no CLI changes.

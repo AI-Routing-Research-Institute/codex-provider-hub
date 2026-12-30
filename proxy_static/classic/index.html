@@ -157,8 +157,14 @@
               <button type="button" class="mini" id="manage-reserves">管理备用节点<span data-provider-icon="arrow"></span></button>
             </div>
             <div id="provider-roles" role="group" aria-label="全局供应商" hidden>
-              <div class="pair"><span><i data-provider-icon="subagent"></i>子代理</span><b class="ell" id="role-subagent"></b></div>
-              <div class="pair"><span><i data-provider-icon="compaction"></i>上下文压缩</span><b class="ell" id="role-compaction"></b></div>
+              <div class="role-config-row">
+                <div class="pair"><span><i data-provider-icon="subagent"></i>子代理</span><button type="button" class="text-button" data-configure-role="subagent" aria-label="配置子代理模型和推理强度" aria-haspopup="dialog">配置</button></div>
+                <b class="ell" id="role-subagent"></b><small id="role-subagent-model"></small>
+              </div>
+              <div class="role-config-row">
+                <div class="pair"><span><i data-provider-icon="compaction"></i>上下文压缩</span><button type="button" class="text-button" data-configure-role="compaction" aria-label="配置上下文压缩模型和推理强度" aria-haspopup="dialog">配置</button></div>
+                <b class="ell" id="role-compaction"></b><small id="role-compaction-model"></small>
+              </div>
             </div>
             <div id="route-notices">
               <div id="retry-state" hidden></div>
@@ -651,6 +657,23 @@
       <div class="actions">
         <button type="submit" class="action" value="cancel" autofocus>取消</button>
         <button type="submit" class="action danger" value="confirm"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="provider-role-editor" class="provider-editor" aria-labelledby="provider-role-title" aria-describedby="provider-role-help">
+    <form id="provider-role-form">
+      <div class="provider-editor-heading">
+        <div><strong id="provider-role-title">子代理设置</strong><span>保存后对新请求生效</span></div>
+        <button id="provider-role-close" class="usage-history-close" type="button" aria-label="关闭角色设置">×</button>
+      </div>
+      <label class="provider-editor-field"><span>供应商</span><select id="provider-role-provider" aria-label="角色供应商"></select></label>
+      <label class="provider-editor-field"><span>模型</span><select id="provider-role-model" aria-label="角色模型"></select></label>
+      <label class="provider-editor-field"><span>推理强度</span><select id="provider-role-effort" aria-label="角色推理强度"></select></label>
+      <p id="provider-role-help" class="role-editor-help">模型和推理强度可分别不指定，跟随客户端请求。指定模型优先于供应商模型映射。上下文压缩独立使用压缩设置。</p>
+      <p id="provider-role-error" class="provider-editor-error" role="alert" hidden></p>
+      <div class="provider-editor-actions">
+        <button id="provider-role-reset" class="text-button" type="button">恢复默认</button>
+        <div class="provider-editor-primary-actions"><button id="provider-role-cancel" class="secondary-button" type="button">取消</button><button id="provider-role-save" class="primary-button" type="submit">保存</button></div>
       </div>
     </form>
   </dialog>
