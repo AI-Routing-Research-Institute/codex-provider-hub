@@ -54,7 +54,8 @@ function fixture() {
       return { ok: true, json: async () => ({ ...status, provider_roles: next }) };
     },
   });
-  vm.runInContext(between("const providerRoleNames", "function renderUsageSummary")
+  vm.runInContext(between("function requestReasoningEffortLabel(", "function requestReasoningEffortView(")
+    + between("const providerRoleNames", "function renderUsageSummary")
     + between("async function setProviderRole(", "async function persistProviderBackup("), context);
   return { context, elements, calls, notices, main, agent, status };
 }
@@ -72,7 +73,7 @@ test("both menus use the same actions and the route summary follows reserves", (
   assert.equal(elements["#role-subagent"].title, agent.name);
   assert.equal(elements["#role-subagent"].innerHTML, undefined);
   assert.equal(elements["#role-subagent-model"].textContent, "模型跟随客户端 · 强度跟随客户端");
-  status.role_model_settings = { subagent: { model: "gpt-6.3-astra", reasoning_effort: "max" } };
+  status.role_model_settings = { subagent: { model: "gpt-6.3-astra", reasoning_effort: "MAX" } };
   context.renderProviderRoles(status, main);
   assert.equal(elements["#role-subagent-model"].textContent, "gpt-6.3-astra · max");
   const [remove, assign] = context.providerRoleButtons({ ...agent, has_credentials: false });

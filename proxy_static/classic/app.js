@@ -1824,20 +1824,31 @@ function formatHistoryTurns(value) {
 }
 
 function requestReasoningEffortLabel(value, mode) {
-  if (mode === "persistent") return "持续 ∞";
+  if (typeof mode === "string" && mode.trim().toLowerCase() === "persistent") return "persistent ∞";
   const raw = typeof value === "string" ? value.trim() : "";
   if (!raw) return "—";
   const labels = {
-    none: "关闭",
-    minimal: "极低",
-    low: "低",
-    medium: "中",
-    high: "高",
-    xhigh: "极高",
-    max: "最大",
+    none: "none",
+    minimal: "minimal",
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: "xhigh",
+    max: "max",
+    ultra: "ultra",
+    persistent: "persistent",
   };
   const key = raw.toLowerCase();
   return Object.hasOwn(labels, key) ? labels[key] : raw.slice(0, 40);
+}
+
+function requestReasoningEffortView(item) {
+  const value = raw => typeof raw === "string" ? raw.trim() : "";
+  const override = value(item?.reasoning_effort_override);
+  const effort = override || value(item?.reasoning_effort_update) || value(item?.reasoning_effort);
+  // Recorded role overrides have already been validated and replace the client's mode.
+  const mode = !override && value(item?.reasoning_mode).toLowerCase() === "persistent" ? "persistent" : "";
+  return { effort, mode, isPersistent: mode === "persistent", label: requestReasoningEffortLabel(effort, mode) };
 }
 
 function requestResultLabel(item) {
@@ -2442,11 +2453,11 @@ function renderRequests() {
     model.append(modelName);
 
     const reasoning = document.createElement("small");
+    const effort = requestReasoningEffortView(item);
     reasoning.className = "request-reasoning";
-    reasoning.classList.toggle("is-persistent", !item.reasoning_effort_override && item.reasoning_mode === "persistent");
-    const effort = item.reasoning_effort_override || item.reasoning_effort_update || item.reasoning_effort;
-    reasoning.textContent = item.reasoning_effort_override || requestReasoningEffortLabel(effort, item.reasoning_mode);
-    reasoning.title = item.reasoning_tooltip || effort || "未指定推理强度";
+    reasoning.classList.toggle("is-persistent", effort.isPersistent);
+    reasoning.textContent = effort.label;
+    reasoning.title = item.reasoning_tooltip || effort.effort || "未指定推理强度";
 
     if (item.upstream_model_mismatch) {
       reasoning.textContent += " · 模型不一致";
@@ -3727,7 +3738,7 @@ function renderProviderRoles(status, current) {
     name.title = id ? name.textContent : "跟随主供应商" + (current ? " · " + current.name : "");
     const settings = status.role_model_settings?.[role] || {};
     const summary = document.querySelector("#role-" + role + "-model");
-    summary.textContent = (settings.model || "模型跟随客户端") + " · " + (settings.reasoning_effort || "强度跟随客户端");
+    summary.textContent = (settings.model || "模型跟随客户端") + " · " + (settings.reasoning_effort ? requestReasoningEffortLabel(settings.reasoning_effort) : "强度跟随客户端");
     summary.title = summary.textContent;
   }
 }
@@ -4500,10 +4511,10 @@ function updateProviderRoleEfforts(value = providerRoleEffort.value) {
   const model = options?.models.find(item => item.model === providerRoleModel.value);
   const efforts = model?.reasoning_efforts || options?.reasoning_efforts || [];
   providerRoleEffort.replaceChildren(new Option("不指定（跟随客户端）", ""),
-    ...efforts.map(effort => new Option(effort, effort)));
+    ...efforts.map(effort => new Option(requestReasoningEffortLabel(effort), effort)));
   const invalid = Boolean(value && !efforts.includes(value));
   if (invalid) {
-    const option = new Option(value, value);
+    const option = new Option(requestReasoningEffortLabel(value), value);
     option.disabled = true;
     providerRoleEffort.add(option);
   }

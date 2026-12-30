@@ -21,6 +21,7 @@ vm.runInContext(
     formatRequestDuration,
     formatHistoryTurns,
     requestReasoningEffortLabel,
+    requestReasoningEffortView,
     requestResultLabel,
     requestActualProviderLabel,
   };`,
@@ -35,14 +36,17 @@ test("formats short and long request durations", () => {
 });
 
 test("labels request reasoning effort", () => {
-  assert.equal(context.api.requestReasoningEffortLabel("none"), "关闭");
-  assert.equal(context.api.requestReasoningEffortLabel("minimal"), "极低");
-  assert.equal(context.api.requestReasoningEffortLabel("low"), "低");
-  assert.equal(context.api.requestReasoningEffortLabel("medium"), "中");
-  assert.equal(context.api.requestReasoningEffortLabel("high"), "高");
-  assert.equal(context.api.requestReasoningEffortLabel("xhigh"), "极高");
-  assert.equal(context.api.requestReasoningEffortLabel(null), "—");
-  assert.equal(context.api.requestReasoningEffortLabel("custom"), "custom");
+  const label = context.api.requestReasoningEffortLabel;
+  for (const value of ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]) {
+    assert.equal(label(value), value);
+    assert.equal(label("  " + value.toUpperCase() + "  "), value);
+  }
+  for (const value of [undefined, null, "", "  ", 0, false]) assert.equal(label(value), "—");
+  assert.equal(label("Custom-Effort"), "Custom-Effort");
+  assert.equal(label("<img src=x onerror=alert(1)>"), "<img src=x onerror=alert(1)>");
+  assert.equal(label("Ab".repeat(30)), "Ab".repeat(20));
+  assert.equal(label("disabled"), "disabled");
+  assert.equal(label("disabled", " PERSISTENT "), "persistent ∞");
 });
 
 test("history turns show the original count including zero and distinguish missing data", () => {
@@ -110,21 +114,59 @@ test("session cells truncate long labels", () => {
   assert.match(classicStyles, /\.twice small[^{]*\{[^}]*white-space:nowrap; overflow:hidden; text-overflow:ellipsis/);
 });
 
-test("request labels distinguish persistent mode, raw disabled and later effort updates", () => {
-  const label = item => context.api.requestReasoningEffortLabel(
-    item.reasoning_effort_update || item.reasoning_effort, item.reasoning_mode,
-  );
+test("request reasoning resolves override, update and original without inferring a client mode", () => {
+  const resolve = context.api.requestReasoningEffortView;
+  const label = item => resolve(item).label;
   assert.equal(label({ reasoning_effort: "disabled" }), "disabled");
-  assert.equal(label({ reasoning_effort: "disabled", reasoning_mode: "persistent" }), "持续 ∞");
-  assert.equal(label({ reasoning_effort: "high", reasoning_effort_update: "disabled", reasoning_mode: "persistent" }), "持续 ∞");
-  assert.equal(label({ reasoning_effort: "disabled", reasoning_effort_update: "max" }), "最大");
-  assert.equal(label({ reasoning_effort: "MAX" }), "最大");
-  assert.equal(label({ reasoning_mode: "persistent" }), "持续 ∞");
-  assert.equal(label({}), "—");
+  assert.equal(label({ reasoning_effort: "disabled", reasoning_mode: "persistent" }), "persistent ∞");
+  assert.equal(label({ reasoning_effort: "high", reasoning_effort_update: "disabled", reasoning_mode: "persistent" }), "persistent ∞");
+  assert.equal(label({ reasoning_effort: "disabled", reasoning_effort_update: "max" }), "max");
+  assert.equal(label({ reasoning_effort: "ultra", reasoning_effort_update: "MAX" }), "max");
+  assert.equal(label({ reasoning_effort: "ULTRA" }), "ultra");
+  assert.equal(label({ reasoning_mode: "persistent" }), "persistent ∞");
+  assert.equal(label({ reasoning_effort: "high", reasoning_effort_update: "medium", reasoning_effort_override: " LOW " }), "low");
+  assert.equal(label({ reasoning_effort: "high", reasoning_effort_update: "medium", reasoning_effort_override: " " }), "medium");
+  assert.equal(label({ reasoning_effort: "high", reasoning_effort_update: null }), "high");
+  assert.equal(label({ reasoning_effort: "Custom-Effort" }), "Custom-Effort");
+  for (const override of ["none", "low", "medium", "high", "xhigh", "max"]) {
+    const view = resolve({ reasoning_effort: "disabled", reasoning_mode: "persistent", reasoning_effort_override: override.toUpperCase() });
+    assert.equal(view.label, override);
+    assert.equal(view.isPersistent, false);
+    assert.equal(view.mode, "");
+  }
+  assert.equal(resolve({ reasoning_effort_override: "Custom-Effort", reasoning_mode: "persistent" }).label, "Custom-Effort");
+  assert.equal(resolve({ reasoning_effort_override: "disabled", reasoning_mode: "persistent" }).isPersistent, false);
+  assert.equal(resolve({ reasoning_effort_override: {}, reasoning_mode: "persistent" }).isPersistent, true);
+  assert.equal(resolve({ reasoning_mode: " PERSISTENT " }).isPersistent, true);
+  assert.equal(label(), "—");
   assert.match(source, /item\.reasoning_tooltip/);
-  assert.match(source, /is-persistent/);
   assert.match(stylesSource, /\.request-reasoning\.is-persistent \{ color:/);
   assert.match(stylesSource, /\[data-theme="dark"\] \.request-reasoning\.is-persistent/);
+});
+
+test("request cells use resolved labels and modes while preserving safe text and model audit", () => {
+  const start = source.indexOf('const reasoning = document.createElement("small");', source.indexOf("function renderRequests"));
+  const end = source.indexOf("model.append(reasoning);", start);
+  assert.ok(start > 0 && end > start);
+  function render(item) {
+    const classes = new Set();
+    const cell = { classList: { toggle(name, enabled) { if (enabled) classes.add(name); }, add(name) { classes.add(name); } } };
+    const dom = vm.createContext({ item, document: { createElement: () => cell }, requestReasoningEffortView: context.api.requestReasoningEffortView });
+    vm.runInContext(source.slice(start, end), dom);
+    return { cell, classes };
+  }
+  const persistent = render({ reasoning_effort: "disabled", reasoning_mode: "persistent" });
+  assert.equal(persistent.cell.textContent, "persistent ∞");
+  assert.ok(persistent.classes.has("is-persistent"));
+  const overridden = render({ reasoning_effort: "disabled", reasoning_mode: "persistent", reasoning_effort_override: "HIGH", reasoning_tooltip: "角色指定" });
+  assert.equal(overridden.cell.textContent, "high");
+  assert.equal(overridden.cell.title, "角色指定");
+  assert.ok(!overridden.classes.has("is-persistent"));
+  const unsafe = render({ reasoning_effort: "<img src=x onerror=alert(1)>" });
+  assert.equal(unsafe.cell.textContent, "<img src=x onerror=alert(1)>");
+  assert.equal(unsafe.cell.innerHTML, undefined);
+  assert.equal(render({ reasoning_effort: "max", upstream_model_mismatch: true }).cell.textContent, "max · 模型不一致");
+  assert.equal(render({ model: "client", reasoning_effort: "ultra", upstream_model: "mapped" }).cell.textContent, "ultra → mapped");
 });
 
 test("the request list shows the stream failure and retains the detailed error", () => {

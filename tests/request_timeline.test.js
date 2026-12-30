@@ -4,8 +4,34 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const vm = require("node:vm");
 const helpers = import("../proxy_static/src/request-timing.js");
 const cacheViews = import("../proxy_static/src/request-cache.js");
+
+test("request details compute the same effective effort and mode as request cells", () => {
+  const classic = fs.readFileSync(path.join(__dirname, "../proxy_static/classic/app.js"), "utf8");
+  const component = fs.readFileSync(path.join(__dirname, "../proxy_static/src/components/RequestTimeline.vue"), "utf8");
+  const computedLine = component.match(/^const effort = computed\(.+$/m)?.[0];
+  assert.ok(computedLine, "execute the actual detail computed binding");
+  const props = { item: {} };
+  const context = vm.createContext({ props, computed: getter => ({ get value() { return getter(); } }) });
+  context.window = context;
+  vm.runInContext(classic.slice(classic.indexOf("function requestReasoningEffortLabel("), classic.indexOf("function requestResultLabel("))
+    + "\n" + computedLine + "; this.readEffort = () => effort.value;", context);
+  for (const [item, label, isPersistent] of [
+    [{ reasoning_effort: "disabled", reasoning_mode: "persistent", reasoning_effort_override: "HIGH" }, "high", false],
+    [{ reasoning_effort: "disabled", reasoning_mode: "persistent" }, "persistent ∞", true],
+    [{ reasoning_effort: "ultra", reasoning_effort_update: "MAX" }, "max", false],
+    [{ reasoning_effort: "minimal" }, "minimal", false],
+    [{ reasoning_effort: "disabled" }, "disabled", false],
+    [{}, "—", false],
+  ]) {
+    props.item = item;
+    assert.equal(context.readEffort().label, label);
+    assert.equal(context.readEffort().isPersistent, isPersistent);
+  }
+  assert.match(component, /class="request-reasoning" :class="\{ 'is-persistent': effort\.isPersistent \}">\{\{ effort\.label \}\}/);
+});
 
 test("session totals compare one snapshot and preserve the sign of the difference", async () => {
   const { sessionTokenStats } = await helpers;

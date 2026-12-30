@@ -90,7 +90,8 @@ function fixture() {
       return { ok: true, json: async () => next };
     },
   });
-  vm.runInContext(source.slice(source.indexOf("function setProviderRoleError("), source.indexOf("async function persistProviderBackup(")), context);
+  vm.runInContext(source.slice(source.indexOf("function requestReasoningEffortLabel("), source.indexOf("function requestReasoningEffortView("))
+    + source.slice(source.indexOf("function setProviderRoleError("), source.indexOf("async function persistProviderBackup(")), context);
   return { context, elements, calls, notices };
 }
 
@@ -107,6 +108,7 @@ test("official model and raw effort choices follow the model and require an expl
   assert.equal(elements["#provider-role-model"].options[0].textContent, "不指定（跟随客户端）");
   assert.equal(elements["#provider-role-effort"].value, "none");
   assert.deepEqual(elements["#provider-role-effort"].options.slice(1).map(option => option.textContent), ["none", "low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(elements["#provider-role-effort"].options.slice(1).map(option => option.value), ["none", "low", "medium", "high", "xhigh", "max"]);
   elements["#provider-role-model"].value = "gpt-6.3-astra";
   context.updateProviderRoleEfforts();
   assert.match(elements["#provider-role-effort"].validationMessage, /不支持/);
@@ -115,6 +117,20 @@ test("official model and raw effort choices follow the model and require an expl
   context.updateProviderRoleEfforts();
   assert.equal(elements["#provider-role-effort"].validationMessage, "");
   assert.equal(elements["#provider-role-error"].hidden, true);
+});
+
+test("effort labels use the shared formatter without changing stored values or model filtering", () => {
+  const { context, elements } = fixture();
+  context.latestStatus.role_model_options.models[1].reasoning_efforts = ["none", "HIGH"];
+  context.openProviderRoleEditor("subagent");
+  const select = elements["#provider-role-effort"];
+  assert.deepEqual(select.options.map(option => [option.textContent, option.value]), [
+    ["不指定（跟随客户端）", ""], ["none", "none"], ["high", "HIGH"],
+  ]);
+  context.updateProviderRoleEfforts("Custom-Effort".repeat(4));
+  assert.equal(select.options.at(-1).textContent, "Custom-Effort".repeat(4).slice(0, 40));
+  assert.equal(select.options.at(-1).value, "Custom-Effort".repeat(4));
+  assert.equal(select.options.at(-1).disabled, true);
 });
 
 test("saving and resetting preserve the other role and failures retain an editable draft", async () => {
