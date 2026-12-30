@@ -671,7 +671,7 @@
         <div class="field">
           <label for="provider-role-provider">供应商 <small>可选</small></label>
           <select id="provider-role-provider" data-picker="role-provider" aria-label="角色供应商" aria-describedby="provider-role-provider-help"></select>
-          <p id="provider-role-provider-help" class="helper">不指定时，沿用普通请求的供应商路由。</p>
+          <p id="provider-role-provider-help" class="helper"></p>
         </div>
         <div class="field">
           <label for="provider-role-model">模型 <small>可选</small></label>
@@ -683,7 +683,10 @@
           <select id="provider-role-effort" data-picker="role-effort" aria-label="角色推理强度" aria-describedby="provider-role-effort-help provider-role-error"></select>
           <p id="provider-role-effort-help" class="helper">可单独指定，选项随模型调整。</p>
         </div>
-        <div class="role-note"><span data-provider-icon="info"></span><p id="provider-role-help">模型和推理强度可分别跟随客户端。指定模型时，优先使用这里的设置。</p></div>
+        <div class="role-note">
+          <span data-provider-icon="info" aria-hidden="true"></span>
+          <ol id="provider-role-help"></ol>
+        </div>
         <p id="provider-role-error" class="error" role="alert" hidden></p>
       </div>
       <footer class="actions">

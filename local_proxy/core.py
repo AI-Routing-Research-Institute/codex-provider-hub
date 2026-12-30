@@ -46,6 +46,7 @@ from local_proxy.codex_role_settings import (
     normalize_role_model_settings, role_model_options,
 )
 from local_proxy.codex_session_tokens import session_token_summary
+from local_proxy.codex_subagent_session import SubagentSession
 from local_proxy.codex_token_repair import (
     ensure_repair_schema, repair_status, repair_worker, request_repair_fields,
 )
@@ -7196,6 +7197,11 @@ async def _forward_request_with_lease(
             # History excludes this reply. Leave one slot for it before Codex sends /compact.
             threshold = await asyncio.to_thread(compaction_threshold, model)
     mask_request = masking_service is not None and masking_service.enabled and request.method == "POST"
+    subagent_session = None
+    if role == "subagent" and snapshot.role_provider_id is not None:
+        # Freeze the original wire identity with this request's role settings.
+        # Local attribution and all response handling keep the real identities.
+        subagent_session = await asyncio.to_thread(SubagentSession.from_request, request.headers, decoded_request)
     before_masking = upstream_request_body
     prepared_route = None
     reroute_before_attempt = True
@@ -7367,6 +7373,10 @@ async def _forward_request_with_lease(
                     model=attempt_model,
                     reasoning_effort=reasoning_effort,
                 )
+        if subagent_session is not None:
+            headers, request_body_for_attempt = await asyncio.to_thread(
+                subagent_session.apply, headers, request_body_for_attempt,
+            )
         prepare_request_body = getattr(attempt_protocol_adapter, "prepare_request_body", None)
         if responses_request and prepare_request_body is not None:
             transformed_body = await asyncio.to_thread(

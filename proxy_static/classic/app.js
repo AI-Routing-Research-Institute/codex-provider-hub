@@ -4542,6 +4542,24 @@ function openProviderRoleEditor(role) {
   const providerId = latestStatus.provider_roles[role] || "";
   providerRoleEditor.dataset.role = role;
   document.querySelector("#provider-role-title").textContent = (role === "subagent" ? "子代理" : "上下文压缩") + "设置";
+  document.querySelector("#provider-role-provider-help").textContent = role === "subagent"
+    ? "不指定时，跟随主供应商，保留原会话编号。"
+    : "不指定时，沿用普通请求的供应商路由。";
+  const notes = [
+    "模型和推理强度可分别跟随客户端。",
+    "指定模型时，优先使用这里的设置。",
+  ];
+  if (role === "subagent") {
+    notes.push(
+      "指定供应商后，子代理向该供应商发送请求时，用自身的 thread-id 作为会话编号。",
+      "本地请求记录、父子归属和返回结果不变。",
+    );
+  }
+  document.querySelector("#provider-role-help").replaceChildren(...notes.map(text => {
+    const item = document.createElement("li");
+    item.textContent = text;
+    return item;
+  }));
   providerRoleProvider.replaceChildren(new Option("不指定（沿用普通路由）", ""));
   for (const provider of latestStatus.providers) {
     const unavailable = !provider.has_credentials || provider.compatible === false;

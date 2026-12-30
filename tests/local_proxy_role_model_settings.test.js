@@ -22,7 +22,7 @@ function fixture() {
       this.open = false;
     }
     add(option) { this.options.push(option); }
-    replaceChildren(...options) { this.options = options; this.value = options[0]?.value || ""; }
+    replaceChildren(...options) { this.children = this.options = options; this.value = options[0]?.value || ""; }
     addEventListener(type, callback) { this.events[type] = callback; }
     dispatchEvent(event) { this.events[event.type]?.(event); return true; }
     setCustomValidity(message) { this.validationMessage = message; }
@@ -30,7 +30,7 @@ function fixture() {
     close() { this.open = false; }
     reportValidity() { return !elements["#provider-role-effort"].validationMessage; }
   }
-  for (const suffix of ["editor", "form", "provider", "model", "effort", "error", "save", "title", "close", "cancel", "reset"]) {
+  for (const suffix of ["editor", "form", "provider", "model", "effort", "error", "save", "title", "close", "cancel", "reset", "provider-help", "help"]) {
     elements["#provider-role-" + suffix] = new Element();
   }
   const codexStatus = {
@@ -65,7 +65,7 @@ function fixture() {
     CONTROL_HEADER: { "X-Local-Proxy-Control": "1" },
     Event,
     Option: function Option(text, value) { this.textContent = text; this.value = value; },
-    document: { querySelector: selector => elements[selector], querySelectorAll: () => [] },
+    document: { querySelector: selector => elements[selector], querySelectorAll: () => [], createElement: tag => ({ tagName: tag.toUpperCase() }) },
     controlUrl: suffix => "/control/codex" + suffix,
     timeRangeParams: () => "usage_window=today",
     renderStatus(next) { context.latestStatus = next; },
@@ -117,6 +117,34 @@ test("official model and raw effort choices follow the model and require an expl
   context.updateProviderRoleEfforts();
   assert.equal(elements["#provider-role-effort"].validationMessage, "");
   assert.equal(elements["#provider-role-error"].hidden, true);
+});
+
+test("numbered role guidance replaces subagent session details when switching to compaction", () => {
+  const { context, elements } = fixture();
+  assert.match(html, /<dialog id="provider-role-editor"[^>]*aria-describedby="provider-role-help"/);
+  assert.match(html, /<ol id="provider-role-help">/);
+  const notes = () => elements["#provider-role-help"].children.map(item => {
+    assert.equal(item.tagName, "LI");
+    return item.textContent;
+  });
+  context.openProviderRoleEditor("subagent");
+  const subagentNotes = notes();
+  assert.match(elements["#provider-role-provider-help"].textContent, /不指定.*跟随主供应商.*保留原会话编号/);
+  assert.match(subagentNotes[0], /模型和推理强度.*跟随客户端/);
+  assert.match(subagentNotes[1], /指定模型.*优先/);
+  assert.match(subagentNotes[2], /指定供应商.*子代理.*自身的 thread-id.*会话编号/);
+  assert.match(subagentNotes[3], /本地请求记录、父子归属和返回结果不变/);
+  elements["#provider-role-cancel"].events.click();
+  context.openProviderRoleEditor("compaction");
+  assert.equal(elements["#provider-role-provider-help"].textContent, "不指定时，沿用普通请求的供应商路由。");
+  assert.deepEqual(notes(), subagentNotes.slice(0, 2));
+  assert.doesNotMatch(notes().join(""), /会话编号|thread-id|子代理/);
+  elements["#provider-role-cancel"].events.click();
+  delete context.latestStatus.provider_roles.subagent;
+  context.openProviderRoleEditor("subagent");
+  assert.equal(elements["#provider-role-provider"].value, "");
+  assert.deepEqual(notes(), subagentNotes);
+  assert.match(elements["#provider-role-provider-help"].textContent, /跟随主供应商.*保留原会话编号/);
 });
 
 test("effort labels use the shared formatter without changing stored values or model filtering", () => {
