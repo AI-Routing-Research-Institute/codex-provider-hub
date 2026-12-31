@@ -65,9 +65,15 @@
             <span :class="sessionTokens.tone" role="status">{{ sessionTokens.label }}</span>
           </div>
           <div v-if="sessionTokens.actual" class="tiny-stats session-tokens">
-            <div title="会话最新的累计输入与累计输出之和，已包含缓存和推理用量"><small>真实累计</small><b>{{ sessionTokens.actual }}</b></div>
-            <div title="Codex 日志最新的累计总数"><small>日志累计</small><b>{{ sessionTokens.logged }}</b></div>
-            <div title="日志累计减去真实累计"><small>差额</small><b :class="sessionTokens.tone">{{ sessionTokens.difference }}</b></div>
+            <div :title="`${sessionTokens.exact.actual} Token · 会话最新的累计输入与累计输出之和，已包含缓存和推理用量`">
+              <small>真实累计</small><b>{{ sessionTokens.actual }}</b>
+            </div>
+            <div :title="`${sessionTokens.exact.logged} Token · Codex 日志最新的累计总数`">
+              <small>日志累计</small><b>{{ sessionTokens.logged }}</b>
+            </div>
+            <div :title="`${sessionTokens.exact.difference} Token · 日志累计减去真实累计`">
+              <small>差额</small><b :class="sessionTokens.tone">{{ sessionTokens.difference }}</b>
+            </div>
           </div>
           <small v-if="sessionRepair" role="status">
             <b :class="sessionRepair.tone">{{ sessionRepair.label }}</b> {{ sessionRepair.hint }}

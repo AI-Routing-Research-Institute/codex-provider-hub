@@ -33,23 +33,41 @@ test("request details compute the same effective effort and mode as request cell
   assert.match(component, /class="request-reasoning" :class="\{ 'is-persistent': effort\.isPersistent \}">\{\{ effort\.label \}\}/);
 });
 
-test("session totals compare one snapshot and preserve the sign of the difference", async () => {
+test("session totals use compact units and keep exact signed counts for tooltips", async () => {
   const { sessionTokenStats } = await helpers;
   const sample = sessionTokenStats({ actual: 1572, logged: 245848 });
-  assert.equal(sample.actual, "1,572");
-  assert.equal(sample.logged, "245,848");
-  assert.equal(sample.difference, "+244,276");
+  assert.equal(sample.actual, "1.57K");
+  assert.equal(sample.logged, "245.85K");
+  assert.equal(sample.difference, "+244.28K");
+  assert.deepEqual(sample.exact, { actual: "1,572", logged: "245,848", difference: "+244,276" });
   assert.equal(sample.label, "日志偏高");
   assert.match(sample.hint, /自动压缩/);
+  const negative = sessionTokenStats({ actual: 1_250_000_000, logged: 1_249_000_000 });
+  assert.equal(negative.actual, "1.25B");
+  assert.equal(negative.logged, "1.25B");
+  assert.equal(negative.difference, "-1M");
+  assert.equal(negative.exact.difference, "-1,000,000");
+  const threshold = sessionTokenStats({ actual: 999, logged: 1000 });
+  assert.equal(threshold.actual, "999");
+  assert.equal(threshold.logged, "1K");
+  assert.equal(threshold.difference, "+1");
+});
+
+test("session differences and correction status use the original totals before rounding", async () => {
+  const { sessionTokenStats, sessionRepairStatus } = await helpers;
   const lower = sessionTokenStats({ actual: 12345678901, logged: 12345678900 });
-  assert.equal(lower.actual, "12,345,678,901");
+  assert.equal(lower.actual, "12.35B");
+  assert.equal(lower.logged, lower.actual);
+  assert.equal(lower.exact.actual, "12,345,678,901");
   assert.equal(lower.difference, "-1");
   assert.equal(lower.label, "日志偏低");
   assert.equal(lower.hint, "");
+  assert.equal(sessionRepairStatus("succeeded", lower).label, "已跳过");
   const zero = sessionTokenStats({ actual: 0, logged: 0 });
   assert.equal(zero.label, "一致");
   assert.equal(zero.difference, "0");
   assert.equal(zero.actual, "0");
+  assert.deepEqual(zero.exact, { actual: "0", logged: "0", difference: "0" });
 });
 
 test("missing session data stays distinct from zero and legacy details omit the section", async () => {
