@@ -54,7 +54,7 @@ from local_proxy.codex_token_repair import (
 )
 from local_proxy.protocols.responses_compaction import CompactionAdjustment, CompactionSignal
 from local_proxy.protocols.responses_history import (
-    ConversationTurnLimit, count_conversation_turns, limit_conversation_history,
+    ConversationTurnLimit, count_conversation_turns, limit_conversation_history, recover_oversized_history,
 )
 from local_proxy.protocols.responses_reasoning import (
     _sse_event_commits_response, _sse_event_payload, defer_reasoning,
@@ -3919,7 +3919,26 @@ class ProviderRouter:
         self._on_provider_roles_changed = on_provider_roles_changed
         self._role_model_settings = normalize_role_model_settings(role_model_settings)
         self._on_role_settings_changed = on_role_settings_changed
+        self._history_repairs: dict[tuple[str, str], tuple[float, bytes]] = {}
         self.replace_providers(providers, preferred_id=current_provider_id)
+
+    def history_repair(self, thread_id: str, provider_id: str) -> bytes | None:
+        with self._lock:
+            key = (thread_id, provider_id)
+            entry = self._history_repairs.get(key)
+            if entry and entry[0] > time.monotonic():
+                return entry[1]
+            self._history_repairs.pop(key, None)
+            return None
+
+    def remember_history_repair(self, thread_id: str, provider_id: str, signature: bytes) -> None:
+        # No body, rollout or configuration is persisted. Scope to this router.
+        with self._lock:
+            key = (thread_id, provider_id)
+            self._history_repairs.pop(key, None)
+            if len(self._history_repairs) >= 256:
+                self._history_repairs.pop(next(iter(self._history_repairs)))
+            self._history_repairs[key] = (time.monotonic() + 3600, signature)
 
     @staticmethod
     def _credential_state_key(provider_id: str, credential_index: int = 0) -> str:
@@ -7213,6 +7232,14 @@ async def _forward_request_with_lease(
         # Freeze the original wire identity with this request's role settings.
         # Local attribution and all response handling keep the real identities.
         subagent_session = await asyncio.to_thread(SubagentSession.from_request, request.headers, decoded_request)
+    history_repair = None
+    rejected_provider = None
+    if codex_retry and thread_id:
+        expected = router.history_repair(thread_id, snapshot.provider.provider_id)
+        if expected is not None:
+            repair = await asyncio.to_thread(recover_oversized_history, upstream_request_body, expected=expected)
+            if repair is not None:
+                upstream_request_body, history_repair = repair
     before_masking = upstream_request_body
     prepared_route = None
     reroute_before_attempt = True
@@ -7557,6 +7584,20 @@ async def _forward_request_with_lease(
                     retry_kind = failure_kind
                 elif (snapshot.failover_enabled or codex_retry) and failure_kind == "provider_quota_exhausted":
                     retry_kind = failure_kind
+            if (codex_retry and denial_status == 413 and history_repair is None
+                    and attempt_protocol_adapter is None and not item_id_repairs):
+                # Retry once only with a strictly smaller history, never with
+                # the rejected body. Reapply masking and routing transforms.
+                repair = await asyncio.to_thread(recover_oversized_history, before_masking)
+                if repair is not None and len(repair[0]) < len(request_body_for_attempt):
+                    before_masking, history_repair = repair
+                    upstream_request_body = before_masking
+                    prepared_route = None
+                    rejected_provider = provider.provider_id
+                    denial_status = None
+                    retry_kind = "request_history_repair"
+                    retry_summary = "HTTP 413：仅对出站副本精简旧轮次的重复不透明推理项"
+                    retry_delay = 0.0
             if retry_kind is None:
                 if upstream_response.is_stream_consumed:
                     first_chunk = upstream_response.content or None
@@ -7859,13 +7900,11 @@ async def _forward_request_with_lease(
         if codex_retry and retry_kind in ("provider_quota_exhausted", "permanent_request_error"):
             # An error envelope can arrive inside an HTTP 200 JSON/SSE response.
             denial_status = upstream_response.status_code if upstream_response.status_code >= 400 else 400
+        repairing = retry_kind in ("request_item_id_repair", "request_history_repair")
         can_retry = (
             denial_status is None
             and retry_kind is not None
-            and (
-                retry_kind == "request_item_id_repair"
-                or retry_policy.allows_attempt(attempt + 1)
-            )
+            and (repairing or retry_policy.allows_attempt(attempt + 1))
             and not request_disconnected
         )
         if retry_kind is not None and retry_summary is None and upstream_response is not None:
@@ -7904,7 +7943,7 @@ async def _forward_request_with_lease(
             if retry_kind is not None:
                 if (
                     denial_status is None
-                    and retry_kind != "request_item_id_repair"
+                    and not repairing
                     and not request_disconnected
                 ):
                     router.record_outcome(
@@ -7937,7 +7976,7 @@ async def _forward_request_with_lease(
         failed_provider_id = snapshot.provider.provider_id
         rerouted = False
         wait_for_pool_cooldown = False
-        if retry_kind != "request_item_id_repair":
+        if not repairing:
             router.record_retry_failure(snapshot, policy=retry_policy)
             previous_cursor = snapshot.failover_cursor
             if snapshot.failover_enabled:
@@ -7984,7 +8023,7 @@ async def _forward_request_with_lease(
             max_attempts=(
                 MAX_INPUT_ITEM_ID_REPAIRS_PER_REQUEST + 1
                 if retry_kind == "request_item_id_repair"
-                else retry_policy.max_attempts
+                else 2 if retry_kind == "request_history_repair" else retry_policy.max_attempts
             ),
             delay_seconds=retry_delay,
             kind=retry_kind,
@@ -7999,7 +8038,7 @@ async def _forward_request_with_lease(
             ),
             response_complete=lifecycle.attempt_response_complete,
         )
-        if retry_kind == "request_item_id_repair":
+        if repairing:
             reroute_before_attempt = False
         else:
             await disconnect_monitor.run(retry_sleep(retry_delay))
@@ -8342,6 +8381,9 @@ async def _forward_request_with_lease(
                         history_summary = _sanitize_retry_summary(f"HTTP 404：{detail}")
 
             successful = history_kind is None
+            if (successful and terminal_event == "response.completed" and history_repair is not None
+                    and thread_id and rejected_provider == snapshot.provider.provider_id):
+                router.remember_history_repair(thread_id, rejected_provider, history_repair)
             if history_kind == "process_restarted":
                 state = "interrupted"
             elif history_kind in {"client_disconnected", "session_superseded", "manual_stop"}:
