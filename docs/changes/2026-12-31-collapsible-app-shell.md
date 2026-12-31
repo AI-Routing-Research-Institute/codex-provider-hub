@@ -25,7 +25,7 @@ status = "verified"
 
 ## 非目标
 
-不修改后端、存储结构或接口，不更改业务语义，不重做无关页面和弹窗。用户验收后仅在本地功能分支提交，不推送、创建 PR、合并或发版。
+不修改后端、存储结构或接口，不更改业务语义，不重做无关页面和弹窗。本次合并不发版。
 
 ## 兼容性
 
@@ -71,4 +71,4 @@ status = "verified"
 
 ## PR
 
-按用户要求仅本地提交，未创建 PR。
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/167

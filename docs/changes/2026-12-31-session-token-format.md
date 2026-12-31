@@ -54,4 +54,4 @@ status = "verified"
 
 ## PR
 
-仅本地修改，未创建 PR。
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/167
