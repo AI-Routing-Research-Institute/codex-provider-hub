@@ -1,7 +1,10 @@
 <template>
   <section class="studio-page studio-mask" aria-labelledby="masking-title">
     <div class="title">
-      <h1 id="masking-title">脱敏报告</h1>
+      <div class="page-heading">
+        <h1 id="masking-title">脱敏报告</h1>
+        <button type="button" class="iconbtn" title="刷新脱敏报告" aria-label="刷新脱敏报告" :disabled="loading || saving" @click="resetAndLoad"><StudioIcon name="rotate" /></button>
+      </div>
       <div class="tools">
         <StudioSelect v-model="period" label="报告时间范围" :options="periods" period @change="resetAndLoad" />
         <span class="rule"></span>
@@ -20,6 +23,7 @@
         <button type="button" class="tab" :class="{active: recordsOpen}" :aria-pressed="recordsOpen" @click="!recordsOpen && showRecords('all')">识别记录</button>
       </div>
       <StudioSelect v-if="recordsOpen" v-model="kindFilter" label="脱敏类型筛选" :options="kinds" @change="resetAndLoad" />
+      <span v-else class="page-description">识别记录中可按类型筛选</span>
     </div>
     <div v-if="error" class="tip warn" role="alert">{{ error }}<button type="button" class="link" :disabled="loading || saving" @click="retryReport">重新读取</button></div>
     <div v-if="settings.storage_warning" class="tip warn" role="status"><StudioIcon name="alert" />脱敏报告写入异常，部分记录可能缺失，请检查本地磁盘。</div>
@@ -121,10 +125,6 @@
         </template>
         <div v-else class="empty" role="status">{{ loading ? '正在读取详情…' : '暂无记录可显示' }}</div>
       </aside>
-    </div>
-    <div class="page-note">
-      <button type="button" class="link" :disabled="loading || saving" @click="resetAndLoad"><StudioIcon name="rotate" />刷新脱敏报告</button>
-      <span>识别记录中可按类型筛选</span>
     </div>
   </section>
 </template>

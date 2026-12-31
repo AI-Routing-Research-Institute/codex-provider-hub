@@ -109,6 +109,21 @@ test("mounted features use the shared API helper and clean up polling timers", (
   }
 });
 
+test("Token report uses the shared dialog controls around the poster", () => {
+  const dialog = fs.readFileSync(path.join(root, "components", "ShareCardDialog.vue"), "utf8");
+  const styles = fs.readFileSync(path.join(root, "classic-features.css"), "utf8");
+
+  assert.match(dialog, /<dialog [^>]*class="studio-page sheet share-card-modal"[^>]*aria-labelledby="share-card-title"/);
+  assert.match(dialog, /panel\.value\.showModal\(\)/);
+  assert.match(dialog, /@close="emit\('close'\)"[^>]*@click\.self="panel\.close\(\)"/);
+  assert.match(dialog, /class="pop-top"[\s\S]*?<h2 id="share-card-title">今日 Token 战报<\/h2>/);
+  assert.match(dialog, /class="iconbtn"[^>]*autofocus[^>]*@click="panel\.close\(\)"/);
+  assert.match(dialog, /class="pop-content"[\s\S]*?<canvas[\s\S]*?class="sheet-actions"/);
+  assert.match(dialog, /class="plain"[^>]*:disabled="loading \|\| !data"[^>]*@click="downloadCard"/);
+  assert.match(dialog, /class="action primary"[^>]*:disabled="loading \|\| !data"[^>]*@click="copyCard"/);
+  assert.doesNotMatch(dialog + styles, /share-terminal-button|share-card-actions-terminal/);
+});
+
 test("Token share poster redraws as the terminal-style card", () => {
   const shareCard = fs.readFileSync(path.join(root, "components", "ShareCardDialog.vue"), "utf8");
   const shareCardData = fs.readFileSync(path.join(root, "share-card.js"), "utf8");
@@ -139,6 +154,5 @@ test("Token share poster redraws as the terminal-style card", () => {
   assert.match(shareCardData, /Space Grotesk/);
   assert.doesNotMatch(shareCardData, /posterStars/);
   assert.doesNotMatch(shareCardData, /posterLayout/);
-  assert.match(styles, /\.share-terminal-button\.primary/);
   assert.match(styles, /\.share-card-canvas/);
 });

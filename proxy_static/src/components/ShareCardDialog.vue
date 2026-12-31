@@ -1,27 +1,37 @@
 <template>
-  <div class="share-card-modal" role="dialog" aria-modal="true" aria-labelledby="share-card-title" @click.self="$emit('close')">
-    <div class="share-card-dialog">
-      <div class="share-card-heading">
-        <div><strong id="share-card-title">今日 Token 战报</strong><span>{{ subtitle }}</span></div>
-        <button class="usage-history-close" type="button" aria-label="关闭战报海报" @click="$emit('close')"><UiIcon name="close" /></button>
+  <dialog ref="panel" class="studio-page sheet share-card-modal" aria-labelledby="share-card-title"
+    aria-describedby="share-card-subtitle" @close="emit('close')" @click.self="panel.close()">
+    <div class="pop-top">
+      <div>
+        <h2 id="share-card-title">今日 Token 战报</h2>
+        <small id="share-card-subtitle" role="status">
+          <span v-if="notice" :class="notice.tone === 'error' ? 'pink' : 'green'">{{ notice.detail }}</span>
+          <template v-else>数据统计自今日 00:00 起 <span class="share-card-period">对比为昨日全天</span></template>
+        </small>
       </div>
-      <p v-if="error" class="share-card-error" role="alert">{{ error }}</p>
-      <div class="share-card-stage">
-        <div v-if="loading" class="share-card-placeholder">正在生成战报…</div>
+      <button class="iconbtn" type="button" aria-label="关闭战报海报" autofocus @click="panel.close()"><StudioIcon name="close" /></button>
+    </div>
+    <div class="pop-content">
+      <p v-if="error" class="pink" role="alert">{{ error }}</p>
+      <div v-else class="share-card-stage">
+        <div v-if="loading" class="share-card-placeholder" role="status">正在生成战报…</div>
         <canvas v-show="!loading" ref="canvasElement" class="share-card-canvas share-card-canvas-terminal" width="384" height="664" aria-label="今日 Token 战报海报预览" />
       </div>
-      <p v-if="!loading && data && !data.hasData" class="share-card-empty">今天还没有请求记录，先领一张零消耗战报也不错。</p>
-      <p v-if="notice" class="share-card-notice" :class="{ error: notice.tone === 'error' }" role="status">{{ notice.detail }}</p>
-      <div class="share-card-actions share-card-actions-terminal">
-        <button class="share-terminal-button" type="button" :disabled="loading || !data" @click="downloadCard">{{ downloadState || '下载海报' }}</button>
-        <button class="share-terminal-button primary" type="button" :disabled="loading || !data" @click="copyCard">{{ copyState || '复制海报' }}</button>
-      </div>
     </div>
-  </div>
+    <div class="sheet-actions">
+      <p v-if="!loading && data && !data.hasData" class="share-card-empty">今天还没有请求记录，先领一张零消耗战报也不错。</p>
+      <button class="plain" type="button" :disabled="loading || !data" @click="downloadCard">
+        <StudioIcon :name="downloadState ? 'check' : 'downmove'" />{{ downloadState || '下载海报' }}
+      </button>
+      <button class="action primary" type="button" :disabled="loading || !data" @click="copyCard">
+        <StudioIcon :name="copyState === '已复制' ? 'check' : 'copy'" />{{ copyState || '复制海报' }}
+      </button>
+    </div>
+  </dialog>
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
 import { controlBase, controlFetch } from '../api.js'
 import { formatTokenCount } from '../token-format.js'
 import {
@@ -33,9 +43,10 @@ import {
   terminalCardTheme,
   yesterdayCompare
 } from '../share-card.js'
-import UiIcon from './ui/UiIcon.vue'
+import StudioIcon from './StudioIcon.vue'
 
 const emit = defineEmits(['close'])
+const panel = ref(null)
 const canvasElement = ref(null)
 const loading = ref(true)
 const error = ref('')
@@ -43,13 +54,10 @@ const copyState = ref('')
 const downloadState = ref('')
 const notice = ref(null)
 const data = ref(null)
-const subtitle = ref('数据统计自今日 00:00 起 · 对比为昨日全天')
 let canvasBlob = null
-let keyHandler
 
 onMounted(async () => {
-  keyHandler = event => { if (event.key === 'Escape') emit('close') }
-  window.addEventListener('keydown', keyHandler)
+  panel.value.showModal()
   try {
     const now = new Date()
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
@@ -87,8 +95,6 @@ onMounted(async () => {
     error.value = loadError.message || '无法读取今日用量'
   }
 })
-
-onBeforeUnmount(() => { window.removeEventListener('keydown', keyHandler) })
 
 function roundedRect(context, x, y, width, height, radius) {
   if (typeof context.roundRect === 'function') { context.beginPath(); context.roundRect(x, y, width, height, radius); return }
