@@ -39,7 +39,9 @@ from local_proxy.debug_control import register_debug_routes
 from local_proxy.client_sources import ClientSourceStore, register_source_routes
 from local_proxy.network_access import ProxyNetworkMiddleware
 from local_proxy.request_debug import RequestDebugAttempt, RequestDebugSession, RequestDebugStore
-from local_proxy.request_reasoning import RequestReasoning, normalize_effort, reasoning_tooltip, request_reasoning
+from local_proxy.request_reasoning import (
+    RequestReasoning, explicit_codex_client, normalize_effort, reasoning_tooltip, request_reasoning,
+)
 from local_proxy.codex_compaction import compaction_threshold, is_compaction_request
 from local_proxy.codex_role_settings import (
     PROVIDER_ROLES, RoleModelSettings, apply_role_model_settings,
@@ -7172,6 +7174,12 @@ async def _forward_request_with_lease(
     upstream_response: httpx.Response | None = None
     first_chunk: bytes | None = None
     stream: AsyncIterator[bytes] | None = None
+    codex_retry = (
+        retry_policy.enabled and responses_request and request.method == "POST"
+        and isinstance(decoded_request, dict) and decoded_request.get("stream") is True
+        and explicit_codex_client(decoded_request, request.headers)
+    )
+    response_status: int | None = None
     denial_status: int | None = None
     final_error = "upstream_unavailable"
     final_summary: str | None = None
@@ -7513,14 +7521,21 @@ async def _forward_request_with_lease(
                     if attempt_protocol_adapter is not None
                     else _retry_kind(upstream_response)
                 )
-                if retry_kind is None and snapshot.failover_enabled:
+                if codex_retry and upstream_response.status_code > 400:
+                    # HTTP 400 has its own bounded inspection and item-ID repair.
+                    # Do not let generic failover turn a permanent error into a loop.
+                    code = upstream_response.status_code
+                    retry_kind = "rate_limited" if code == 429 else f"http_{code}"
+                    if code not in (408, 429) and (code < 500 or code in (501, 505)):
+                        denial_status = code
+                elif retry_kind is None and snapshot.failover_enabled:
                     retry_kind = _retry_kind(
                         upstream_response,
                         retry_all_http_errors=True,
                     )
             if (
                 retry_kind is not None
-                and (snapshot.failover_enabled or upstream_response.status_code in (401, 402, 403))
+                and (snapshot.failover_enabled or codex_retry or upstream_response.status_code in (401, 402, 403))
                 and upstream_response.status_code >= 400
                 and upstream_response.status_code != 400
             ):
@@ -7540,7 +7555,7 @@ async def _forward_request_with_lease(
                 if failure_kind == "upstream_denied":
                     denial_status = upstream_response.status_code
                     retry_kind = failure_kind
-                elif snapshot.failover_enabled and failure_kind == "provider_quota_exhausted":
+                elif (snapshot.failover_enabled or codex_retry) and failure_kind == "provider_quota_exhausted":
                     retry_kind = failure_kind
             if retry_kind is None:
                 if upstream_response.is_stream_consumed:
@@ -7670,6 +7685,7 @@ async def _forward_request_with_lease(
                     retry_kind is None
                     and retry_policy.enabled
                     and upstream_response.status_code == 400
+                    and not codex_retry
                 ):
                     retry_kind = "http_400"
                     retry_summary = _http_400_retry_summary(
@@ -7679,7 +7695,7 @@ async def _forward_request_with_lease(
                     final_error = retry_kind
                 if (
                     retry_kind is None
-                    and snapshot.failover_enabled
+                    and snapshot.failover_enabled and not codex_retry
                     and upstream_response.status_code >= 400
                 ):
                     retry_kind = (
@@ -7691,7 +7707,8 @@ async def _forward_request_with_lease(
                 if (
                     retry_kind is None
                     and first_chunk is not None
-                    and snapshot.failover_enabled
+                    and (snapshot.failover_enabled or codex_retry)
+                    and (not codex_retry or 200 <= upstream_response.status_code < 300)
                     and (
                         upstream_response.headers.get("content-type", "")
                         .partition(";")[0].strip().casefold()
@@ -7702,7 +7719,7 @@ async def _forward_request_with_lease(
                     assert stream is not None
                     first_chunk, stream, retry_kind, retry_summary = (
                         await disconnect_monitor.run(
-                            _inspect_json_error_before_output(first_chunk, stream)
+                            _inspect_json_error_before_output(first_chunk, stream, classify_permanent=codex_retry)
                         )
                     )
                     lifecycle.stream = stream
@@ -7761,9 +7778,9 @@ async def _forward_request_with_lease(
 
                         decision = partial(
                             _sse_preflight_decision, on_activity=observe_activity,
-                            require_completed=native_responses_sse,
+                            require_completed=native_responses_sse, classify_permanent=codex_retry,
                         )
-                    if snapshot.failover_enabled:
+                    if snapshot.failover_enabled and not codex_retry:
                         decision = partial(_failover_sse_decision, decision=decision, retry_all_errors=True)
                     router.update_request_phase(snapshot, "preflighting_sse", stream_activity=activity)
                     await _update_inflight_request_async(
@@ -7803,13 +7820,11 @@ async def _forward_request_with_lease(
                     break
             else:
                 final_error = retry_kind
-                if upstream_response.status_code == 429:
+                if upstream_response.status_code == 429 or (codex_retry and upstream_response.status_code == 503):
                     parsed_delay = _retry_after_seconds(upstream_response)
                     if parsed_delay is not None:
-                        retry_delay = min(
-                            parsed_delay,
-                            retry_policy.max_delay_seconds,
-                        )
+                        server_delay = min(parsed_delay, retry_policy.max_delay_seconds)
+                        retry_delay = max(retry_delay, server_delay) if codex_retry else server_delay
         except UpstreamResponseHeadersTimeout as exc:
             retry_kind = "connection_timeout"
             final_error = "upstream_unavailable"
@@ -7841,6 +7856,9 @@ async def _forward_request_with_lease(
         )
         if lifecycle.stop_requested:
             raise asyncio.CancelledError
+        if codex_retry and retry_kind in ("provider_quota_exhausted", "permanent_request_error"):
+            # An error envelope can arrive inside an HTTP 200 JSON/SSE response.
+            denial_status = upstream_response.status_code if upstream_response.status_code >= 400 else 400
         can_retry = (
             denial_status is None
             and retry_kind is not None
@@ -8000,6 +8018,8 @@ async def _forward_request_with_lease(
 
     if upstream_response is None or stream is None:
         status = denial_status or 502
+        if codex_retry and response_status is not None and response_status >= 400:
+            status = response_status  # retain the true upstream HTTP error in the request log
         outcome = "failed" if denial_status else "exhausted"
         message = final_summary if denial_status else "当前供应商临时不可用，自动重试后仍未恢复"
         router.finish_request(snapshot, status_code=status, error=final_error)
@@ -8044,6 +8064,21 @@ async def _forward_request_with_lease(
             ),
             attempt_response_complete=lifecycle.attempt_response_complete,
         )
+        if codex_retry and final_error not in ("proxy_loop", "credential_missing"):
+            # Codex retries gateway statuses at both the HTTP and stream layers.
+            # Signal a terminal *proxy* error, not a fictitious bad parameter or
+            # context overflow. Keep the actual upstream status in diagnostics.
+            label = "上游拒绝请求" if denial_status else "代理重试次数已用完"
+            source = f"HTTP {response_status}" if response_status else "连接上游失败"
+            detail = final_summary or _retry_kind_summary(final_error)
+            if detail.startswith(source):
+                detail = detail[len(source):].lstrip(" ：:")
+            return JSONResponse(status_code=400, content={"error": {
+                "type": "proxy_error",
+                "code": "upstream_rejected" if denial_status else "retry_budget_exhausted",
+                "message": f"{label}（{source}，共 {attempt} 次）：{detail}",
+                "upstream_status": response_status, "attempts": attempt,
+            }})
         return JSONResponse(
             status_code=status,
             content={"error": {"message": message}},
@@ -8406,6 +8441,8 @@ def _is_html_404_response(response: httpx.Response) -> bool:
 async def _inspect_json_error_before_output(
     first_chunk: bytes,
     stream: AsyncIterator[bytes],
+    *,
+    classify_permanent: bool = False,
 ) -> tuple[bytes | None, AsyncIterator[bytes], str | None, str | None]:
     """Inspect a bounded JSON prefix without consuming or changing success bytes."""
     buffered = bytearray(first_chunk[:RETRY_ERROR_BODY_BYTES])
@@ -8423,7 +8460,7 @@ async def _inspect_json_error_before_output(
                 or any(node.get("error") is not None for node in (root, response))
             )
             if failed:
-                kind, summary = _embedded_retry_failure(root, "")
+                kind, summary = _embedded_retry_failure(root, "", classify_permanent=classify_permanent)
                 error = root.get("error") or response.get("error")
                 message = error.get("message") if isinstance(error, dict) else error
                 return None, stream, kind or "upstream_error", summary or _sanitize_retry_summary(
@@ -8936,6 +8973,7 @@ def _sse_preflight_decision(
     end_of_stream: bool = False,
     on_activity: Callable[[str], None] | None = None,
     require_completed: bool = False,
+    classify_permanent: bool = False,
 ) -> tuple[str, str | None, str | None]:
     normalized = buffered.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     events = normalized.split(b"\n\n")
@@ -8954,7 +8992,7 @@ def _sse_preflight_decision(
         root = _decode_json(payload)
         if not isinstance(root, dict):
             return "commit", None, None
-        retry_kind, retry_summary = _embedded_retry_failure(root, event_name)
+        retry_kind, retry_summary = _embedded_retry_failure(root, event_name, classify_permanent=classify_permanent)
         if retry_kind is not None:
             return "retry", retry_kind, retry_summary
         if _sse_event_commits_response(root, event_name):
@@ -9201,6 +9239,8 @@ def _is_explicit_provider_quota_failure(
 def _embedded_retry_failure(
     root: dict[str, Any],
     event_name: str,
+    *,
+    classify_permanent: bool = False,
 ) -> tuple[str | None, str | None]:
     event_type = root.get("type") if isinstance(root.get("type"), str) else event_name
     response = root.get("response") if isinstance(root.get("response"), dict) else {}
@@ -9283,6 +9323,8 @@ def _embedded_retry_failure(
         combined,
     )
     if (error_codes & permanent_codes) or permanent_message is not None:
+        if classify_permanent:
+            return "permanent_request_error", _sanitize_retry_summary(message)
         return None, None
 
     if re.search(r"(?i)(?:\b429\b|too many requests|rate[_ -]?limit)", combined):

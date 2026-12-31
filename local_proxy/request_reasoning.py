@@ -20,15 +20,25 @@ def normalize_effort(value: Any) -> str | None:
     return safe_text(value.strip()[:40])
 
 
-def _codex_client(root: dict, headers: Mapping[str, str]) -> bool:
+def explicit_codex_client(root: dict, headers: Mapping[str, str]) -> bool:
+    """A thread ID alone is not evidence of the Codex reconnect protocol."""
     originator = headers.get("originator", "").strip().casefold()
+    metadata = root.get("client_metadata")
+    if not originator and isinstance(metadata, dict) and isinstance(metadata.get("originator"), str):
+        originator = metadata["originator"].strip().casefold()
     if originator:
         return originator.startswith("codex ") or originator in {
             "codex_cli_rs", "codex-tui", "codex_vscode", "codex_atlas", "codex_chatgpt_desktop",
+            "codex_exec", "codex-exec",
         }
     agent = headers.get("user-agent", "").casefold()
-    if agent.startswith(("codex desktop/", "codex_cli_rs/", "codex-tui/", "codex_vscode/")):
-        return True
+    return agent.startswith(("codex desktop/", "codex_cli_rs/", "codex-tui/", "codex_vscode/"))
+
+
+def _codex_client(root: dict, headers: Mapping[str, str]) -> bool:
+    explicit = explicit_codex_client(root, headers)
+    if explicit or headers.get("originator", "").strip():
+        return explicit
     if request_context(headers).get("thread_id"):
         return True
     metadata = root.get("client_metadata")
