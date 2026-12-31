@@ -19,7 +19,7 @@
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     })();
   </script>
-  <link rel="stylesheet" href="./static/styles.css?v=43">
+  <link rel="stylesheet" href="./static/styles.css?v=44">
   <link rel="stylesheet" href="./static/assets/classic-features.css">
 </head>
 <body>
@@ -39,6 +39,7 @@
           </div>
         </div>
         <div class="title-actions">
+          <button id="toggle-sidebar" class="title-button" type="button" aria-controls="page-menu" aria-expanded="true" aria-label="折叠侧边栏" title="折叠侧边栏"><span data-provider-icon="sidebar"></span></button>
           <a class="secondary-button console-link" href="#">切换控制台</a>
           <div class="theme-control">
             <button id="theme-button" class="theme-button" type="button" title="选择主题" aria-label="选择主题" aria-haspopup="menu" aria-expanded="false">
@@ -54,6 +55,7 @@
             <div class="service-copy"><strong>中转运行中</strong><span>仅监听本机</span></div>
             <span class="service-running-indicator" role="status" aria-label="中转运行中"><span class="dot"></span></span>
           </div>
+          <button id="shutdown-button" class="title-button" type="button" aria-label="退出中转" title="退出本地中转"><span data-provider-icon="power"></span></button>
         </div>
       </header>
 
@@ -78,8 +80,15 @@
 
       <div id="providers-view" class="view-panel provider-studio">
         <div class="title">
-          <h1 id="providers-title">供应商</h1>
+          <div class="page-heading">
+            <div class="flex heading-line">
+              <h1 id="providers-title">供应商</h1>
+              <button id="refresh-button" class="iconbtn" type="button" title="重新读取供应商" aria-label="重新读取供应商"><span data-provider-icon="rotate"></span></button>
+            </div>
+            <span id="provider-count" class="page-description" role="status">正在读取供应商…</span>
+          </div>
           <div class="tools">
+            <button id="usage-share-button" class="plain" type="button" title="生成今日 00:00 至现在的 Token 战报，不跟随当前统计范围" aria-haspopup="dialog" disabled>今日战报<span data-provider-icon="bars"></span></button>
             <div id="provider-period" class="flex">
               <select id="usage-window" data-picker="period" aria-label="Token 统计时间范围">
                 <option value="today">今日</option>
@@ -107,6 +116,7 @@
               <div><span>输出</span><b id="usage-output">0</b></div>
               <div><span>缓存命中</span><b id="usage-cached">0</b></div>
               <div><span>请求次数</span><b id="usage-requests">0</b></div>
+              <div class="usage-caption"><span id="usage-range-label" hidden></span><span id="usage-estimated-note" hidden></span></div>
             </div>
             <div id="provider-bar" class="bar dailybar">
               <div class="tabs" role="group" aria-label="筛选供应商">
@@ -151,6 +161,10 @@
               <div class="pair"><span>请求协议</span><b id="wire-api">—</b></div>
               <div class="pair"><span id="auth-label">API Key</span><b id="auth-state">—</b></div>
             </div>
+            <div class="route-connection">
+              <div class="pair"><span>本地接入地址</span><button id="copy-config" class="link" type="button">复制客户端配置</button></div>
+              <code id="provider-endpoint"></code>
+            </div>
             <div class="reserve">
               <div class="pair"><h3>可切换的备用节点</h3><span id="reserve-count"></span></div>
               <div id="reserve-list"></div>
@@ -187,7 +201,11 @@
 
       <section id="requests-view" class="studio-page view-panel" aria-labelledby="requests-title" hidden>
         <div class="title">
-          <h1 id="requests-title">请求记录</h1>
+          <div class="page-heading">
+            <h1 id="requests-title">请求记录</h1>
+            <button id="requests-refresh" class="iconbtn" type="button" title="刷新记录" aria-label="刷新记录"><span data-provider-icon="rotate"></span></button>
+            <span class="page-description">运行中请求置顶 · 点击记录查看详情</span>
+          </div>
           <div class="tools">
             <select id="request-window" data-picker="period" aria-label="请求时间范围"><option value="1h">近 1 小时</option><option value="6h">近 6 小时</option><option value="24h" selected>近 24 小时</option><option value="7d">近 7 天</option><option value="custom">自定义时间…</option></select>
             <button id="session-route-settings" class="action" type="button" aria-haspopup="dialog" aria-controls="session-route-popover" aria-expanded="false" hidden><span data-provider-icon="route"></span>设置路由</button>
@@ -221,22 +239,33 @@
               <span id="requests-meta"></span>
               <span id="requests-cache" class="cache-summary" hidden>缓存命中率 <strong></strong> · <span></span></span>
             </div>
-            <div class="pager">
-              <button class="iconbtn" id="requests-prev" type="button" aria-label="上一页" disabled><span data-provider-icon="back"></span></button>
-              <b id="requests-page" aria-live="polite">1 / 1</b>
-              <button class="iconbtn" id="requests-next" type="button" aria-label="下一页" disabled><span data-provider-icon="arrow"></span></button>
+            <div class="pager" role="group" aria-label="请求记录分页">
+              <select id="requests-size" data-picker="page-size" aria-label="每页条数">
+                <option value="8">8 条/页</option>
+                <option value="10">10 条/页</option>
+                <option value="20">20 条/页</option>
+                <option value="50">50 条/页</option>
+              </select>
+              <div class="flex page-steps">
+                <button class="iconbtn" id="requests-prev" type="button" aria-label="上一页" disabled><span data-provider-icon="back"></span></button>
+                <b id="requests-page" aria-live="polite">1 / 1</b>
+                <button class="iconbtn" id="requests-next" type="button" aria-label="下一页" disabled><span data-provider-icon="arrow"></span></button>
+              </div>
+              <form id="requests-jump">
+                <label>跳至<input id="requests-target" type="number" inputmode="numeric" min="1" max="1" required aria-label="跳转页码">页</label>
+                <button type="submit" class="iconbtn" title="跳转" aria-label="跳转"><span data-provider-icon="enter"></span></button>
+              </form>
             </div>
           </div>
-        </div>
-        <div class="page-note">
-          <button id="requests-refresh" class="link" type="button"><span data-provider-icon="rotate"></span>刷新记录</button>
-          <span>运行中请求置顶 · 点击记录查看详情</span>
         </div>
       </section>
 
       <section id="settings-view" class="studio-page view-panel" aria-labelledby="settings-title" hidden>
         <div class="title">
-          <h1 id="settings-title">重试设置</h1>
+          <div class="page-heading">
+            <h1 id="settings-title">重试设置</h1>
+            <span class="page-description">保存后对新请求生效</span>
+          </div>
           <div class="tools">
             <span id="settings-state" class="saved" role="status"><span data-provider-icon="check"></span><span>读取中</span></span>
             <button id="undo-retry" type="button" class="plain" hidden>撤销</button>
@@ -320,23 +349,27 @@
           </form>
           <aside class="panel pad preview-route" aria-label="重试过程预览">
             <div class="pair minihead"><h2>重试过程预览</h2><span class="sub">仅计算等待时间</span></div>
+            <p id="settings-summary" class="page-description"></p>
             <div class="walks" id="retry-steps"></div>
             <div class="tip"><span data-provider-icon="info"></span><span id="retry-explanation"></span></div>
             <button type="button" class="text-next" id="retry-backups"><span data-provider-icon="arrow"></span>管理备用节点</button>
           </aside>
         </div>
-        <div class="page-note"><span id="settings-summary"></span><span>保存后对新请求生效</span></div>
       </section>
 
       <section id="runtime-view" class="studio-page view-panel" aria-labelledby="runtime-title" hidden>
         <div class="title">
-          <h1 id="runtime-title">运行设置</h1>
+          <div class="page-heading">
+            <h1 id="runtime-title">运行设置</h1>
+            <span id="runtime-settings-summary" class="page-description">正在读取运行设置</span>
+          </div>
           <div class="tools">
             <span id="runtime-settings-state" class="saved" role="status"><span data-provider-icon="check"></span><span>读取中</span></span>
             <button id="undo-runtime" type="button" class="plain" hidden>撤销</button>
             <button id="save-runtime-settings" form="runtime-form" class="action primary" type="submit" disabled>保存设置</button>
           </div>
         </div>
+        <div id="runtime-restart-notice" class="tip warn" hidden>重启后生效</div>
         <form id="runtime-form" class="split run-grid">
           <nav class="panel side-nav" aria-label="运行设置分类">
             <button type="button" data-runtime-tab="connection" aria-pressed="true" aria-controls="runtime-connection"><span data-provider-icon="globe"></span>连接与超时<span data-provider-icon="right"></span></button>
@@ -509,42 +542,27 @@
             </div>
           </div>
         </form>
-        <div id="runtime-restart-notice" class="tip warn" hidden>重启后生效</div>
-        <div class="page-note"><span id="runtime-settings-summary">正在读取运行设置</span></div>
       </section>
 
-      <section id="monitor-view" class="settings-view view-panel" aria-labelledby="monitor-title" hidden>
-        <div class="settings-heading">
-          <div>
-            <h2 id="monitor-title">监控管理</h2>
-            <p id="monitor-meta">正在读取服务器上的全部监控供应商</p>
+      <section id="monitor-view" class="studio-page view-panel" aria-labelledby="monitor-title" hidden>
+        <div class="title">
+          <div class="page-heading">
+            <h1 id="monitor-title">监控管理</h1>
+            <button id="monitor-refresh" class="iconbtn" type="button" title="刷新监控列表" aria-label="刷新监控列表"><span data-provider-icon="rotate"></span></button>
+            <span id="monitor-meta" class="page-description">正在读取服务器上的全部监控供应商</span>
           </div>
-          <div class="monitor-actions"><button id="monitor-refresh" class="icon-button" type="button" title="刷新监控列表" aria-label="刷新监控列表">↻</button></div>
         </div>
-        <p id="monitor-error" class="status-upload-error" role="alert" hidden></p>
-        <p class="monitor-order-hint">健康度优先排序；上移/下移仅调整全部不可用供应商之间的顺序。</p>
-        <div id="monitor-list" class="monitor-list" aria-live="polite"></div>
-        <div id="monitor-empty" class="empty-state" hidden>服务器上没有监控供应商</div>
+        <div class="panel">
+          <p id="monitor-error" role="alert" hidden></p>
+          <p class="monitor-order-hint page-description">健康度优先排序，上移和下移仅调整不可用供应商之间的顺序。</p>
+          <div id="monitor-list" aria-live="polite"></div>
+          <div id="monitor-empty" class="empty" hidden>服务器上没有监控供应商</div>
+        </div>
       </section>
 
       <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
-      <footer class="footer">
-        <div class="provider-studio bottom" id="provider-tools">
-          <div class="flex quiet-tools">
-            <button id="refresh-button" class="iconbtn" type="button" title="重新读取 CC Switch" aria-label="重新读取 CC Switch">↻</button>
-            <span id="provider-count" role="status">正在读取供应商…</span>
-            <span id="usage-range-label" hidden></span><span id="usage-estimated-note" hidden></span>
-            <button id="usage-share-button" class="plain" type="button" title="生成今日 00:00 至现在的 Token 战报，不跟随当前统计范围" aria-haspopup="dialog" disabled>今日战报</button>
-          </div>
-          <div class="flex"><span data-provider-icon="link"></span><span id="provider-endpoint"></span></div>
-        </div>
-        <span id="footer-message">Key 不会显示，也不会写入页面或日志</span>
-        <div class="footer-actions">
-          <button id="copy-config" class="text-button" type="button">复制客户端配置</button>
-          <button id="shutdown-button" class="power-button" type="button" title="退出本地中转">退出中转</button>
-        </div>
-      </footer>
+      <div id="footer-message" role="status">Key 不会显示，也不会写入页面或日志</div>
     </section>
   </main>
 
@@ -744,7 +762,7 @@
   </div>
 
   <div id="classic-features-host" class="classic-feature-surface"></div>
-  <script src="./static/app.js?v=55" defer></script>
+  <script src="./static/app.js?v=56" defer></script>
   <script type="module" src="./static/assets/classic-features.js"></script>
 </body>
 </html>

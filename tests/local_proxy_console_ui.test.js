@@ -11,6 +11,80 @@ const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const source = fs.readFileSync(path.join(root, "app.js"), "utf8");
 const styles = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 
+test("collapsed navigation labels follow the visible mode without hiding debug alerts", () => {
+  const tab = label => ({
+    dataset: {}, firstChild: { textContent: label }, offsetWidth: 44,
+    removeAttribute(name) { delete this[name]; },
+  });
+  const requests = tab("请求");
+  const runtime = tab("运行设置");
+  runtime.dataset.debugAlert = "warning";
+  runtime.title = "磁盘空间偏低";
+  const app = { classList: { toggle(name, value) { app[name] = value; } } };
+  const more = { firstElementChild: {}, classList: { toggle() {} } };
+  const sidebarToggle = {
+    offsetWidth: 34,
+    getAttribute(name) { return this[name]; },
+    setAttribute(name, value) { this[name] = value; },
+  };
+  const pageMenu = {
+    querySelectorAll: () => [requests, runtime],
+    toggleAttribute(name, value) { this[name] = value; },
+  };
+  const elements = { ".app-window": app, ".view-tab.active": requests, "#more-pages": more };
+  const context = vm.createContext({
+    document: { querySelector: selector => elements[selector] },
+    pageMenu, sidebarToggle, openPageMenu: { offsetWidth: 0 },
+  });
+  vm.runInContext(source.slice(source.indexOf("function setSidebarCollapsed("),
+    source.indexOf('window.addEventListener("resize", updateViewOverflow)')), context);
+  context.setSidebarCollapsed(true);
+  context.updateViewOverflow();
+  assert.equal(app["sidebar-collapsed"], true);
+  assert.equal(sidebarToggle["aria-expanded"], "false");
+  assert.equal(sidebarToggle["aria-label"], "展开侧边栏");
+  assert.equal(requests.title, "请求");
+  assert.equal(runtime.title, "磁盘空间偏低");
+  assert.equal(runtime.dataset.navTitle, "运行设置");
+  sidebarToggle.offsetWidth = 0;
+  context.updateViewOverflow();
+  assert.equal(requests.title, undefined);
+  assert.equal(pageMenu.popover, false);
+  context.openPageMenu.offsetWidth = 36;
+  context.updateViewOverflow();
+  assert.equal(pageMenu.popover, true);
+  assert.equal(runtime.title, "磁盘空间偏低");
+  assert.equal(runtime.dataset.navTitle, undefined);
+  context.setSidebarCollapsed(false);
+  assert.equal(app["sidebar-collapsed"], false);
+  assert.equal(sidebarToggle["aria-expanded"], "true");
+  assert.equal(sidebarToggle["aria-label"], "折叠侧边栏");
+});
+
+test("provider avatars keep their color and render the first grapheme as text", () => {
+  const context = vm.createContext({
+    document: { createElement: () => ({ setAttribute() {}, style: { setProperty(k, v) { this[k] = v; } } }) },
+  });
+  const avatars = source.slice(source.indexOf("const providerColors ="), source.indexOf("function providerWaves("));
+  vm.runInContext(avatars, context);
+  const providers = [{ provider_id: "one" }, { provider_id: "two" }];
+  context.registerProviderColors(providers);
+  const avatar = (name, provider_id = "one") => context.providerAvatar({ provider_id, name });
+  assert.equal(avatar("  蓝海云").textContent, "蓝");
+  assert.equal(avatar("alpha").textContent, "A");
+  assert.equal(avatar("3D").textContent, "3");
+  assert.equal(avatar("👩‍💻 Studio").textContent, "👩‍💻");
+  assert.equal(avatar(" ").textContent, "?");
+  assert.equal(context.providerAvatar().textContent, "+");
+  const markup = avatar("<span>demo</span>");
+  assert.equal(markup.textContent, "<");
+  assert.equal(markup.innerHTML, undefined);
+  const originalColor = avatar("蓝海云").style["--tile"];
+  context.registerProviderColors(providers.reverse());
+  assert.equal(originalColor, avatar("renamed").style["--tile"]);
+  assert.notEqual(avatar("alpha").style["--tint"], avatar("alpha", "two").style["--tint"]);
+});
+
 function runtimeContext() {
   const app = { dataset: {} };
   const context = vm.createContext({

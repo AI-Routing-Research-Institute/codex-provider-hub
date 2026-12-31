@@ -19,6 +19,7 @@ function classicFixture() {
     requestRecordKey: row => row.id, requestList: {}, requestLoading: false, requestActiveItems: [], requestHistoryItems: [],
     requestNextCursor: null, requestTotalCount: 0, requestCacheSummary: null, requestLoadedMore: false, requestError: null, requestSequence: 0,
     requestStatus: {value: "all"}, requestProvider: {value: "relay"}, requestQuery: {value: "needle"},
+    requestTarget: {form: {reset() {}}},
     document: {createElement: () => ({}), querySelector: () => ({})}, URLSearchParams,
     controlUrl: url => url, renderRequests() {}, showToast() {},
     timeRangeParams: () => new URLSearchParams({window: "24h"}),

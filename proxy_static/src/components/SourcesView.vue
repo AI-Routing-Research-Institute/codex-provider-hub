@@ -3,7 +3,11 @@
     <div class="cs-content">
       <div class="studio-page">
         <div class="title">
-          <h1 id="sources-title">调用来源</h1>
+          <div class="page-heading">
+            <h1 id="sources-title">调用来源</h1>
+            <button class="iconbtn" type="button" title="刷新来源" aria-label="刷新来源" :disabled="busy || loading" @click="load"><StudioIcon name="rotate" /></button>
+            <span class="page-description" title="局域网访问需要启用的来源 Key，本机可直接调用。调用次数含失败和进行中的请求，Token 在结束后计入。">按调用来源汇总 · 含已停用来源</span>
+          </div>
           <div class="tools">
             <span class="shared">Codex / Claude 共用</span>
             <button class="action primary" type="button" :disabled="busy" @click="openAdd"><StudioIcon name="plus" />新增</button>
@@ -55,10 +59,6 @@
               </div>
             </div>
           </article>
-        </div>
-        <div class="page-note">
-          <button class="link" type="button" :disabled="busy || loading" @click="load"><StudioIcon name="rotate" />刷新来源</button>
-          <span title="局域网访问需要启用的来源 Key，本机可直接调用。调用次数含失败和进行中的请求，Token 在结束后计入。">按调用来源汇总 · 含已停用来源</span>
         </div>
       </div>
       <dialog ref="editorDialog" class="cs-editor-dialog" aria-labelledby="source-editor-title" @cancel="onEditorCancel" @close="onEditorClosed">

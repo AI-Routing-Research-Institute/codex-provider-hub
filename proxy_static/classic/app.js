@@ -95,7 +95,6 @@ let requestHistoryItems = [];
 let requestNextCursor = null;
 let requestTotalCount = 0;
 let requestCacheSummary = null;
-const REQUESTS_PER_PAGE = 8;
 let requestPage = 0;
 let requestLoading = false;
 let requestRefreshing = false;
@@ -186,6 +185,7 @@ const runtimeForm = document.querySelector("#runtime-form");
 const runtimeMenuPosition = runtimeForm.elements.namedItem("menu-position");
 const pageMenu = document.querySelector("#page-menu");
 const openPageMenu = document.querySelector("#open-page-menu");
+const sidebarToggle = document.querySelector("#toggle-sidebar");
 const runtimeLanAccessInput = document.querySelector("#runtime-lan-access");
 const runtimePortInput = document.querySelector("#runtime-port");
 const runtimeDatabaseInput = document.querySelector("#runtime-database-path");
@@ -265,6 +265,9 @@ const requestSource = document.querySelector("#request-source");
 let requestSourcesReadAt = 0;
 let requestSourcesLoading = false;
 const requestQuery = document.querySelector("#request-query");
+const requestSize = document.querySelector("#requests-size");
+const requestTarget = document.querySelector("#requests-target");
+let requestPageSize = Number(requestSize.value);
 const sessionRouteSettingsButton = document.querySelector("#session-route-settings");
 const sessionRoutePopover = document.querySelector("#session-route-popover");
 const sessionRouteSessionSelect = document.querySelector("#session-route-session");
@@ -423,9 +426,11 @@ function renderProviderManagementState() {
   );
   const board = document.querySelector("#provider-board");
   board.className = managing ? "manage panel" : "dashboard";
-  for (const selector of ["#provider-board .stats", "#provider-board .route", "#provider-period", "#usage-share-button"]) {
-    document.querySelector(selector).hidden = managing || (selector === "#usage-share-button" && uiConfig.features.usage_history === false);
+  for (const selector of ["#provider-board .stats", "#provider-board .route", "#provider-period"]) {
+    document.querySelector(selector).hidden = managing;
   }
+  const connection = board.querySelector(".route-connection");
+  board.querySelector(managing ? "#provider-bar .tabs" : ".route .facts").after(connection);
   document.querySelector("#provider-bar").classList.toggle("dailybar", !managing);
   document.querySelector("#provider-scroll").classList.toggle("list", managing);
   board.querySelector(".labels").hidden = !managing;
@@ -835,7 +840,7 @@ function positionRecoveryPopover() {
   const gap = 12;
   const preferredLeft = routingRect.left - popoverRect.width - gap;
   const fallbackLeft = Math.min(
-    window.innerWidth - popoverRect.width - margin,
+    document.documentElement.clientWidth - popoverRect.width - margin,
     Math.max(margin, buttonRect.right - popoverRect.width),
   );
   const left = preferredLeft >= margin ? preferredLeft : fallbackLeft;
@@ -1694,7 +1699,8 @@ function syncDebugIndicators() {
       button.setAttribute("aria-description", button.title);
     } else if (button.dataset.debugAlert) {
       delete button.dataset.debugAlert;
-      button.removeAttribute("title");
+      if (button.dataset.navTitle) button.title = button.dataset.navTitle;
+      else button.removeAttribute("title");
       button.removeAttribute("aria-description");
     }
   }
@@ -2344,35 +2350,57 @@ function pageSlice(items, page, size) {
   return items.slice(start, start + size);
 }
 
-async function moveRequestPage(delta) {
-  const target = requestPage + delta;
-  if (target < 0 || target * REQUESTS_PER_PAGE >= requestTotalCount) return;
-  const needed = Math.min(requestTotalCount, (target + 1) * REQUESTS_PER_PAGE);
+function moveRequestPage(delta) {
+  return goToRequestPage(requestPage + delta);
+}
+
+async function goToRequestPage(target) {
+  if (!Number.isInteger(target) || target < 0 || target * requestPageSize >= requestTotalCount) return;
+  if (requestLoading && !requestRefreshing) return;
+  const needed = Math.min(requestTotalCount, (target + 1) * requestPageSize);
   if (needed > requestActiveItems.length + requestHistoryItems.length && requestNextCursor) {
     // A cursor fetch takes priority over a quiet poll. Its sequence invalidates the stale response.
-    if (requestLoading && !requestRefreshing) return;
     const previous = requestSequence;
     const from = requestPage;
-    await readRequests({ loadMore: true, quiet: true });
+    await readRequests({ loadMore: true, through: needed });
     if (requestError || requestPage !== from || requestSequence !== previous + 1) return;
   }
-  if (target * REQUESTS_PER_PAGE >= requestActiveItems.length + requestHistoryItems.length) return;
+  if (target * requestPageSize >= requestActiveItems.length + requestHistoryItems.length) return;
+  showRequestPage(target);
+}
+
+function showRequestPage(target) {
   requestPage = target;
+  requestTarget.form.reset();
   renderRequests();
-  if (window.innerWidth <= 760) document.querySelector(".req-shell").scrollIntoView({ block: "start" });
+  const shell = document.querySelector(".req-shell");
+  if (shell.getBoundingClientRect().top < parseFloat(getComputedStyle(shell).scrollMarginTop)) {
+    shell.scrollIntoView({ block: "start" });
+  }
+}
+
+function changeRequestSize() {
+  requestPageSize = Number(requestSize.value);
+  showRequestPage(0);
+  try { localStorage.setItem("local-proxy-requests-size", requestSize.value); } catch {}
 }
 
 function renderRequests() {
   if (!requestList) return;
   const showCache = uiConfig.service_id !== "claude" && !!window.requestTiming?.requestCache;
-  const pages = Math.max(1, Math.ceil(requestTotalCount / REQUESTS_PER_PAGE));
+  const pages = Math.max(1, Math.ceil(requestTotalCount / requestPageSize));
   const available = requestActiveItems.length + requestHistoryItems.length;
-  requestPage = Math.max(0, Math.min(requestPage, pages - 1, Math.ceil(available / REQUESTS_PER_PAGE) - 1));
-  const combined = pageSlice([...requestActiveItems, ...requestHistoryItems], requestPage, REQUESTS_PER_PAGE);
-  text("#requests-page", (requestPage + 1) + " / " + pages);
-  document.querySelector("#requests-prev").disabled = !requestPage;
-  document.querySelector("#requests-next").disabled = requestPage + 1 >= pages ||
-    (available <= (requestPage + 1) * REQUESTS_PER_PAGE && (!requestNextCursor || requestLoading));
+  requestPage = Math.max(0, Math.min(requestPage, pages - 1, Math.ceil(available / requestPageSize) - 1));
+  const combined = pageSlice([...requestActiveItems, ...requestHistoryItems], requestPage, requestPageSize);
+  const busy = requestLoading && !requestRefreshing;
+  text("#requests-page", busy ? "读取中…" : (requestPage + 1) + " / " + pages);
+  document.querySelector("#requests-prev").disabled = busy || !requestPage;
+  document.querySelector("#requests-next").disabled = busy || requestPage + 1 >= pages ||
+    (available <= (requestPage + 1) * requestPageSize && !requestNextCursor);
+  if (requestSize.disabled !== busy) requestSize.disabled = busy;
+  requestTarget.max = String(pages);
+  requestTarget.disabled = busy || pages === 1;
+  document.querySelector("#requests-jump button").disabled = requestTarget.disabled;
   document.querySelector("#request-clear").hidden = !requestQuery.value;
   const previous = new Map(Array.from(requestList.children, row => [row.dataset.key, row]));
   let position = 0;
@@ -2577,11 +2605,12 @@ function renderRequests() {
   }
 }
 
-async function readRequests({ reset = false, loadMore = false, refresh = false, quiet = false } = {}) {
+async function readRequests({ reset = false, loadMore = false, refresh = false, quiet = false, through = 0 } = {}) {
   if (!requestList || (requestLoading && !reset && !(loadMore && requestRefreshing))) return;
   if (loadMore && !requestNextCursor) return;
   if (reset) {
     requestPage = 0;
+    requestTarget.form.reset();
     requestActiveItems = [];
     requestHistoryItems = [];
     requestNextCursor = null;
@@ -2592,10 +2621,6 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
   }
   requestRefreshing = refresh;
   requestLoading = true;
-  if (loadMore) {
-    document.querySelector("#requests-next").disabled = true;
-    document.querySelector("#requests-page").textContent = "读取中…";
-  }
   if (!quiet) renderRequests();
   const sequence = ++requestSequence;
   void readRequestSources();
@@ -2604,38 +2629,60 @@ async function readRequests({ reset = false, loadMore = false, refresh = false, 
   if (requestProvider.value) params.set("provider_id", requestProvider.value);
   if (requestSource.value) params.set("source_id", requestSource.value);
   if (requestQuery.value.trim()) params.set("query", requestQuery.value.trim());
-  if (loadMore && requestNextCursor) params.set("cursor", requestNextCursor);
-  try {
+  async function fetchBatch(cursor) {
+    if (cursor) params.set("cursor", cursor);
     const response = await fetchControl(`${controlUrl("/api/requests")}?${params}`, { cache: "no-store" });
     if (!response.ok) throw new Error(await responseDetail(response, `HTTP ${response.status}`));
-    const payload = await response.json();
+    return response.json();
+  }
+  try {
+    const first = loadMore ? null : await fetchBatch();
     if (sequence !== requestSequence) return;
-    if (!loadMore) requestActiveItems = Array.isArray(payload.active) ? payload.active : [];
-    const incoming = Array.isArray(payload.items) ? payload.items : [];
-    if (loadMore) {
-      const seen = new Set(requestHistoryItems.map(requestRecordKey));
-      requestHistoryItems.push(...incoming.filter((item) => !seen.has(requestRecordKey(item))));
-      requestNextCursor = payload.next_cursor || null;
-      requestLoadedMore = true;
-    } else if (refresh && requestLoadedMore && payload.next_cursor) {
-      const merged = [...incoming, ...requestHistoryItems];
-      const seen = new Set();
-      requestHistoryItems = merged.filter((item) => {
-        const key = requestRecordKey(item);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      }).sort((left, right) => Number(right.finished_at) - Number(left.finished_at));
-      requestHistoryItems.length = Math.min(requestHistoryItems.length, Math.max(0, payload.total_count - requestActiveItems.length));
-    } else {
-      requestLoadedMore = false;
-      requestHistoryItems = incoming;
-      requestNextCursor = payload.next_cursor || null;
+    const active = loadMore ? requestActiveItems : (Array.isArray(first.active) ? first.active : []);
+    const total = loadMore ? requestTotalCount : Number(first.total_count || 0);
+    let history = loadMore ? requestHistoryItems : (Array.isArray(first.items) ? first.items : []);
+    let cursor = loadMore ? requestNextCursor : first.next_cursor || null;
+    let extended = false;
+    if (refresh && requestLoadedMore && cursor && history.length) {
+      // Only reuse a continuous tail. A hidden tab can miss more than one batch.
+      const boundary = requestRecordKey(history.at(-1));
+      const match = requestHistoryItems.findIndex(item => requestRecordKey(item) === boundary);
+      if (match >= 0) {
+        const remaining = Math.max(0, total - active.length - history.length);
+        history = history.concat(requestHistoryItems.slice(match + 1, match + 1 + remaining));
+        cursor = requestNextCursor;
+        extended = true;
+      }
     }
-    if (!loadMore) {
-      requestTotalCount = Number(payload.total_count || 0);
-      requestCacheSummary = payload.cache_summary || null;
+    // A poll fills the visible page off-screen. A jump keeps each successful batch for retry.
+    const needed = () => refresh ? Math.min(total, (requestPage + 1) * requestPageSize) : through;
+    if (cursor && (loadMore || active.length + history.length < needed())) {
+      const seen = new Set(history.map(requestRecordKey));
+      const cursors = new Set();
+      do {
+        if (cursors.has(cursor)) throw new Error("读取到重复的分页位置，请刷新记录。");
+        cursors.add(cursor);
+        const batch = await fetchBatch(cursor);
+        if (sequence !== requestSequence) return;
+        for (const item of Array.isArray(batch.items) ? batch.items : []) {
+          const key = requestRecordKey(item);
+          if (!seen.has(key)) history.push(item);
+          seen.add(key);
+        }
+        cursor = batch.next_cursor || null;
+        extended = true;
+        if (loadMore) {
+          requestNextCursor = cursor;
+          requestLoadedMore = true;
+        }
+      } while (cursor && active.length + history.length < needed());
     }
+    requestActiveItems = active;
+    requestHistoryItems = history;
+    requestNextCursor = cursor;
+    requestLoadedMore = extended;
+    requestTotalCount = loadMore && !cursor ? active.length + history.length : total;
+    if (!loadMore) requestCacheSummary = first.cache_summary || null;
     requestError = null;
   } catch (error) {
     if (sequence !== requestSequence) return;
@@ -2662,10 +2709,20 @@ function openAllRequests() {
 
 function switchView(viewName, { persist = true } = {}) {
   viewName = normalizeViewName(viewName, requestsViewEnabled());
+  if (document.querySelector(".view-tab.active")?.dataset.view !== viewName) window.scrollTo(0, 0);
   if (!timeRangePopover.hidden) closeTimeRangePopover({ restoreSelection: true });
   closeProviderActions();
   closeUsageHistoryPopover();
-  if (viewName !== "requests") closeSessionRoutePopover();
+  if (viewName !== "requests") {
+    closeSessionRoutePopover();
+    // A jump or a refresh may still be filling the visible page across several batches.
+    if (requestLoading) {
+      requestSequence++;
+      requestLoading = false;
+      requestRefreshing = false;
+      renderRequests();
+    }
+  }
   for (const button of document.querySelectorAll(".view-tab")) {
     const active = button.dataset.view === viewName;
     button.classList.toggle("active", active);
@@ -2695,8 +2752,23 @@ function switchView(viewName, { persist = true } = {}) {
   window.dispatchEvent(new CustomEvent("local-proxy:classic-view-change"));
 }
 
+function setSidebarCollapsed(collapsed) {
+  document.querySelector(".app-window").classList.toggle("sidebar-collapsed", collapsed);
+  sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+  sidebarToggle.title = collapsed ? "展开侧边栏" : "折叠侧边栏";
+  sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
+}
+
 function updateViewOverflow() {
   pageMenu.toggleAttribute("popover", openPageMenu.offsetWidth > 0);
+  const iconOnly = sidebarToggle.offsetWidth > 0 && sidebarToggle.getAttribute("aria-expanded") === "false";
+  for (const tab of pageMenu.querySelectorAll(".view-tab")) {
+    if (iconOnly) tab.dataset.navTitle = tab.firstChild.textContent.trim();
+    else delete tab.dataset.navTitle;
+    if (tab.dataset.debugAlert) continue;
+    if (iconOnly) tab.title = tab.dataset.navTitle;
+    else tab.removeAttribute("title");
+  }
   const activeTab = document.querySelector(".view-tab.active");
   const more = document.querySelector("#more-pages");
   more.classList.toggle("active", !activeTab?.offsetWidth);
@@ -3599,6 +3671,8 @@ function closeProviderHealthPopover() {
 
 const providerPaths = {
  menu:'M3 6h18M3 12h18M3 18h18',
+ sidebar:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm4 0v16m7-11-3 3 3 3',
+ enter:'M20 5v8H4m5-5-5 5 5 5',
  panelTop:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 9h18',
  panelSide:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18',
  time:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2',
@@ -3648,29 +3722,41 @@ function providerIcon(name){
  const dots=name==='grip'?[8,16].flatMap(x=>[5,12,19].map(y=>[x,y])):name==='more'?[[5,12],[12,12],[19,12]]:[];
  return '<svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(dots.length?dots.map(([x,y])=>'<circle cx="'+x+'" cy="'+y+'" r="1.9" fill="currentColor" stroke="none"/>').join(''):'<path d="'+providerPaths[name]+'"/>')+'</svg>';
 }
-const providerMarks = [
- ['#302c54','#b6a6ff','<path fill="currentColor" d="M15.8 1.5c.8 8.4 4.9 12.5 13 13.7-8.5 1.3-12.3 5.2-13.6 13.8C14 20 9.6 16.4 1.4 15.2 10 14 14.1 10.3 15.8 1.5Z"/><path d="m24 2 .9 3.1L28 6l-3.1 1L24 10l-1-3-3-1 3-1Z" fill="#ebe6ff"/>'],
- ['#173b3a','#6fd8bd','<path d="M4 10 15 4l11 6-11 6Zm0 5 11 6 11-6M4 20l11 6 11-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'],
- ['#203250','#8fbfff','<path d="m4 23 8-16h5l-8 16Zm11 0 6-12 5 12Z" fill="currentColor"/>'],
- ['#443024','#f9b47f','<g stroke="currentColor" fill="none" stroke-width="3"><circle cx="12" cy="16" r="8"/><circle cx="18.5" cy="13" r="8"/></g>'],
- ['#25314e','#a7bdff','<path d="M5 6h20v5H5Zm7 8h13v3c0 6-4 9-10 9-5 0-9-3-10-8h6q2 4 5 3 4-1 3-3h-7Z" fill="currentColor"/>'],
- ['#3d283f','#ed9ada','<path d="M15 3v24M3 15h24M6.5 6.5l17 17m-17 0 17-17" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/>'],
- ['#17394a','#65cde7','<path d="m5 6 18 0-8 8h11L13 27l3-9H4l8-8H5Z" fill="currentColor"/>'],
- ['#323841','#c3cadd','<path d="M5 25V8l12-4v21M17 12h8v13M9 11h3m-3 5h3m-3 5h3" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/>'],
- ['#323e68','#c6d0ff','<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 2 11 6v13l-11 6-11-6V8Zm0 13L4 8m11 7 11-7m-11 7v12"/><circle cx="23" cy="22" r="7" fill="#323e68" stroke="none"/><path d="M23 17v10m-5-5h10"/></g>']
+const providerColors = [
+  ["#302c54", "#b6a6ff"], ["#173b3a", "#6fd8bd"], ["#203250", "#8fbfff"], ["#443024", "#f9b47f"],
+  ["#25314e", "#a7bdff"], ["#3d283f", "#ed9ada"], ["#17394a", "#65cde7"], ["#323841", "#c3cadd"],
 ];
-function providerLogo(index){
- const [bg,fg,body]=providerMarks[index];
- return '<span class="avatar" style="--tile:'+bg+';--tint:'+fg+'"><svg viewBox="0 0 30 30" aria-hidden="true">'+body+'</svg></span>';
-}
-function providerWaves(){
- return '<svg class="art" viewBox="0 0 232 96" fill="none" aria-hidden="true">'+Array.from({length:12},(_,i)=>'<path d="M'+(i*6)+' -12 C '+(58+i*8)+' '+(130-i*9)+', '+(121+i*3)+' '+(-63+i*6)+', 246 '+(45+i*6)+'" stroke="#889fff" stroke-opacity="'+(.045+i*.012)+'"/>').join('')+'</svg>';
+// Keep the same color when filtering, reordering or renaming a provider.
+const providerColorIndexes = new Map();
+const initialSegmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
+
+function registerProviderColors(providers) {
+  for (const { provider_id: id } of providers) {
+    if (!providerColorIndexes.has(id)) {
+      providerColorIndexes.set(id, providerColorIndexes.size % providerColors.length);
+    }
+  }
 }
 
-// Retain each supplier's symbol through reorders, searches and status refreshes.
-const providerSymbols = new Map();
-function providerAvatar(id) {
-  return providerLogo(providerSymbols.get(id) ?? 8);
+function providerAvatarData(id, name) {
+  const [tile, tint] = providerColors[providerColorIndexes.get(id)] || ["#323e68", "#c6d0ff"];
+  const label = name?.trim() || (id ? "?" : "+");
+  const first = initialSegmenter?.segment(label).containing(0).segment || String.fromCodePoint(label.codePointAt(0));
+  return { initial: /^[a-z]$/.test(first) ? first.toUpperCase() : first, style: { "--tile": tile, "--tint": tint } };
+}
+
+function providerAvatar(provider) {
+  const avatar = document.createElement("span");
+  avatar.className = "avatar";
+  avatar.setAttribute("aria-hidden", "true");
+  const { initial, style } = providerAvatarData(provider?.provider_id, provider?.name);
+  for (const [key, value] of Object.entries(style)) avatar.style.setProperty(key, value);
+  avatar.textContent = initial;
+  return avatar;
+}
+
+function providerWaves(){
+ return '<svg class="art" viewBox="0 0 232 96" fill="none" aria-hidden="true">'+Array.from({length:12},(_,i)=>'<path d="M'+(i*6)+' -12 C '+(58+i*8)+' '+(130-i*9)+', '+(121+i*3)+' '+(-63+i*6)+', 246 '+(45+i*6)+'" stroke="#889fff" stroke-opacity="'+(.045+i*.012)+'"/>').join('')+'</svg>';
 }
 
 function providerButton(label, icon, handler, className = "iconbtn", caption = "") {
@@ -3715,7 +3801,7 @@ function renderReserveList(current, retry) {
   for (const p of others) {
     const item = document.createElement("div");
     item.className = "identity";
-    item.innerHTML = providerAvatar(p.provider_id);
+    item.append(providerAvatar(p));
     item.append(Object.assign(document.createElement("strong"), {className: "ell", textContent: p.name, title: p.name}));
     list.append(item);
   }
@@ -3877,7 +3963,7 @@ function providerManagementRow(provider) {
   grip.draggable = true;
   const identity = document.createElement("div");
   identity.className = "identity";
-  identity.innerHTML = providerAvatar(provider.provider_id);
+  identity.append(providerAvatar(provider));
   identity.append(Object.assign(document.createElement("strong"), {className:"ell", title:provider.name, textContent:provider.name}));
   if (provider.current || provider.hidden) {
     const tag = document.createElement("span");
@@ -4064,7 +4150,7 @@ function renderProviderList() {
     row.setAttribute("aria-label", "供应商 " + provider.name);
     const top = document.createElement("div");
     top.className = "identity";
-    top.innerHTML = providerAvatar(provider.provider_id);
+    top.append(providerAvatar(provider));
     const copy = document.createElement("div");
     const providerSelect = document.createElement("button");
     providerSelect.className = "name-button";
@@ -4261,9 +4347,7 @@ function managingHint(directory, total) {
 
 function renderStatus(status) {
   footerMessage.classList.remove("warning");
-  for (const p of status.providers) {
-    if (!providerSymbols.has(p.provider_id)) providerSymbols.set(p.provider_id, providerSymbols.size % 8);
-  }
+  registerProviderColors(status.providers);
   const previousHealthStatusUrl = healthStatusUrl();
   latestStatus = status;
   const configuredHealthStatusUrl = healthStatusUrl();
@@ -4965,8 +5049,8 @@ async function openProviderEditor(providerId = "") {
   providerEditorId.value = providerId;
   providerEditorTitle.textContent = providerId ? "编辑供应商" : "新增供应商";
   providerEditorSave.textContent = providerId ? "保存修改" : "保存";
-  document.querySelector("#provider-mark").innerHTML = providerAvatar(providerId);
   const current = latestStatus?.providers.find(p => p.provider_id === providerId);
+  document.querySelector("#provider-mark").replaceChildren(providerAvatar(current));
   providerEditorBackup.setAttribute("aria-checked", String(Boolean(current?.backup_enabled)));
   for (const field of providerEditor.querySelectorAll(".bad")) clearProviderFieldError(field);
   providerEditorName.value = "";
@@ -5985,6 +6069,20 @@ providerFailoverToggle.addEventListener("click", () => void toggleProviderFailov
 document.querySelector("#refresh-button").addEventListener("click", refreshProviders);
 document.querySelector("#copy-config").addEventListener("click", importToCcSwitch);
 document.querySelector("#shutdown-button").addEventListener("click", shutdownProxy);
+try {
+  setSidebarCollapsed(localStorage.getItem("local-proxy-sidebar-collapsed") === "true");
+  const savedSize = localStorage.getItem("local-proxy-requests-size");
+  if (Array.from(requestSize.options).some(option => option.value === savedSize)) {
+    requestSize.value = savedSize;
+    requestPageSize = Number(savedSize);
+  }
+} catch {}
+sidebarToggle.addEventListener("click", () => {
+  const collapsed = sidebarToggle.getAttribute("aria-expanded") === "true";
+  setSidebarCollapsed(collapsed);
+  updateViewOverflow();
+  try { localStorage.setItem("local-proxy-sidebar-collapsed", String(collapsed)); } catch {}
+});
 document.querySelector("#update-check-button").addEventListener("click", checkForUpdate);
 document.querySelector("#update-apply-button").addEventListener("click", applyUpdate);
 for (const button of document.querySelectorAll(".view-tab")) {
@@ -6184,6 +6282,11 @@ routeSave.addEventListener("click", async () => {
 });
 document.querySelector("#requests-next").addEventListener("click", () => void moveRequestPage(1));
 document.querySelector("#requests-prev").addEventListener("click", () => void moveRequestPage(-1));
+requestSize.addEventListener("change", changeRequestSize);
+document.querySelector("#requests-jump").addEventListener("submit", event => {
+  event.preventDefault();
+  void goToRequestPage(requestTarget.valueAsNumber - 1);
+});
 providerList.addEventListener("scroll", () => {
   if (activeSessionsPopover.classList.contains("show")) positionActiveSessionsPopover();
   if (usageHistoryPopover.classList.contains("show")) positionUsageHistoryPopover();

@@ -1,7 +1,11 @@
 <template>
   <section class="studio-page studio-usage" aria-labelledby="usage-title">
     <div class="title">
-      <h1 id="usage-title">用量趋势</h1>
+      <div class="page-heading">
+        <h1 id="usage-title">用量趋势</h1>
+        <button class="iconbtn" type="button" title="刷新用量" aria-label="刷新用量" :disabled="loading" @click="refresh"><StudioIcon name="rotate" /></button>
+        <span class="page-description">已结束的请求计入 Token 用量</span>
+      </div>
       <div class="tools">
         <StudioSelect data-pick="usage-provider" v-model="provider" label="供应商" :options="providerOptions" @change="refresh" />
         <StudioSelect :model-value="period" label="用量时间范围" :options="periodOptions" period custom :range="customRange"
@@ -77,7 +81,7 @@
         <div v-for="row in visibleRows" :key="row.id" class="ranking">
           <div class="pair">
             <div class="identity">
-              <span class="rank-icon" aria-hidden="true" v-html="avatar(row.id)"></span>
+              <span class="avatar" aria-hidden="true" :style="row.avatar.style">{{ row.avatar.initial }}</span>
               <strong class="ell" :title="row.name">{{ row.name }}</strong>
             </div>
             <b :title="number(row.amount) + ' Token'">{{ formatTokenCount(row.amount) }}</b>
@@ -89,10 +93,6 @@
         </div>
         <div v-if="!rows.length" class="empty">{{ loading ? '正在读取…' : '暂无数据' }}</div>
       </aside>
-    </div>
-    <div class="page-note">
-      <button class="link" type="button" :disabled="loading" @click="refresh"><StudioIcon name="rotate" />刷新用量</button>
-      <span>已结束的请求计入 Token 用量</span>
     </div>
   </section>
 </template>
@@ -142,8 +142,6 @@ const timeline = ref(null)
 const total = computed(() => timeline.value?.total)
 const points = computed(() => buildPoints(timeline.value?.buckets ?? [], timeline.value?.granularity, metric.value, chart.value === 'cumulative'))
 const rows = ref([])
-// providerAvatar only returns a built-in SVG from the local icon map, never user text.
-const avatar = id => window.providerAvatar(id)
 const page = ref(0)
 const compactWindow = window.matchMedia('(min-width:921px) and (max-height:680px)')
 const perPage = ref(compactWindow.matches ? 5 : 7)
@@ -152,7 +150,9 @@ function resizeRanking() {
   page.value = 0
 }
 const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / perPage.value)))
-const visibleRows = computed(() => rows.value.slice(page.value * perPage.value, (page.value + 1) * perPage.value))
+const visibleRows = computed(() => rows.value
+  .slice(page.value * perPage.value, (page.value + 1) * perPage.value)
+  .map(row => ({ ...row, avatar: window.providerAvatarData(row.id, row.name) })))
 const legend = computed(() => {
   if (rows.value.length <= perPage.value) return rows.value
   const other = rows.value.slice(perPage.value - 1).reduce((sum, item) => sum + item.percent, 0)
@@ -212,6 +212,7 @@ async function refresh() {
       chart.value === 'punch' ? controlFetch('/api/usage-weekday-hour?' + key) : null,
     ])
     if (sequence !== ticket) return
+    window.registerProviderColors(status.providers)
     providers.value = status.providers
     timeline.value = data
     rows.value = rankUsage(status, provider.value, data.total)

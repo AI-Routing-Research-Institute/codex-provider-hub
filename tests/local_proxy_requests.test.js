@@ -324,19 +324,33 @@ test("renders quiet request refreshes only after fresh data arrives", () => {
   assert.doesNotMatch(source.slice(statusStart, statusEnd), /renderRequests\(\)/);
 });
 
+function requestPaginationFixture(overrides = {}) {
+  const api = vm.createContext({
+    requestList: {}, requestPage: 5, requestActiveItems: [0, 1],
+    requestHistoryItems: Array.from({ length: 50 }, (_, i) => i + 2),
+    requestPageSize: 8, requestTotalCount: 65, requestNextCursor: "page2", requestLoadedMore: false,
+    requestLoading: false, requestRefreshing: false, requestSequence: 0, requestError: null,
+    requestStatus: { value: "all" }, requestProvider: {}, requestSource: {}, requestQuery: { value: "" },
+    requestTarget: { value: "" }, requestSize: { value: "8" },
+    document: { querySelector: () => ({ getBoundingClientRect: () => ({ top: 120 }) }) },
+    getComputedStyle: () => ({ scrollMarginTop: "72px" }),
+    renderRequests() {}, readRequestSources() {}, requestRecordKey: x => x,
+    timeRangeParams: () => new URLSearchParams(), controlUrl: x => x,
+    ...overrides,
+  });
+  api.requestTarget.form = { reset() { api.requestTarget.value = ""; } };
+  vm.runInContext(source.slice(source.indexOf("function pageSlice"), source.indexOf("function renderRequests()")) +
+    source.slice(source.indexOf("async function readRequests("), source.indexOf("function openAllRequests(")), api);
+  return api;
+}
+
 test("request pagination crosses an API cursor without extra scroll containers", async () => {
-  const api = { requestPage: 5, requestActiveItems: [0, 1], requestHistoryItems: Array.from({ length: 50 }, (_, i) => i + 2),
-    REQUESTS_PER_PAGE: 8, requestTotalCount: 65, requestNextCursor: 'page2', requestLoading: false,
-    requestError: null, requestSequence: 0, window: { innerWidth: 1200 }, renderRequests() {},
-    async readRequests(options) {
-      assert.equal(options.loadMore, true);
-      this.requestSequence++;
-      this.requestHistoryItems.push(...Array.from({ length: 13 }, (_, i) => i + 52));
-      this.requestNextCursor = null;
-    } };
-  api.readRequests = api.readRequests.bind(api);
-  vm.createContext(api);
-  vm.runInContext(source.slice(source.indexOf("function pageSlice"), source.indexOf("function renderRequests()")), api);
+  const api = requestPaginationFixture({
+    async fetchControl(url) {
+      assert.match(url, /cursor=page2/);
+      return { ok: true, json: () => ({ items: Array.from({ length: 13 }, (_, i) => i + 52) }) };
+    },
+  });
   const shown = () => Array.from(api.pageSlice([...api.requestActiveItems, ...api.requestHistoryItems], api.requestPage, 8));
   await api.moveRequestPage(1);
   assert.deepEqual(shown(), [48, 49, 50, 51, 52, 53, 54, 55]);
@@ -392,20 +406,9 @@ test("deduplicates active session names for the provider hover list", () => {
 
 test("a cursor fetch supersedes a quiet poll without losing a click or rows", async () => {
   const pending = [];
-  const api = {
-    requestList: {}, requestPage: 5, requestActiveItems: [0, 1],
-    requestHistoryItems: Array.from({ length: 50 }, (_, i) => i + 2),
-    REQUESTS_PER_PAGE: 8, requestTotalCount: 65, requestNextCursor: "page2", requestLoadedMore: false,
-    requestLoading: false, requestRefreshing: false, requestSequence: 0, requestError: null,
-    requestStatus: { value: "all" }, requestProvider: {}, requestSource: {}, requestQuery: { value: "" },
-    window: { innerWidth: 1200 }, document: { querySelector: () => ({}) },
-    renderRequests() {}, readRequestSources() {}, requestRecordKey: x => x,
-    timeRangeParams: () => new URLSearchParams(), controlUrl: x => x,
+  const api = requestPaginationFixture({
     fetchControl: url => new Promise(resolve => pending.push({ url, send: payload => resolve({ ok: true, json: async () => payload }) })),
-  };
-  vm.createContext(api);
-  vm.runInContext(source.slice(source.indexOf("function pageSlice"), source.indexOf("function renderRequests()")) +
-    source.slice(source.indexOf("async function readRequests("), source.indexOf("function openAllRequests(")), api);
+  });
   const poll = api.readRequests({ quiet: true, refresh: true });
   assert.equal(api.requestRefreshing, true);
   const change = api.moveRequestPage(1);
@@ -420,4 +423,135 @@ test("a cursor fetch supersedes a quiet poll without losing a click or rows", as
   assert.equal(api.requestHistoryItems.length, 63);
   assert.equal(api.requestTotalCount, 65);
   assert.equal(api.requestLoading, false);
+});
+
+test("jump fetches only the missing batches and skips duplicate rows", async () => {
+  const cursors = [];
+  const api = requestPaginationFixture({
+    requestTotalCount: 160, requestPageSize: 20, requestTarget: { value: "7" },
+    async fetchControl(url) {
+      const cursor = new URL(url, "http://localhost").searchParams.get("cursor");
+      cursors.push(cursor);
+      const n = Number(cursor.slice(4));
+      const items = Array.from({ length: n === 4 ? 9 : 51 }, (_, i) => (n - 1) * 50 + i + 1);
+      return { ok: true, json: () => ({ items, next_cursor: n === 4 ? null : "page" + (n + 1) }) };
+    },
+  });
+  for (const invalid of [-1, 1.5, NaN, 8]) await api.goToRequestPage(invalid);
+  assert.deepEqual(cursors, []);
+  await api.goToRequestPage(6);
+  assert.deepEqual(cursors, ["page2", "page3"]);
+  assert.equal(api.requestPage, 6);
+  assert.equal(api.requestTarget.value, "");
+  assert.equal(api.requestHistoryItems.length, 150);
+  await api.goToRequestPage(0);
+  await api.goToRequestPage(7);
+  assert.deepEqual(cursors, ["page2", "page3", "page4"]);
+  assert.equal(api.requestHistoryItems.at(-1), 159);
+  assert.equal(api.requestTotalCount, 160);
+  assert.equal(api.requestNextCursor, null);
+});
+
+test("failed jumps preserve the page and retry from the last successful cursor", async () => {
+  let attempt = 0;
+  const errors = [];
+  const api = requestPaginationFixture({
+    requestTarget: { value: "9" }, showToast: (title, detail) => errors.push(detail),
+    async fetchControl(url) {
+      attempt++;
+      if (attempt === 1) return { ok: true, json: () => ({ items: [52, 53], next_cursor: "page3" }) };
+      assert.match(url, /cursor=page3/);
+      if (attempt === 2) throw new Error("offline");
+      return { ok: true, json: () => ({ items: Array.from({ length: 11 }, (_, i) => i + 54) }) };
+    },
+  });
+  await api.goToRequestPage(8);
+  assert.deepEqual(errors, ["offline"]);
+  assert.equal(api.requestPage, 5);
+  assert.equal(api.requestTarget.value, "9");
+  assert.equal(api.requestLoading, false);
+  await api.goToRequestPage(8);
+  assert.equal(api.requestPage, 8);
+  assert.equal(api.requestError, null);
+  assert.equal(api.requestHistoryItems.length, 63);
+});
+
+test("a repeated cursor stops a jump instead of fetching indefinitely", async () => {
+  const api = requestPaginationFixture({
+    fetchControl: async () => ({ ok: true, json: () => ({ items: [], next_cursor: "page2" }) }),
+    showToast() {},
+  });
+  await api.goToRequestPage(8);
+  assert.match(api.requestError, /重复/);
+  assert.equal(api.requestPage, 5);
+  assert.equal(api.requestLoading, false);
+});
+
+test("a refresh reuses only the contiguous tail and drops expired rows", async () => {
+  const api = requestPaginationFixture({
+    requestPage: 1, requestPageSize: 4, requestLoadedMore: true,
+    requestActiveItems: [9], requestHistoryItems: [8, 7, 6, 5, 4, 3, 2, 1],
+    requestNextCursor: null, requestTotalCount: 9,
+    async fetchControl(url) {
+      assert.doesNotMatch(url, /cursor=/);
+      return { ok: true, json: () => ({
+        active: [10], items: [9, 8, 7, 6], total_count: 8, next_cursor: "after6",
+      }) };
+    },
+  });
+  await api.readRequests({ quiet: true, refresh: true });
+  assert.equal(api.requestError, null);
+  assert.deepEqual(Array.from(api.requestHistoryItems), [9, 8, 7, 6, 5, 4, 3]);
+  assert.equal(api.requestNextCursor, null);
+  assert.equal(api.requestPage, 1);
+});
+
+test("a burst between polls refills the current page before replacing the old rows", async () => {
+  const calls = [];
+  const api = requestPaginationFixture({
+    requestPage: 2, requestPageSize: 4, requestLoadedMore: true,
+    requestActiveItems: [], requestHistoryItems: Array.from({ length: 16 }, (_, i) => 16 - i),
+    requestNextCursor: null, requestTotalCount: 16,
+    async fetchControl(url) {
+      const cursor = new URL(url, "http://localhost").searchParams.get("cursor");
+      calls.push(cursor);
+      if (cursor === "after16" && calls.length === 3) throw new Error("offline");
+      const first = cursor ? Number(cursor.slice(5)) - 1 : 23;
+      return { ok: true, json: () => ({
+        active: [], items: [first, first - 1, first - 2, first - 3],
+        next_cursor: "after" + (first - 3), total_count: 23,
+      }) };
+    },
+  });
+  await api.readRequests({ quiet: true, refresh: true });
+  assert.equal(api.requestError, "offline");
+  assert.equal(api.requestHistoryItems[0], 16);
+  assert.equal(api.requestTotalCount, 16);
+  assert.equal(api.requestNextCursor, null);
+  await api.readRequests({ quiet: true, refresh: true });
+  assert.equal(api.requestPage, 2);
+  assert.equal(api.requestTotalCount, 23);
+  assert.equal(api.requestError, null);
+  assert.equal(api.requestNextCursor, "after12");
+  assert.deepEqual(Array.from(api.requestHistoryItems), Array.from({ length: 12 }, (_, i) => 23 - i));
+  await api.readRequests({ quiet: true, refresh: true });
+  assert.deepEqual(calls, [null, "after20", "after16", null, "after20", "after16", null]);
+});
+
+test("changing page size remembers the selection and returns to the first visible row", () => {
+  const saved = new Map();
+  let scrolled = false;
+  const api = requestPaginationFixture({
+    requestSize: { value: "50" }, requestTarget: { value: "5" },
+    localStorage: { setItem: (key, value) => saved.set(key, value) },
+    document: { querySelector: () => ({
+      getBoundingClientRect: () => ({ top: 16 }), scrollIntoView: () => { scrolled = true; },
+    }) },
+  });
+  api.changeRequestSize();
+  assert.equal(api.requestPageSize, 50);
+  assert.equal(api.requestPage, 0);
+  assert.equal(api.requestTarget.value, "");
+  assert.equal(saved.get("local-proxy-requests-size"), "50");
+  assert.ok(scrolled);
 });
