@@ -7708,23 +7708,29 @@ async def _forward_request_with_lease(
                     lifecycle.stream = stream
                     if retry_kind is not None:
                         final_error = retry_kind
-                if (
-                    responses_request and retry_kind is None and first_chunk is not None
-                    and 200 <= upstream_response.status_code < 300 and _is_event_stream(upstream_response)
-                ):
+                responses_sse = (
+                    responses_request and 200 <= upstream_response.status_code < 300
+                    and _is_event_stream(upstream_response)
+                )
+                native_responses_sse = (
+                    responses_sse and attempt_protocol_adapter is None
+                    and isinstance(decoded_request, dict) and decoded_request.get("stream") is True
+                )
+                if responses_sse and retry_kind is None and (first_chunk is not None or native_responses_sse):
                     assert stream is not None
                     preflighting = retry_policy.enabled
 
-                    def note_reasoning() -> None:
+                    def note_reasoning() -> bool:
                         router.update_request_phase(
                             snapshot, "preflighting_sse" if preflighting else "receiving",
                             stream_activity="reasoning",
                         )
+                        return not preflighting
 
                     # Count/debug the wire bytes before filtering, and protect both the
                     # preflight prefix and later runs following a visible commentary.
                     stream = defer_reasoning(
-                        first_chunk, stream, memory_limit=SSE_RETRY_PREFLIGHT_BYTES,
+                        first_chunk or b"", stream, memory_limit=SSE_RETRY_PREFLIGHT_BYTES,
                         on_reasoning=note_reasoning if attempt_protocol_adapter is None else None,
                         wait_for_io=_await_cancellation_safe,
                     )
@@ -7753,7 +7759,10 @@ async def _forward_request_with_lease(
                                     snapshot, "preflighting_sse", stream_activity=value,
                                 )
 
-                        decision = partial(_sse_preflight_decision, on_activity=observe_activity)
+                        decision = partial(
+                            _sse_preflight_decision, on_activity=observe_activity,
+                            require_completed=native_responses_sse,
+                        )
                     if snapshot.failover_enabled:
                         decision = partial(_failover_sse_decision, decision=decision, retry_all_errors=True)
                     router.update_request_phase(snapshot, "preflighting_sse", stream_activity=activity)
@@ -8265,6 +8274,9 @@ async def _forward_request_with_lease(
                     "malformed_response",
                     terminal_capture.error_summary or f"上游以 {terminal_event} 结束响应",
                 )
+            if (native_responses_sse and stream_completed and stream_failure is None
+                    and terminal_event in (None, "[DONE]")):
+                stream_failure = _MISSING_RESPONSES_TERMINAL
             status_code = upstream_response.status_code
             history_kind = history_summary = None
             if lifecycle.stop_requested and not stream_completed:
@@ -8915,11 +8927,15 @@ class SSETerminalCapture:
         return self._terminal_event
 
 
+_MISSING_RESPONSES_TERMINAL = ("malformed_response", "上游流在 response.completed 前结束")
+
+
 def _sse_preflight_decision(
     buffered: bytes,
     *,
     end_of_stream: bool = False,
     on_activity: Callable[[str], None] | None = None,
+    require_completed: bool = False,
 ) -> tuple[str, str | None, str | None]:
     normalized = buffered.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     events = normalized.split(b"\n\n")
@@ -8932,6 +8948,8 @@ def _sse_preflight_decision(
         if payload is None:
             continue
         if payload == b"[DONE]":
+            if require_completed:
+                return "retry", *_MISSING_RESPONSES_TERMINAL
             return "commit", None, None
         root = _decode_json(payload)
         if not isinstance(root, dict):
@@ -8946,6 +8964,8 @@ def _sse_preflight_decision(
             activity = _responses_stream_activity(root, event_type)
             if activity is not None:
                 on_activity(activity)
+    if require_completed and end_of_stream:
+        return "retry", *_MISSING_RESPONSES_TERMINAL
     return "wait", None, None
 
 
