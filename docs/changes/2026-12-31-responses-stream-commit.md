@@ -50,7 +50,8 @@ patch：纠正失败流与进度处理，无新接口、配置、数据迁移。
 - `python -B -m unittest tests.test_responses_retry_inflation tests.test_codex_subagent_session tests.test_codex_retry_budget tests.test_codex_legacy_recovery tests.test_proxy_core tests.test_request_timeline tests.test_responses_compatibility tests.test_request_debug tests.test_codex_compaction tests.test_provider_failover tests.test_server tests.test_deepseek_runtime_conversion tests.test_claude`：382 项通过，其中请求膨胀模块 27 项。
 - `python -B "$qa/chain.py"`（`$qa` 为工作树外临时测试目录；真实 Codex CLI 0.180.0、独立客户端目录和数据库、本地代理及模拟上游）：每次 4 MiB 推理后完整进度或部分正文再失败，连续 5 次，第 6 次成功，两组请求都稳定为 42,828 字节；续聊 43,173 字节，均无失败推理。绕过代理的 128 KiB 对照组仅 3 次失败就从 42,828 增至 436,809 字节。
 - `python -B -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：基于 `origin/main` 的 `6efb846`，`npm ci`、前端构建、`node --check`、Python 和 JS 测试均通过，基线豁免 0 项，无新增失败。
+- `git push --set-upstream origin HEAD:refs/heads/fix/codex-retry-recovery`：`a41d779` 的 pre-push 全量验证通过，基线豁免 0 项。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/168

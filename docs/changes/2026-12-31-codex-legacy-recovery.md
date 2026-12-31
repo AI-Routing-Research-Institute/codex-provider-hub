@@ -46,7 +46,8 @@ patch：不改变存储和接口。仅影响原本已经失败的可识别 Codex
 - 定向 `python -B -m unittest` 组合回归 382 项通过（完整命令见同期 `2026-12-31-responses-stream-commit.md`），其中历史恢复模块 4 项。
 - `python -B "$qa/legacyfix.py"`（`$qa` 为工作树外临时测试目录；独立 Codex CLI 0.180.0、临时代理及本地 1 MiB 限额上游）：模拟旧会话 3,210,176 字节收到 413 后，以 64,196 字节恢复，下一轮仅发一次 64,533 字节；夹有进度消息的样本为 3,189,663 → 43,683 字节，下一轮仅发一次 44,020 字节。
 - `python -B -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：基于 `origin/main` 的 `6efb846`，`npm ci`、前端构建、`node --check`、Python 和 JS 测试均通过，基线豁免 0 项，无新增失败。
+- `git push --set-upstream origin HEAD:refs/heads/fix/codex-retry-recovery`：`a41d779` 的 pre-push 全量验证通过，基线豁免 0 项。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/168

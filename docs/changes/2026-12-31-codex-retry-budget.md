@@ -48,7 +48,8 @@ patch：仅修复 Codex 的重复请求。客户端终止响应可能与上游�
 - `python -B "$qa/toolboundary.py"`：连续失败两次，预算 2 时终止、预算 3 时第三次成功。`python -B "$qa/longpair.py"`：两个独立客户端并发，一路退避到 30 秒、约 62 秒后恢复，另一路只请求一次并在约 2.7 秒内完成。`$qa` 为工作树外临时测试目录。
 - `python -B "$qa/hard.py"`：400、401、403、无可精简项的 413 均只请求一次；临时 429、输出前断流或失败均为 4 次。已输出单字后失败由 CLI 自行重连，实测共 6 次，每次 42,834 字节，无失败推理。
 - `python -B -c "from scripts.team_policy import run_full_verification; run_full_verification()"`：基于 `origin/main` 的 `6efb846`，`npm ci`、前端构建、`node --check`、Python 和 JS 测试均通过，基线豁免 0 项，无新增失败。
+- `git push --set-upstream origin HEAD:refs/heads/fix/codex-retry-recovery`：`a41d779` 的 pre-push 全量验证通过，基线豁免 0 项。
 
 ## PR
 
-pending
+https://github.com/AI-Routing-Research-Institute/codex-provider-hub/pull/168
