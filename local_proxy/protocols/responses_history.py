@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -100,6 +101,61 @@ def _remove_history_items(root: dict[str, Any], removed_indexes: set[int]) -> by
                  and isinstance(item.get("id"), str) and item["id"] in removed_ids)
     ]
     return json.dumps(root, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def recover_oversized_history(payload: bytes, *, expected: bytes | None = None) -> tuple[bytes, bytes] | None:
+    """Build a smaller sending copy after HTTP 413, never edit a rollout.
+
+    Old Codex reconnects can leave a run of opaque items, sometimes interleaved
+    with completed progress messages. No individual item proves a failure.
+    Only consider repeated large items in a *previous*, tool-free user turn.
+    Reuse a confirmed repair only for the identical affected history.
+    """
+    if len(payload) < 512 * 1024:
+        return None
+    root = _history_root(payload)
+    if not root or root.get("previous_response_id"):
+        return None
+    items = root["input"]
+    if any(not isinstance(item, dict) or item.get("type") == "item_reference" for item in items):
+        return None
+    questions = [i for i, item in enumerate(items) if _item_role(item) == "user"]
+    removed = set()
+    digest = hashlib.sha256()
+    for start, end in zip(questions, questions[1:]):
+        candidates = []
+        for index in range(start + 1, end):
+            item = items[index]
+            if item.get("type", "message") == "message" and _item_role(item) in ("assistant", "developer", "system"):
+                continue
+            encrypted = item.get("encrypted_content")
+            if (item.get("type") != "reasoning" or item.get("summary") or item.get("content")
+                    or not isinstance(encrypted, str) or len(encrypted) < 256 * 1024):
+                # Tools, unknown items or mixed visible reasoning: skip this turn.
+                break
+            if candidates:
+                # Two failure shapes: adjacent items, or one assistant message
+                # completed between them. Never bridge instructions or answers.
+                gap = index - candidates[-1]
+                if gap > 2 or (gap == 2 and (
+                    _item_role(items[index - 1]) != "assistant"
+                    or items[index - 1].get("phase") not in ("commentary", "final_answer")
+                )):
+                    break
+            candidates.append(index)
+        else:
+            if len(candidates) >= 2:
+                removed.update(candidates)
+                for item in items[start:end]:
+                    digest.update(json.dumps(item, separators=(",", ":"), sort_keys=True).encode())
+    signature = digest.digest()
+    if not removed or (expected is not None and expected != signature):
+        return None
+    try:
+        smaller = _remove_history_items(root, removed)
+    except (UnicodeError, ValueError, RecursionError):
+        return None
+    return (smaller, signature) if len(smaller) < len(payload) else None
 
 
 def _item_role(item: Any) -> str:
